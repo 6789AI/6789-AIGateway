@@ -13,8 +13,28 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestConvertImageGenerationPreservesRatio(t *testing.T) {
+	var request dto.ImageRequest
+	require.NoError(t, common.Unmarshal([]byte(`{"model":"seedream-5.5","prompt":"draw","ratio":"16:9"}`), &request))
+
+	copied, err := common.DeepCopy(&request)
+	require.NoError(t, err)
+	info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeImagesGenerations}
+	converted, err := (&Adaptor{}).ConvertImageRequest(nil, info, *copied)
+	require.NoError(t, err)
+
+	body, err := common.Marshal(converted)
+	require.NoError(t, err)
+	var forwarded map[string]any
+	require.NoError(t, common.Unmarshal(body, &forwarded))
+	assert.Equal(t, "16:9", forwarded["ratio"])
+	assert.Equal(t, "seedream-5.5", forwarded["model"])
+	assert.Equal(t, "draw", forwarded["prompt"])
+}
 
 // TestConvertImageEditRequestMultipart verifies that ConvertImageRequest
 // re-serializes multipart image edit requests with all fields (including
