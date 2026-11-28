@@ -36,6 +36,43 @@ func TestConvertImageGenerationPreservesRatio(t *testing.T) {
 	assert.Equal(t, "draw", forwarded["prompt"])
 }
 
+func TestConvertSeedreamGenerationAspectRatioAlias(t *testing.T) {
+	tests := []struct {
+		name      string
+		body      string
+		wantRatio string
+	}{
+		{
+			name:      "aspect ratio alias",
+			body:      `{"model":"seedream-5.5","prompt":"draw","aspect_ratio":"16:9"}`,
+			wantRatio: "16:9",
+		},
+		{
+			name:      "explicit ratio wins",
+			body:      `{"model":"seedream-5.5","prompt":"draw","ratio":"3:2","aspect_ratio":"16:9"}`,
+			wantRatio: "3:2",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var request dto.ImageRequest
+			require.NoError(t, common.Unmarshal([]byte(tt.body), &request))
+			copied, err := common.DeepCopy(&request)
+			require.NoError(t, err)
+
+			info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeImagesGenerations}
+			converted, err := (&Adaptor{}).ConvertImageRequest(nil, info, *copied)
+			require.NoError(t, err)
+			body, err := common.Marshal(converted)
+			require.NoError(t, err)
+			var forwarded map[string]any
+			require.NoError(t, common.Unmarshal(body, &forwarded))
+			assert.Equal(t, tt.wantRatio, forwarded["ratio"])
+			assert.NotContains(t, forwarded, "aspect_ratio")
+		})
+	}
+}
+
 // TestConvertImageEditRequestMultipart verifies that ConvertImageRequest
 // re-serializes multipart image edit requests with all fields (including
 // stream) and the file intact, both when the form was already parsed and when

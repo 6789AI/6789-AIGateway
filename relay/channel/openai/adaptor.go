@@ -570,6 +570,18 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 		return &requestBody, nil
 
 	default:
+		if info.RelayMode == relayconstant.RelayModeImagesGenerations && request.Model == "seedream-5.5" && request.Ratio == nil {
+			if raw, ok := request.Extra["aspect_ratio"]; ok {
+				var ratio string
+				if err := common.Unmarshal(raw, &ratio); err != nil {
+					return nil, fmt.Errorf("aspect_ratio must be a string: %w", err)
+				}
+				ratio = strings.TrimSpace(ratio)
+				if ratio != "" {
+					request.Ratio = &ratio
+				}
+			}
+		}
 		return request, nil
 	}
 }
