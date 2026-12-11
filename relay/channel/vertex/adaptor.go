@@ -127,7 +127,19 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 }
 
 func (a *Adaptor) getRequestUrl(info *relaycommon.RelayInfo, modelName, suffix string) (string, error) {
-	region := GetModelRegion(info.ApiVersion, info.OriginModelName)
+	region := "global"
+	switch modelName {
+	case model_setting.GeminiNanoBananaProModel, model_setting.GeminiNanoBanana2LiteModel,
+		model_setting.GeminiNanoBanana21Model, model_setting.GeminiNanoBanana3Model:
+		// These models are available only on the global project endpoint.
+	case model_setting.GeminiNanoBanana2Model:
+		configuredRegion := GetModelRegion(info.ApiVersion, info.OriginModelName)
+		if configuredRegion == "us" || configuredRegion == "eu" {
+			region = configuredRegion
+		}
+	default:
+		region = GetModelRegion(info.ApiVersion, info.OriginModelName)
+	}
 	if info.ChannelOtherSettings.VertexKeyType != dto.VertexKeyTypeAPIKey {
 		adc := &Credentials{}
 		if err := common.Unmarshal([]byte(info.ApiKey), adc); err != nil {
@@ -143,6 +155,16 @@ func (a *Adaptor) getRequestUrl(info *relaycommon.RelayInfo, modelName, suffix s
 			return BuildOpenSourceChatCompletionsURL(info.ChannelBaseUrl, adc.ProjectID, region), nil
 		}
 	} else {
+		if model_setting.IsStandardGeminiImageModel(modelName) {
+			// The project-less API-key endpoint is Vertex Express Mode.
+			if info.ChannelBaseUrl == "" {
+				switch modelName {
+				case model_setting.GeminiNanoBanana2LiteModel, model_setting.GeminiNanoBanana21Model, model_setting.GeminiNanoBanana3Model:
+					return "", fmt.Errorf("Vertex AI model %q requires a project-scoped endpoint and does not support Express Mode API keys", modelName)
+				}
+			}
+			region = "global"
+		}
 		var keyPrefix string
 		if strings.HasSuffix(suffix, "?alt=sse") {
 			keyPrefix = "&"
@@ -215,6 +237,7 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *relaycommon.RelayInfo) error {
 	channel.SetupApiRequestHeader(info, c, req)
+	gemini.SetNanoBananaImageRequestContentType(req, info)
 	if info.ChannelOtherSettings.VertexKeyType != dto.VertexKeyTypeAPIKey {
 		accessToken, err := getAccessToken(a, info)
 		if err != nil {
@@ -368,7 +391,7 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 				if strings.HasPrefix(info.UpstreamModelName, "imagen") {
 					return gemini.GeminiImageHandler(c, info, resp)
 				}
-				if info.RelayMode == constant.RelayModeImagesGenerations && model_setting.IsGeminiModelSupportImagine(info.UpstreamModelName) {
+				if gemini.GeminiUsesImageResponse(info) {
 					return gemini.GeminiGenerateContentImageHandler(c, info, resp)
 				}
 				return gemini.GeminiChatHandler(c, info, resp)

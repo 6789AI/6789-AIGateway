@@ -1,17 +1,21 @@
 package gemini
 
+import "github.com/QuantumNous/new-api/setting/model_setting"
+
 var ModelList = []string{
 	// stable version
 	"gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash",
 	"gemini-2.0-flash-001", "gemini-2.0-flash-lite-001", "gemini-2.0-flash-lite",
 	"gemini-2.5-flash-lite",
-	"gemini-3-pro-image", "gemini-3.1-flash-image",
+	model_setting.GeminiNanoBananaModel, model_setting.GeminiNanoBananaProModel,
+	model_setting.GeminiNanoBanana2Model, model_setting.GeminiNanoBanana2LiteModel,
+	model_setting.GeminiNanoBanana21Model, model_setting.GeminiNanoBanana3Model,
 	// latest version
 	"gemini-flash-latest", "gemini-flash-lite-latest", "gemini-pro-latest",
 	"gemini-2.5-flash-native-audio-latest",
 	// preview version
 	"gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts",
-	"gemini-2.5-flash-image", "gemini-2.5-flash-lite-preview-09-2025",
+	"gemini-2.5-flash-lite-preview-09-2025",
 	"gemini-3-pro-preview", "gemini-3-flash-preview", "gemini-3.1-pro-preview",
 	"gemini-3.1-pro-preview-customtools", "gemini-3.1-flash-lite-preview",
 	"gemini-3-pro-image-preview", "nano-banana-pro-preview",

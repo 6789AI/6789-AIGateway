@@ -2,12 +2,21 @@ package model_setting
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
 )
 
-const defaultGeminiSafetySetting = "OFF"
+const (
+	GeminiNanoBananaModel      = "gemini-2.5-flash-image"
+	GeminiNanoBananaProModel   = "gemini-3-pro-image"
+	GeminiNanoBanana2Model     = "gemini-3.1-flash-image"
+	GeminiNanoBanana2LiteModel = "gemini-3.1-flash-lite-image"
+	GeminiNanoBanana21Model    = "gemini-nano-banana-2.1"
+	GeminiNanoBanana3Model     = "gemini-nano-banana-3"
+	defaultGeminiSafetySetting = "OFF"
+)
 
 var validGeminiSafetySettings = map[string]struct{}{
 	"OFF":                              {},
@@ -42,11 +51,14 @@ var defaultGeminiSettings = GeminiSettings{
 		"gemini-2.0-flash-exp-image-generation",
 		"gemini-2.0-flash-exp",
 		"gemini-3-pro-image-preview",
-		"gemini-3-pro-image",
-		"gemini-2.5-flash-image",
-		"gemini-3.1-flash-image",
+		GeminiNanoBananaProModel,
+		GeminiNanoBananaModel,
+		GeminiNanoBanana2Model,
 		"gemini-3.1-flash-image-preview",
 		"nano-banana-pro-preview",
+		GeminiNanoBanana2LiteModel,
+		GeminiNanoBanana21Model,
+		GeminiNanoBanana3Model,
 	},
 	ThinkingAdapterEnabled:                false,
 	ThinkingAdapterBudgetTokensPercentage: 0.6,
@@ -105,10 +117,29 @@ func GetGeminiVersionSetting(key string) string {
 	if value, ok := geminiSettings.VersionSettings[key]; ok {
 		return value
 	}
+	switch key {
+	case GeminiNanoBanana2LiteModel, GeminiNanoBanana21Model, GeminiNanoBanana3Model:
+		return "v1beta"
+	}
 	return geminiSettings.VersionSettings["default"]
 }
 
+// IsStandardGeminiImageModel reports whether the gateway has a model-specific
+// OpenAI Images adapter for this Gemini model.
+func IsStandardGeminiImageModel(model string) bool {
+	switch strings.TrimSpace(model) {
+	case GeminiNanoBananaModel, GeminiNanoBananaProModel, GeminiNanoBanana2Model,
+		GeminiNanoBanana2LiteModel, GeminiNanoBanana21Model, GeminiNanoBanana3Model:
+		return true
+	}
+	return false
+}
+
 func IsGeminiModelSupportImagine(model string) bool {
+	// Older installations may have a saved list that predates these models.
+	if IsStandardGeminiImageModel(model) {
+		return true
+	}
 	for _, v := range geminiSettings.SupportedImagineModels {
 		if v == model {
 			return true

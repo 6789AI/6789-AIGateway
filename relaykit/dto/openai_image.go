@@ -203,9 +203,12 @@ type ImageResponse struct {
 	Metadata json.RawMessage `json:"metadata,omitempty"`
 }
 type ImageData struct {
-	Url           string `json:"url"`
-	B64Json       string `json:"b64_json"`
-	RevisedPrompt string `json:"revised_prompt"`
+	Url           string               `json:"url"`
+	B64Json       string               `json:"b64_json"`
+	RevisedPrompt string               `json:"revised_prompt"`
+	MimeType      string               `json:"mime_type,omitempty"`
+	DisplayName   *string              `json:"display_name,omitempty"`
+	ImageMetadata *GeminiImageMetadata `json:"image_metadata,omitempty"`
 }
 
 const (

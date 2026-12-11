@@ -231,6 +231,9 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 	}
 
 	if isImagenModel(info.UpstreamModelName) {
+		if info.RelayMode == constant.RelayModeImagesEdits {
+			return nil, errors.New("Imagen models do not support image edits through this endpoint")
+		}
 		aspectRatio, imageSize, err := imageRequestOptions(request)
 		if err != nil {
 			return nil, err
@@ -252,14 +255,17 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 	if !isGeminiImageGenerationModel(info.UpstreamModelName) {
 		return nil, errors.New("not supported model for image generation, use an Imagen or configured Gemini image model")
 	}
-	if info.RelayMode == constant.RelayModeImagesEdits {
-		return nil, errors.New("Gemini image models do not support image edits through this endpoint")
-	}
 	if request.Stream != nil && *request.Stream {
 		return nil, errors.New("Gemini image models do not support streaming through this endpoint")
 	}
 	if request.N != nil && *request.N > 1 {
 		return nil, errors.New("Gemini image models only support n=1")
+	}
+	if model_setting.IsStandardGeminiImageModel(strings.TrimSpace(info.UpstreamModelName)) {
+		return convertNanoBananaImageRequest(c, info, request)
+	}
+	if info.RelayMode == constant.RelayModeImagesEdits {
+		return nil, errors.New("Gemini image models do not support image edits through this endpoint")
 	}
 
 	aspectRatio, imageSize, err := imageRequestOptions(request)
@@ -352,8 +358,23 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *relaycommon.RelayInfo) error {
 	channel.SetupApiRequestHeader(info, c, req)
+	SetNanoBananaImageRequestContentType(req, info)
 	req.Set("x-goog-api-key", info.ApiKey)
 	return nil
+}
+
+// SetNanoBananaImageRequestContentType labels converted OpenAI image requests
+// as JSON upstream, including multipart edits.
+func SetNanoBananaImageRequestContentType(req *http.Header, info *relaycommon.RelayInfo) {
+	if info.ChannelMeta == nil || !model_setting.IsStandardGeminiImageModel(strings.TrimSpace(info.UpstreamModelName)) {
+		return
+	}
+	if info.RelayMode != constant.RelayModeImagesGenerations && info.RelayMode != constant.RelayModeImagesEdits {
+		return
+	}
+	if !info.ChannelSetting.PassThroughBodyEnabled && !model_setting.GetGlobalSettings().PassThroughRequestEnabled {
+		req.Set("Content-Type", "application/json")
+	}
 }
 
 func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) (any, error) {
@@ -454,7 +475,7 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	if isImagenModel(info.UpstreamModelName) {
 		return GeminiImageHandler(c, info, resp)
 	}
-	if info.RelayMode == constant.RelayModeImagesGenerations && isGeminiImageGenerationModel(info.UpstreamModelName) {
+	if GeminiUsesImageResponse(info) {
 		return GeminiGenerateContentImageHandler(c, info, resp)
 	}
 

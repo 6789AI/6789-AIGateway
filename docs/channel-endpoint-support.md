@@ -62,7 +62,7 @@
 | 20 | OpenRouter | OpenAI 兼容端点（透传，不含 Compact） | 透传 | 透传 | RT（透传）、异步图像（配置） | `APITypeOpenRouter` 不在 Compact 白名单；无视频任务 |
 | 22 | FastGPT | OpenAI 兼容端点（透传，含 Compact） | 透传 | 透传 | RT（透传）、异步图像（配置） | 实际能力由上游决定；无视频任务 |
 | 23 | Tencent | Chat | - | - | - | 腾讯混元签名请求链 |
-| 24 | Gemini | Chat、Msg、Resp、Gemini | Emb | ImgG（Imagen、已配置的 Gemini 图片模型） | Gemini/Veo Video、异步图像（配置） | Gemini 图片模型通过 `generateContent` 返回图片；ImgG 显式比例/分辨率优先并按模型能力校验；无 Compact、ImgE、Audio 和 Rank |
+| 24 | Gemini | Chat、Msg、Resp、Gemini | Emb | ImgG（Gemini 图片模型、旧版 Imagen）、ImgE（正式 Nano Banana 型号） | Gemini/Veo Video、异步图像（配置） | Gemini 图片模型通过 `generateContent` 返回图片，按型号校验参数；无 Compact、Audio 和 Rank |
 | 25 | Moonshot | Chat、Comp、Msg | Emb、Rank | - | - | Responses 和 Audio 未实现 |
 | 26 | Zhipu V4 | Chat、Msg | Emb | ImgG | 异步图像（配置） | 无 Responses、Audio 和 Rank |
 | 27 | Perplexity | Chat、Msg、Resp | - | - | - | 无 Compact 及其他媒体端点 |
@@ -75,7 +75,7 @@
 | 38 | Jina | - | Emb、Rank | - | - | 仅向量和重排 |
 | 39 | Cloudflare | Chat、Resp | Emb | STT | - | Audio 仅转录/翻译；无 Img、TTS；Comp/Rank 响应链不完整 |
 | 40 | SiliconFlow | Chat、Comp、Msg | Emb、Rank | ImgG、ImgE、TTS、STT | RT（透传）、异步图像（配置） | Responses 未实现；实时能力由上游兼容性决定 |
-| 41 | Vertex AI | Chat、Msg、Gemini | - | ImgG（Imagen、已配置的 Gemini 图片模型） | Vertex/Veo Video、异步图像（配置） | Gemini 图片模型通过 `generateContent` 返回图片；ImgG 与 Gemini 共用显式比例/分辨率转换；根据模型进入 Claude、Gemini 或 Open-source 模式；无 Responses、Embedding 和 Audio |
+| 41 | Vertex AI | Chat、Msg、Gemini | - | ImgG（Gemini 图片模型、旧版 Imagen）、ImgE（正式 Nano Banana 型号） | Vertex/Veo Video、异步图像（配置） | 按模型选择可用区域，符合条件的图片模型支持 Cloud Storage 输出；无 Responses、Embedding 和 Audio |
 | 42 | Mistral | Chat | - | - | - | Embedding、Responses、Messages 和媒体转换未实现 |
 | 43 | DeepSeek | Chat、Comp、Msg、Resp | - | - | - | Comp 用于 FIM；无 Compact、Embedding 和媒体端点 |
 | 44 | MokaAI | - | Emb | - | - | 其他端点未实现 |
@@ -95,6 +95,37 @@
 | 58 | Advanced Custom | 按 route/converter 配置 | 按配置 | 按配置 | RT（按配置）、异步图像（配置） | 可覆盖已注册同步路由和 Alpha；无视频 TaskAdaptor |
 | 59 | Sub2API | Chat、Comp、Msg、Resp、Compact、Gemini、Mod、Alpha | Emb | ImgG、ImgE | 异步图像（配置） | 继承 New API 适配器；Audio、Rank、RT 和 Video 不支持 |
 | 60 | New API | Chat、Comp、Msg、Resp、Compact、Gemini、Mod、Alpha | Emb | ImgG、ImgE | 异步图像（配置） | 适配器明确拒绝 Audio 和 Rank；无 RT 和 Video |
+
+### Gemini 和 Vertex AI 图像参数
+
+Gemini 和 Vertex AI 渠道中的正式 Nano Banana 型号支持 OpenAI `/v1/images/generations` 和 `/v1/images/edits`。参考图编辑可用 JSON 的 `image`、`images` 或 multipart 的 `image`、`image[]`。参考图和蒙版转换后的内联数据共用 `MAX_REQUEST_BODY_MB` 限制，超限返回 HTTP 413。生成请求可用 `aspect_ratio` 指定比例，`size` 指定尺寸档位。各档位的实际像素由模型和比例决定。使用 `n=1` 进行同步请求，输出中的 `data[]` 仍会保留上游返回的所有成品。
+
+| 型号 | `size` 档位 | 参考图数量 |
+| --- | --- | --- |
+| `gemini-2.5-flash-image`（初代） | 约 1K，像素随比例变化 | 3 |
+| `gemini-3.1-flash-image`（2） | 512、1K、2K、4K | 14 |
+| `gemini-3.1-flash-lite-image`（2 Lite） | 1K | 14，适合简单局部编辑 |
+| `gemini-nano-banana-2.1`（2.1） | 1K、2K、4K | 14 |
+| `gemini-3-pro-image`（Pro） | 1K、2K、4K | 14 |
+| `gemini-nano-banana-3`（3） | 1K、2K、4K、8K，Vertex 另支持自定义像素 | 14 |
+
+超出型号能力的参数返回 HTTP 400。硬蒙版、原生透明抠图和分层输出需要 Nano Banana 3。[Google 图片生成指南](https://aistudio.google.com/docs/image-generation) · [Vertex 图片生成限制](https://docs.cloud.google.com/gemini/platform/models/capabilities/gemini-image-generation-limitations)
+
+常见 OpenAI 像素尺寸（如 `1024x1536`）在固定档位的模型上对应比例和尺寸档位。需要准确像素尺寸时，使用 Vertex 上 Nano Banana 3 的自定义尺寸。Vertex 的 2 Lite、2.1 和 3 使用项目级 `global` 端点。Nano Banana 2 支持 `global`、`us` 和 `eu`，Express Mode API Key 适用于初代、2 和 Pro。[Vertex 多区域端点](https://docs.cloud.google.com/gemini/platform/resources/locations#multi-region-endpoints) · [Vertex Express Mode 型号列表](https://docs.cloud.google.com/gemini/platform/models/start/express-mode/overview#available-models-and-rate-limits-in-express-mode)
+
+#### Nano Banana 3 扩展参数
+
+原生 `generateContent` 保留硬蒙版角色、图像配置、响应格式和 Vertex 的 Cloud Storage 输出配置，并原样返回上游响应。
+
+| 操作 | OpenAI 图片接口参数 |
+| --- | --- |
+| 硬蒙版编辑 | `POST /v1/images/edits` 提交 `image`（多图用 `images` 或表单 `image[]`）、`mask` 和 `prompt`。首张图用作底图，表单中的图片使用同一种字段形式。使用同尺寸 PNG 蒙版，支持白色可编辑的灰度蒙版和完全透明处可编辑的 alpha 蒙版。 |
+| 透明抠图 | 使用原图和提示词请求提取目标，设置 `background: "transparent"` 和 `output_format: "png"`。 |
+| PNG 拆层 | 提交原图及要求按顺序拆层的提示词，设置 `output_format: "png"`。底板需要保留背景时，使用默认背景或设置 `background: "auto"`。 |
+| 可编辑 SVG | 在生成或编辑请求中设置 `extra_body.google.image_config.task: "SVG_LAYERING"`。读取各 `data[]` 条目的 `mime_type`，区分 SVG 和 PNG 预览。 |
+| 图片放大 | 提交参考图，设置 `extra_body.google.image_config.task: "UPSCALE"`。`size` 可省略，也可用 `2K`、`4K` 或 `8K`。放大请求只接受图像输入，不能同时指定提示词、比例或蒙版。[Google 放大参数说明](https://docs.cloud.google.com/gemini/platform/models/capabilities/upscale-images) |
+
+`data[]` 保留上游成品顺序和 `mime_type`。内联结果使用 `b64_json`，文件结果将上游 URI 放在 `url`。Vertex AI 的 Nano Banana 2、2 Lite、2.1、Pro 和 3 可通过 `extra_body.google.output_config.output_uri_prefix` 指定 Cloud Storage 位置。读取 `gs://` 文件需要对应的存储权限。[Google Cloud Storage 输出说明](https://docs.cloud.google.com/gemini/platform/models/capabilities/image-generation#save-generated-images-to-cloud-storage)
 
 ## 隐藏或遗留渠道类型
 

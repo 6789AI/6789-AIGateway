@@ -82,6 +82,7 @@ func TestGetAndValidOpenAIImageRequestMultipartPreservesProviderOptions(t *testi
 	require.NoError(t, writer.WriteField("aspect_ratio", "16:9"))
 	require.NoError(t, writer.WriteField("aspectRatio", "3:2"))
 	require.NoError(t, writer.WriteField("resolution", "2K"))
+	require.NoError(t, writer.WriteField("response_format", "b64_json"))
 	require.NoError(t, writer.WriteField("extra_body", `{"aspect_ratio":"1:1","resolution":"1k"}`))
 	for fieldName, fileName := range map[string]string{
 		"image[0]": "first.png",
@@ -103,6 +104,7 @@ func TestGetAndValidOpenAIImageRequestMultipartPreservesProviderOptions(t *testi
 	require.Equal(t, "16:9", stringValueFromRaw(t, request.Extra["aspect_ratio"]))
 	require.Equal(t, "3:2", stringValueFromRaw(t, request.Extra["aspectRatio"]))
 	require.Equal(t, "2K", stringValueFromRaw(t, request.Extra["resolution"]))
+	require.Equal(t, "b64_json", request.ResponseFormat)
 
 	var extraBody map[string]string
 	require.NoError(t, common.Unmarshal(request.Extra["extra_body"], &extraBody))

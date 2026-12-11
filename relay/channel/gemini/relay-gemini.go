@@ -14,11 +14,13 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -488,16 +490,24 @@ func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	return usage, nil
 }
 
+// GeminiUsesImageResponse reports whether generateContent should return OpenAI Images JSON.
+func GeminiUsesImageResponse(info *relaycommon.RelayInfo) bool {
+	if model_setting.IsStandardGeminiImageModel(info.UpstreamModelName) {
+		return info.RelayMode == relayconstant.RelayModeImagesGenerations || info.RelayMode == relayconstant.RelayModeImagesEdits
+	}
+	return info.RelayMode == relayconstant.RelayModeImagesGenerations && isGeminiImageGenerationModel(info.UpstreamModelName)
+}
+
 // GeminiGenerateContentImageHandler converts Gemini image-model responses from
 // generateContent into the OpenAI Images response shape. It is intentionally
 // separate from GeminiImageHandler because Imagen uses a different upstream
 // response envelope (predict -> predictions).
 func GeminiGenerateContentImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	responseBody, readErr := io.ReadAll(resp.Body)
+	service.CloseResponseBodyGracefully(resp)
 	if readErr != nil {
 		return nil, types.NewOpenAIError(readErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
-	service.CloseResponseBodyGracefully(resp)
 
 	var geminiResponse dto.GeminiChatResponse
 	if jsonErr := common.Unmarshal(responseBody, &geminiResponse); jsonErr != nil {
@@ -519,17 +529,51 @@ func GeminiGenerateContentImageHandler(c *gin.Context, info *relaycommon.RelayIn
 		Created: common.GetTimestamp(),
 		Data:    make([]dto.ImageData, 0),
 	}
+	standardImageModel := model_setting.IsStandardGeminiImageModel(info.UpstreamModelName)
 	for _, candidate := range geminiResponse.Candidates {
 		for _, part := range candidate.Content.Parts {
-			if part.InlineData == nil || part.InlineData.Data == "" || !strings.HasPrefix(strings.ToLower(part.InlineData.MimeType), "image/") {
+			if standardImageModel && part.Thought {
 				continue
 			}
-			openAIResponse.Data = append(openAIResponse.Data, dto.ImageData{
-				B64Json: part.InlineData.Data,
-			})
+			var asset dto.ImageData
+			switch {
+			case part.InlineData != nil && part.InlineData.Data != "" && strings.HasPrefix(strings.ToLower(part.InlineData.MimeType), "image/"):
+				asset.B64Json = part.InlineData.Data
+				if standardImageModel {
+					asset.MimeType = part.InlineData.MimeType
+					asset.DisplayName = part.InlineData.DisplayName
+				}
+			case standardImageModel && part.FileData != nil && part.FileData.FileUri != "" && strings.HasPrefix(strings.ToLower(part.FileData.MimeType), "image/"):
+				asset.Url = part.FileData.FileUri
+				asset.MimeType = part.FileData.MimeType
+				asset.DisplayName = part.FileData.DisplayName
+			default:
+				continue
+			}
+			if standardImageModel {
+				asset.ImageMetadata = part.ImageMetadata
+			}
+			openAIResponse.Data = append(openAIResponse.Data, asset)
 		}
 	}
 	if len(openAIResponse.Data) == 0 {
+		if standardImageModel {
+			for _, candidate := range geminiResponse.Candidates {
+				if candidate.FinishReason == nil {
+					continue
+				}
+				switch *candidate.FinishReason {
+				case "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION",
+					"SAFETY", "PROHIBITED_CONTENT", "RECITATION", "BLOCKLIST", "SPII", "MODEL_ARMOR":
+					return nil, types.NewOpenAIError(
+						fmt.Errorf("image generation blocked by Gemini API: %s", *candidate.FinishReason),
+						types.ErrorCodePromptBlocked,
+						http.StatusBadRequest,
+						types.ErrOptionWithSkipRetry(),
+					)
+				}
+			}
+		}
 		return nil, types.NewOpenAIError(errors.New("Gemini image model returned no image data"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 	}
 
