@@ -860,8 +860,15 @@ const ModelRatioVisualEditorComponent = forwardRef<
                       : getCellClassName(columnId)
                   }
                   onClick={(event) => {
-                    const target = event.target as HTMLElement
-                    if (target.closest('button, [role="checkbox"]')) return
+                    const target = event.target
+                    // The portaled action menu also bubbles React clicks to this row.
+                    if (
+                      !(target instanceof Element) ||
+                      !event.currentTarget.contains(target) ||
+                      target.closest('button, [role="checkbox"]')
+                    ) {
+                      return
+                    }
                     handleEdit(row.original)
                   }}
                 />
