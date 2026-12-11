@@ -49,6 +49,7 @@ const DEFAULT_SIDEBAR_MODULES: SidebarModulesAdminConfig = {
     detail: true,
     token: true,
     log: true,
+    troubleshooting: true,
     midjourney: true,
     task: true,
   },

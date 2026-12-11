@@ -16,6 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+
+import { TROUBLESHOOTING_ENTRIES } from '@/features/troubleshooting/catalog'
+
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
@@ -37,6 +40,13 @@ export const STATIC_I18N_KEYS = [
   'Auto-disable rules',
   'Channel health checks',
   'Request retry',
+
+  // Troubleshooting titles, causes, and steps
+  ...TROUBLESHOOTING_ENTRIES.flatMap(({ title, cause, steps }) => [
+    title,
+    cause,
+    ...steps,
+  ]),
 
   // System settings sidebar
   'System Administration',

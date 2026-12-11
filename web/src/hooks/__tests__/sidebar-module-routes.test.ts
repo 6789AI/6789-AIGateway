@@ -22,6 +22,17 @@ import { describe, test } from 'node:test'
 import { getSidebarModuleRoute } from '../sidebar-module-routes.ts'
 
 describe('sidebar module routes', () => {
+  test('controls troubleshooting independently from usage logs', () => {
+    assert.deepEqual(getSidebarModuleRoute('/troubleshooting'), {
+      section: 'console',
+      module: 'troubleshooting',
+    })
+    assert.deepEqual(getSidebarModuleRoute('/usage-logs/common'), {
+      section: 'console',
+      module: 'log',
+    })
+  })
+
   test('controls redemption top-up independently from the wallet', () => {
     assert.deepEqual(getSidebarModuleRoute('/redemption-topup'), {
       section: 'personal',

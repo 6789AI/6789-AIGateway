@@ -104,6 +104,23 @@ describe('navigation module configuration', () => {
     assert.equal(config.links.find((link) => link.key === 'docs')?.href, '')
   })
 
+  test('shows troubleshooting by default for legacy console sidebar configuration', () => {
+    const config = parseSidebarModulesAdmin(
+      '{"console":{"enabled":true,"log":false}}'
+    )
+
+    assert.equal(config.console.troubleshooting, true)
+    assert.equal(config.console.log, false)
+  })
+
+  test('preserves a disabled troubleshooting setting', () => {
+    const config = parseSidebarModulesAdmin(
+      '{"console":{"enabled":true,"troubleshooting":false}}'
+    )
+
+    assert.equal(config.console.troubleshooting, false)
+  })
+
   test('shows redemption top-up by default for legacy sidebar configuration', () => {
     const config = parseSidebarModulesAdmin(
       '{"personal":{"enabled":true,"topup":true,"personal":true}}'

@@ -94,6 +94,11 @@ export function SidebarModulesCard() {
           description: t('API usage records'),
         },
         {
+          key: 'troubleshooting',
+          title: t('Troubleshooting'),
+          description: t('Find common error causes and troubleshooting steps.'),
+        },
+        {
           key: 'midjourney',
           title: t('Drawing Logs'),
           description: t('Drawing task records'),
