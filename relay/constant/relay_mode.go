@@ -59,6 +59,7 @@ const (
 
 	RelayModeImageSubmit
 	RelayModeImageFetch
+	RelayModeTripo3DSubmit
 )
 
 func Path2RelayMode(path string) int {

@@ -91,7 +91,13 @@ func getPriority(group string, model string, retry int) (int, error) {
 	return priorityToUse, nil
 }
 
-func getChannelQuery(group string, model string, retry int) (*gorm.DB, error) {
+func getChannelQuery(group string, model string, retry int, filterByProtocol bool) (*gorm.DB, error) {
+	if filterByProtocol {
+		// A higher-priority channel listing this model may only support synchronous requests.
+		// Keep all tiers until the protocol and model mapping have been checked.
+		return DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true).
+			Order("COALESCE(priority, 0) DESC"), nil
+	}
 	maxPrioritySubQuery := DB.Model(&Ability{}).Select("MAX(priority)").Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true)
 	channelQuery := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ? and priority = (?)", group, model, true, maxPrioritySubQuery)
 	if retry != 0 {
@@ -109,20 +115,18 @@ func getChannelQuery(group string, model string, retry int) (*gorm.DB, error) {
 func GetChannel(group string, model string, retry int, requestPath string) (*Channel, error) {
 	var abilities []Ability
 
-	var err error = nil
-	channelQuery, err := getChannelQuery(group, model, retry)
+	filterByProtocol := requestPath == relayconstant.AsyncImageGenerationSelectionPath || constant.IsTripo3DPath(requestPath)
+	channelQuery, err := getChannelQuery(group, model, retry, filterByProtocol)
 	if err != nil {
 		return nil, err
 	}
-	if common.UsingMainDatabase(common.DatabaseTypeSQLite) || common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		err = channelQuery.Order("weight DESC").Find(&abilities).Error
-	} else {
-		err = channelQuery.Order("weight DESC").Find(&abilities).Error
-	}
-	if err != nil {
+	if err = channelQuery.Order("weight DESC").Find(&abilities).Error; err != nil {
 		return nil, err
 	}
 	abilities = filterAbilitiesByRequestPathAndModel(abilities, requestPath, model)
+	if filterByProtocol {
+		abilities = abilitiesAtRetryPriority(abilities, retry)
+	}
 	channel := Channel{}
 	if len(abilities) > 0 {
 		// Randomly choose one
@@ -147,11 +151,25 @@ func GetChannel(group string, model string, retry int, requestPath string) (*Cha
 	return &channel, err
 }
 
+// abilitiesAtRetryPriority takes eligible abilities sorted by descending priority.
+// Once retries exhaust the available tiers, keep using the lowest one.
+func abilitiesAtRetryPriority(abilities []Ability, retry int) []Ability {
+	start := 0
+	for i := 1; i < len(abilities); i++ {
+		if lo.FromPtr(abilities[i].Priority) == lo.FromPtr(abilities[start].Priority) {
+			continue
+		}
+		if retry <= 0 {
+			return abilities[start:i]
+		}
+		start = i
+		retry--
+	}
+	return abilities[start:]
+}
+
 // filterAbilitiesByRequestPathAndModel restricts candidates by request path and
-// model for the DB (non-memory-cache) selection path. Only Advanced Custom
-// (type 58) channels are path-checked: kept only when one of their routes matches
-// requestPath and model; all other channel types always pass. When requestPath is
-// empty, filtering is skipped.
+// model for the DB selection path, including native async task capabilities.
 func filterAbilitiesByRequestPathAndModel(abilities []Ability, requestPath string, model string) []Ability {
 	if requestPath == "" || len(abilities) == 0 {
 		return abilities
@@ -169,7 +187,7 @@ func filterAbilitiesByRequestPathAndModel(abilities []Ability, requestPath strin
 
 	var channels []*Channel
 	if err := DB.Where("id IN ?", channelIds).Find(&channels).Error; err != nil {
-		if requestPath == relayconstant.AsyncImageGenerationSelectionPath {
+		if requestPath == relayconstant.AsyncImageGenerationSelectionPath || constant.IsTripo3DPath(requestPath) {
 			return nil
 		}
 		// On error, fall back to unfiltered candidates to avoid blocking selection
@@ -187,6 +205,12 @@ func filterAbilitiesByRequestPathAndModel(abilities []Ability, requestPath strin
 
 	filtered := make([]Ability, 0, len(abilities))
 	for _, ability := range abilities {
+		if constant.IsTripo3DPath(requestPath) {
+			if ChannelSupportsTripo3D(channelsByID[ability.ChannelId], requestPath, model) {
+				filtered = append(filtered, ability)
+			}
+			continue
+		}
 		if requestPath == relayconstant.AsyncImageGenerationSelectionPath {
 			if ChannelSupportsAsyncImage(channelsByID[ability.ChannelId], model) {
 				filtered = append(filtered, ability)

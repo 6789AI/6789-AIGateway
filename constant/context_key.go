@@ -13,6 +13,7 @@ const (
 	// channel selection and affinity matching.
 	ContextKeyChannelSelectionPath ContextKey = "channel_selection_path"
 	ContextKeyAsyncImageRequest    ContextKey = "async_image_request"
+	ContextKeyFluxPortParent       ContextKey = "fluxport_parent"
 
 	/* token related keys */
 	ContextKeyTokenUnlimited         ContextKey = "token_unlimited_quota"

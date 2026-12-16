@@ -7,7 +7,7 @@
 - 以仓库当前代码为准，不以供应商宣传页或路由是否存在作为唯一判断依据。
 - “支持”要求默认流程完整具备路由、请求转换、上游 URL、请求发送和响应处理；仅注册 Gin 路由不算支持。
 - 本文档按全局和渠道级 `PassThroughBodyEnabled` 均关闭的默认行为记录。开启透传后，上游可能接受更多端点，但不改变本表的默认支持结论。
-- 异步图像默认关闭；表中的“异步图像（配置）”仅在渠道高级设置显式开启并选择与上游匹配的 Ali、New API 或 Grsai 协议后可用。
+- 异步图像默认关闭；表中的“异步图像（配置）”仅在渠道高级设置显式开启并选择与上游匹配的 Ali、New API 或 FluxPort 协议后可用。
 - 模型、API 版本、区域、密钥类型或自定义 Base URL 造成的供应商限制，记录为“条件支持”。
 - `GET /v1/models` 等模型目录接口主要返回本系统可用模型，不代表所选上游渠道支持表中的所有推理端点。
 
@@ -46,7 +46,7 @@
 
 | ID | 渠道类型 | 文本与协议 | 向量与排序 | 图像与音频 | 实时与任务 | 关键限制 |
 | ---: | --- | --- | --- | --- | --- | --- |
-| 1 | OpenAI | Chat、Comp、Msg、Resp、Compact、Gemini、Mod | Emb、Rank（透传） | ImgG、ImgE、TTS、STT | RT、OpenAI Video、Vinted Video（配置）、异步图像（配置） | `seedream-5.5` 文生图将 `aspect_ratio` 别名映射为 `ratio`；对 `relay.hjm-mb.com` 再将常用比例转换为 `size`（上游决定最终像素）；官方上游是否实现 Rank 由上游决定；Vinted 按映射模型及实时目录转换，不支持 remix |
+| 1 | OpenAI | Chat、Comp、Msg、Resp、Compact、Gemini、Mod | Emb、Rank（透传） | ImgG、ImgE、TTS、STT | RT、OpenAI Video、Vinted Video（配置）、异步图像（配置）、Tripo3D（配置） | `seedream-5.5` 文生图将 `aspect_ratio` 别名映射为 `ratio`；对 `relay.hjm-mb.com` 再将常用比例转换为 `size`（上游决定最终像素）；FluxPort 支持 midjourney-v8.2 和 Tripo3D 原生任务；官方上游是否实现 Rank 由上游决定；Vinted 按映射模型及实时目录转换，不支持 remix |
 | 2 | MjProxy | - | - | - | Midjourney | 仅使用 `/mj` 专用任务路由 |
 | 3 | Azure | Chat、Comp、Msg、Resp、Compact、Gemini、Mod | Emb、Rank（透传） | ImgG、ImgE、TTS、STT（条件） | RT、异步图像（配置） | 使用 Azure deployment 和 API version URL；无视频任务适配器 |
 | 4 | Ollama | Chat、Comp、Msg | Emb | - | - | 分别映射到 `/api/chat`、`/api/generate`、`/api/embed` |
@@ -152,10 +152,66 @@ Gemini 和 Vertex AI 渠道中的正式 Nano Banana 型号支持 OpenAI `/v1/ima
 | `POST /v1/video/generations`、`GET /v1/video/generations/:task_id` | 与统一视频任务渠道相同 | 旧版兼容入口 |
 | `/kling/v1/videos/text2video`、`/kling/v1/videos/image2video` 及查询路由 | Kling | Kling 官方格式兼容入口 |
 | `POST /jimeng/` | Jimeng | 即梦官方格式入口 |
-| `POST /v1/images/generations`，请求 `async=true` 或 Header `Prefer: respond-async` | 表中标记“异步图像（配置）”且已开启开关的渠道 | 按渠道选择 Ali、New API 或 Grsai 提交协议；协议与上游不匹配时直接报错，不降级同步 |
+| `POST /v1/images/generations`，请求 `async=true` 或 Header `Prefer: respond-async` | 表中标记“异步图像（配置）”且已开启开关的渠道 | 按渠道选择 Ali、New API 或 FluxPort 提交协议；协议与上游不匹配时直接报错，不降级同步 |
 | `GET /v1/images/generations/:task_id` | 异步图像任务 | 查询本系统任务；提交时已快照上游轮询 URL 与认证配置 |
+| `GET /v1/images/generations/:task_id/assets/:index` | FluxPort 已完成的图片任务 | 使用当前用户的 New API 令牌下载原图，序号从 0 开始。上游密钥只在服务端使用 |
+| `POST /v1/tripo3d/upload` | 标有异步图像配置且选择 FluxPort 的渠道 | 上传一个文件，返回临时地址，不创建计费任务 |
+| `POST /v1/tripo3d/generate` | 同上 | Tripo3D 3.1 / 3.0 文字、单图、多视角生成 |
+| `POST /v1/tripo3d/mesh/segment`、`/v1/tripo3d/mesh/decimate`、`/v1/tripo3d/mesh/image2decimate` | 同上 | 拆分 GLB、重拓扑 FBX、图片生成低面模型，分别按对应的模型 ID 计价 |
+| `GET /v1/tripo3d/query/:task_id`、`GET /v1/tripo3d/works/:task_id` | 同上 | 分别查询生成和网格处理任务。提交时的 New API 令牌即使额度用尽仍可查询原任务，禁用或过期则拒绝 |
 | `/mj/submit/*`、`/mj/task/*`、`/mj/insight-face/*` | MjProxy、MjProxyPlus | Midjourney 专用任务集合 |
 | `/suno/submit/:action`、`/suno/fetch` | SunoAPI | Suno 专用任务集合 |
+
+### FluxPort 异步图片
+
+在有“异步图像（配置）”标记的渠道中开启异步图片，选择 **FluxPort**（`async_image_provider: "fluxport"`）。推荐使用 OpenAI 渠道、Base URL `https://api.ai-media.vip` 和绑定 MidJourney 分组的密钥。这里按 FluxPort 协议直接拼接上游路径，无需在自定义路由中配置转换。只有映射后为 `midjourney-v8.2` 的模型走此协议。参见[流港模型文档](https://uselg.top/docs?model=midjourney-v8.2&group_id=136&offer_id=media_e38d9cf05ab4e950b4db27d4c9eb15d5)。
+
+```http
+POST /v1/images/generations
+Authorization: Bearer <New API 令牌>
+Content-Type: application/json
+Idempotency-Key: mj-request-001
+
+{"model":"midjourney-v8.2","async":true,"operation":"imagine","prompt":"雨后山村","aspect_ratio":"16:9","speed":"fast","n":1}
+```
+
+- 推荐显式使用 `async: true` 或 `Prefer: respond-async` 以筛选异步渠道。若已选中启用 FluxPort 的对应渠道，省略异步标记也按异步任务处理。拒绝 `async: false`、`stream: true`、`n` 不等于 1、非 fast 速度及不适用的 `size`、`quality`、`background`、`output_format`。
+- 绘图默认 `imagine`。参考图放入 `images[].image_url`，用 PNG、JPEG 或 WebP Data URL，每张最多 20 MB，整个请求仍受本站请求大小限制。`blend` 要求 2–5 张，`describe` 要求 1 张。暂不支持 `shorten` 和 `uploads`。
+- 收到 HTTP 202 后，使用返回的公开任务 ID 查询 `GET /v1/images/generations/{task_id}`。网关轮询上游 `/v1/images/tasks/{上游ID}?view=summary`，把状态转为 `queued`、`in_progress`、`completed` 或 `failed`。`upstream_status` 保留原始状态，`paused` 和 `uncertain` 表示尚未确认，继续查询原任务。图片通过 `data[].url` 或 `assets[].download_url` 返回本站相对路径，下载携带本站令牌。反推结果见 `midjourney.text` 或 `texts`。
+- 选图、变化、放大、重抽、扩图和局部编辑时，把上一步的公开 ID 作为 `parent_task_id`，并原样使用其 `midjourney.actions[]` 里的 `operation` 和 `action_id`，沿用原模型、用户和分组。网关校验并绑定原渠道和凭据。局部编辑或自定义扩图若要求确认，使用窗口任务新 ID 和按钮主动提交 `modal`，带 `prompt` 和 `mask_base64`（与原图同尺寸的全不透明灰度 PNG Data URL，白色为修改区域）或 `zoom`（1–2）。
+- 需要配置模型按次价格。可在模型定价中添加 `<请求模型名>:<operation>` 的按次价，例如 `midjourney-v8.2:upscale`。未设置操作价时使用请求模型的按次价。一次操作返回多张图片也只算一次，编辑和确认分别计费。任务失败走现有退款流程，查询和下载不计费。
+- 每次新操作建议使用新的 `Idempotency-Key`，断线后应使用原请求体和原键重试。网关按用户和令牌隔离，避免重复受理或扣费。已获得任务 ID 时优先查询原任务，不要换键重提。
+
+### FluxPort Tripo3D
+
+推荐单独配置 OpenAI 渠道，代理地址填 `https://api.uselg.top`，使用已开通 Tripo3D 分组的流港密钥。在高级设置中启用异步生图，选择 FluxPort。该开关也控制以下 3D 路由。创建任务时使用 JSON，无需 `async` 字段。不支持流式输出和骨骼绑定。详见[流港 Tripo3D 接口说明](https://uselg.top/docs?model=tripo3d-v3.1-20260211&group_id=169&offer_id=media_89f25209045bcf3b87db294d24fa57cc)。
+
+将需要的模型 ID 添加到渠道并分别配置按次价格。生成和上传接受完整 ID、去掉 `tripo3d-` 前缀的短版本号或渠道映射别名，省略时默认使用 3.1。网格操作由路径决定模型。每个任务预扣一次，明确失败后退款。文件数量、组件数量和贴图分辨率不增加计费次数，上传和查单免费。
+
+| 渠道模型 ID | 路径（相对于 `/v1/tripo3d`） | 参数 |
+| --- | --- | --- |
+| `tripo3d-v3.1-20260211` | `/generate` | 支持 2K、4K、8K 贴图 |
+| `tripo3d-v3.0-20250812` | `/generate` | 支持 2K、4K 贴图 |
+| `tripo3d-segment` | `/mesh/segment` | `glbUrl` |
+| `tripo3d-decimate` | `/mesh/decimate` | `fbxUrl`、`numOfFaces` |
+| `tripo3d-image2decimate` | `/mesh/image2decimate` | `imageUrl`、`numOfFaces` |
+
+```http
+POST /v1/tripo3d/generate
+Authorization: Bearer <New API 令牌>
+Content-Type: application/json
+Idempotency-Key: 0e13221c-c3ad-47c1-839e-e7c934ba8dd6
+
+{"model":"v3.1-20260211","prompt":"陶瓷茶壶，竹制提梁","faceCount":100000,"enableTexture":true,"textureOptions":{"texRes":"8K","removeLighting":false}}
+```
+
+- 生成时在 `prompt`（1–2000 个字符）、`imageUrl`（单张 HTTP(S) 地址）和多视角数组之间三选一。多视角使用等长的 `imageList` 和 `imageTagList`，要求 2–8 张、标签唯一且包含 `frontView`。其他标签有 `rearView`、`leftView`、`rightView`、`topView`、`bottomView`、`frontLeftView` 和 `frontRightView`。生成面数 `faceCount` 为 1–2,000,000 的整数。传 `enableTexture: false` 时省略 `textureOptions`。
+- 本地文件先通过 `multipart/form-data` 提交到 `/v1/tripo3d/upload`，包含单个 `file` 和可选的 `model`。单文件最多 50 MiB，整个表单仍受站点请求体上限约束。将返回的 `url` 用于对应的图片或模型字段。
+- 两种拓扑操作要求 `numOfFaces` 为 100–60,000 的整数，可选 `polygonType` 为 `triangle` 或 `quadrilateral`，可选 `modelVersion` 仅支持 `v3.0`。
+- 每个新任务使用独立 UUID 作为 `Idempotency-Key`。未提供时网关代为生成并在响应头返回。同一令牌和 UUID 重放时须保持方法、路径、Content-Type 和正文一致，冲突返回 409。通常返回已保存任务。只有上游明确返回 `retry_same_request: true`，客户端重放原请求时才会使用原凭据和幂等编号再次提交，不二次预扣。网关不会自动切换渠道重试。
+- 创建返回 HTTP 202，保存 `id` 和 `query`。生成还返回 `creationsId`，网格操作还返回 `worksId`。用相同的 New API 令牌 GET `query` 指向的本站路径，遵守 `Retry-After`。网关使用原上游密钥轮询。遇到 `submitting`、`uncertain` 或 `retryable` 时优先查询原任务。成功后按实际返回的 `files.glb`、`files.fbx`、`files.obj` 下载，不向文件地址发送本站密钥。流港查单窗口为 7 天，文件链接可能更早过期。
+
+### Vinted 视频
 
 OpenAI/Sora 渠道可通过 `settings.video_protocol=vinted` 启用 Vinted 专用协议；为兼容已有配置，未设置该字段且 Base URL 主机为 `vinted.cam` 或其子域时也会识别。客户端继续使用平铺 JSON（`model/prompt/duration/ratio/resolution/image_urls` 及既有图片别名）；网关以渠道映射后的模型 ID 查询 `/v1/catalog`，仅接受当前目录中可用的模型，不内置旧模型白名单。目录未就绪或过期时停止新建。参数默认值、枚举、范围、提示词长度、输入模式和图片组合按目录校验，未声明的画质字段不会发给上游；显式非法值不会被静默替换。参考图片通过受保护下载器读取原字节，按带 `name/image_b64` 的 `/v1/files` 合同换取 `asset_id`；旧 `image_ids` 先读取原图片再上传，不能冒充图库资产。网关不对外暴露 `/v1/files`，也不添加视频或音频参考入口。
 

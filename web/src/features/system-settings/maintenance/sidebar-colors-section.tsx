@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useEffect } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
@@ -29,11 +28,16 @@ import {
   FormLabel,
   FormMessage,
 } from '@/components/ui/form'
+import {
+  getSidebarItemDisplay,
+  getSidebarSection,
+} from '@/hooks/use-sidebar-config'
 import { useSidebarData } from '@/hooks/use-sidebar-data'
 import {
   NAV_COLOR_PATTERN,
   type SidebarNavColors,
 } from '@/lib/navigation-colors'
+import type { SidebarModulesAdminConfig } from '@/lib/sidebar-modules'
 
 import { SettingsForm } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
@@ -54,8 +58,23 @@ const colorsSchema = z.record(
 type SidebarColorFormValues = z.infer<typeof colorsSchema>
 
 type SidebarColorsSectionProps = {
+  modules: SidebarModulesAdminConfig
   config: SidebarNavColors
   initialSerialized: string
+}
+
+function SidebarColorLabel(props: { title: string; original: string }) {
+  return (
+    <span className='min-w-0 leading-snug wrap-anywhere'>
+      {props.title}
+      {props.title !== props.original && (
+        <span className='text-muted-foreground text-xs font-normal'>
+          {' '}
+          ({props.original})
+        </span>
+      )}
+    </span>
+  )
 }
 
 export function SidebarColorsSection(props: SidebarColorsSectionProps) {
@@ -64,12 +83,8 @@ export function SidebarColorsSection(props: SidebarColorsSectionProps) {
   const groups = useSidebarData().navGroups
   const form = useForm<SidebarColorFormValues>({
     resolver: zodResolver(colorsSchema),
-    defaultValues: props.config,
+    values: props.config,
   })
-
-  useEffect(() => {
-    form.reset(props.config)
-  }, [form, props.config])
 
   const onSubmit = async (values: SidebarColorFormValues) => {
     const colors = { ...props.config }
@@ -101,46 +116,62 @@ export function SidebarColorsSection(props: SidebarColorsSectionProps) {
             resetLabel='Reset to default'
             saveLabel='Save colors'
           />
-          {groups.map((group) => (
-            <div key={group.id ?? group.title} className='space-y-2'>
-              <h3 className='text-muted-foreground text-xs font-medium'>
-                {group.title}
-              </h3>
-              <div className='divide-y border-y'>
-                {group.items.map((item) => {
-                  const key = item.url ?? item.type
-                  if (!key) return null
-                  const Icon = item.icon
-                  return (
-                    <FormField
-                      key={key}
-                      control={form.control}
-                      name={key}
-                      render={({ field }) => (
-                        <FormItem className='grid min-w-0 gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(12rem,16rem)] sm:items-center'>
-                          <FormLabel className='flex min-w-0 items-center gap-2'>
-                            {Icon && <Icon className='size-4 shrink-0' />}
-                            <span className='truncate'>{item.title}</span>
-                          </FormLabel>
-                          <div className='min-w-0'>
-                            <NavigationColorInput
-                              label={`${item.title} ${t('Text color')}`}
-                              value={field.value ?? ''}
-                              name={field.name}
-                              onChange={field.onChange}
-                              onBlur={field.onBlur}
-                              inputRef={field.ref}
-                            />
-                            <FormMessage />
-                          </div>
-                        </FormItem>
-                      )}
-                    />
-                  )
-                })}
+          {groups.map((group) => {
+            const section = getSidebarSection(group)
+            const groupTitle = section
+              ? props.modules.moduleLabels[section]?.title
+              : undefined
+            return (
+              <div
+                key={group.id ?? group.title}
+                className='@container min-w-0 space-y-2'
+              >
+                <h3 className='text-sm font-semibold'>
+                  <SidebarColorLabel
+                    title={groupTitle ?? group.title}
+                    original={group.title}
+                  />
+                </h3>
+                <div className='grid grid-cols-1 gap-x-8 @5xl:grid-cols-2'>
+                  {group.items.map((item) => {
+                    const key = item.url ?? item.type
+                    if (!key) return null
+                    const { title } = getSidebarItemDisplay(item, props.modules)
+                    const Icon = item.icon
+                    return (
+                      <FormField
+                        key={key}
+                        control={form.control}
+                        name={key}
+                        render={({ field }) => (
+                          <FormItem className='grid min-w-0 grid-cols-1 gap-2 border-t py-2.5 @md:grid-cols-[minmax(0,1fr)_14rem] @md:items-center @md:gap-4'>
+                            <FormLabel className='flex min-w-0 items-center gap-2'>
+                              {Icon && <Icon className='size-4 shrink-0' />}
+                              <SidebarColorLabel
+                                title={title}
+                                original={item.title}
+                              />
+                            </FormLabel>
+                            <div className='min-w-0'>
+                              <NavigationColorInput
+                                label={`${title} ${t('Text color')}`}
+                                value={field.value ?? ''}
+                                name={field.name}
+                                onChange={field.onChange}
+                                onBlur={field.onBlur}
+                                inputRef={field.ref}
+                              />
+                              <FormMessage />
+                            </div>
+                          </FormItem>
+                        )}
+                      />
+                    )
+                  })}
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </SettingsForm>
       </Form>
     </SettingsSection>

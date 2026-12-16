@@ -19,7 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
-import { parseHeaderNavModules, parseSidebarModulesAdmin } from '../config.ts'
+import {
+  parseHeaderNavModules,
+  parseSidebarModulesAdmin,
+  serializeSidebarModulesAdmin,
+} from '../config.ts'
 
 describe('navigation module configuration', () => {
   test('shows Comfy Canvas by default for legacy header configuration', () => {
@@ -109,8 +113,8 @@ describe('navigation module configuration', () => {
       '{"console":{"enabled":true,"log":false}}'
     )
 
-    assert.equal(config.console.troubleshooting, true)
-    assert.equal(config.console.log, false)
+    assert.equal(config.sections.console.troubleshooting, true)
+    assert.equal(config.sections.console.log, false)
   })
 
   test('preserves a disabled troubleshooting setting', () => {
@@ -118,7 +122,7 @@ describe('navigation module configuration', () => {
       '{"console":{"enabled":true,"troubleshooting":false}}'
     )
 
-    assert.equal(config.console.troubleshooting, false)
+    assert.equal(config.sections.console.troubleshooting, false)
   })
 
   test('shows redemption top-up by default for legacy sidebar configuration', () => {
@@ -126,7 +130,7 @@ describe('navigation module configuration', () => {
       '{"personal":{"enabled":true,"topup":true,"personal":true}}'
     )
 
-    assert.equal(config.personal.redemptionTopup, true)
+    assert.equal(config.sections.personal.redemptionTopup, true)
   })
 
   test('preserves a disabled redemption top-up setting', () => {
@@ -134,6 +138,112 @@ describe('navigation module configuration', () => {
       '{"personal":{"enabled":true,"redemptionTopup":false}}'
     )
 
-    assert.equal(config.personal.redemptionTopup, false)
+    assert.equal(config.sections.personal.redemptionTopup, false)
+  })
+})
+
+describe('sidebar link configuration', () => {
+  test('isolates malformed or blank overrides from valid names and legacy switches', () => {
+    const config = parseSidebarModulesAdmin(
+      JSON.stringify({
+        personal: { topup: false },
+        moduleLabels: {
+          personal: {
+            title: '  My area ',
+            topup: '  ',
+            enabled: 'bad',
+            personal: 123,
+          },
+          console: {
+            token: 'x'.repeat(41),
+            detail: '  Panel  ',
+            other: 'wrong',
+          },
+          admin: null,
+          chat: [],
+          extra: { title: 'Invalid' },
+        },
+      })
+    )
+    assert.equal(config.sections.moduleLabels, undefined)
+    assert.equal(config.sections.personal.topup, false)
+    assert.deepEqual(config.moduleLabels, {
+      personal: { title: 'My area' },
+      console: { detail: 'Panel' },
+    })
+    config.moduleLabels = { personal: { title: ' ' }, console: { detail: '' } }
+    assert.equal(
+      JSON.parse(serializeSidebarModulesAdmin(config)).moduleLabels,
+      undefined
+    )
+  })
+
+  test('preserves legacy switches and ordered custom links through a save', () => {
+    const links = [
+      {
+        key: 'custom-stock',
+        label: 'Stock',
+        href: '/stock?page=2#sku',
+        enabled: true,
+      },
+      {
+        key: 'custom-docs',
+        label: 'Docs',
+        href: 'https://example.org/docs',
+        enabled: false,
+      },
+    ]
+    const parsed = parseSidebarModulesAdmin(
+      JSON.stringify({
+        console: { enabled: true, log: false },
+        plugin: { enabled: false, feature: true },
+        customLinks: { console: links },
+      })
+    )
+    const saved = JSON.parse(serializeSidebarModulesAdmin(parsed))
+    assert.equal(saved.console.log, false)
+    assert.equal(saved.console.troubleshooting, true)
+    assert.deepEqual(saved.plugin, { enabled: false, feature: true })
+    assert.deepEqual(saved.customLinks, { console: links })
+    assert.deepEqual(parseSidebarModulesAdmin(JSON.stringify(saved)), parsed)
+  })
+
+  test('filters malformed, duplicate and unsafe links without losing valid siblings', () => {
+    const valid = { key: 'custom-help', label: 'Help', href: '/help' }
+    const { customLinks } = parseSidebarModulesAdmin(
+      JSON.stringify({
+        customLinks: {
+          personal: [
+            null,
+            { ...valid, label: '  ' },
+            { ...valid, label: 'a'.repeat(41) },
+            { ...valid, key: 'topup' },
+            { ...valid, href: 'javascript:alert(1)' },
+            { ...valid, href: '//example.com' },
+            { ...valid, href: 'https://user:secret@example.com' },
+            { ...valid, href: 'https://@example.com' },
+            { ...valid, href: 'https:///example.com' },
+            { ...valid, href: '/hel\u0000p' },
+            { ...valid, href: '/\\example.com' },
+            { ...valid, href: '/a b' },
+            { ...valid, enabled: 'false' },
+            valid,
+            { ...valid, label: 'Duplicate' },
+          ],
+          unknown: [valid],
+          console: {},
+        },
+      })
+    )
+    assert.deepEqual(customLinks, { personal: [{ ...valid, enabled: true }] })
+  })
+
+  test('omits empty groups when deleting the last link', () => {
+    const config = parseSidebarModulesAdmin('')
+    config.customLinks.admin = []
+    assert.equal(
+      'customLinks' in JSON.parse(serializeSidebarModulesAdmin(config)),
+      false
+    )
   })
 })

@@ -45,16 +45,16 @@ func TestChannelValidateSettingsValidatesAsyncImageProvider(t *testing.T) {
 	for _, provider := range []string{
 		dto.AsyncImageProviderAli,
 		dto.AsyncImageProviderNewAPI,
-		dto.AsyncImageProviderGrsai,
+		dto.AsyncImageProviderFluxPort,
 	} {
 		channel := &Channel{Type: constant.ChannelTypeOpenAI}
 		channel.SetOtherSettings(dto.ChannelOtherSettings{AsyncImageEnabled: true, AsyncImageProvider: provider})
 		require.NoError(t, channel.ValidateSettings())
 	}
 
-	t.Run("legacy provider remains inert while disabled", func(t *testing.T) {
+	t.Run("valid provider remains inert while disabled", func(t *testing.T) {
 		channel := &Channel{Type: constant.ChannelTypeOpenAI}
-		channel.SetOtherSettings(dto.ChannelOtherSettings{AsyncImageProvider: dto.AsyncImageProviderGrsai})
+		channel.SetOtherSettings(dto.ChannelOtherSettings{AsyncImageProvider: dto.AsyncImageProviderFluxPort})
 		require.NoError(t, channel.ValidateSettings())
 	})
 

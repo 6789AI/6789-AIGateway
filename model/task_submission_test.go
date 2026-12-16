@@ -36,7 +36,7 @@ func TestTaskSubmissionReservationPreventsDuplicateCreationAndReusesTask(t *test
 	require.NoError(t, err)
 	assert.Equal(t, TaskSubmissionOwner, first.State)
 
-	bound, err := BindTaskSubmissionChannel(scopeHash, first.TaskID, first.LeaseToken, 89, 2)
+	bound, err := BindTaskSubmissionChannel(scopeHash, first.TaskID, first.LeaseToken, 89, 2, "original-account")
 	require.NoError(t, err)
 	assert.Equal(t, 89, bound.ChannelID)
 	assert.Equal(t, 2, bound.ChannelKeyIndex)
@@ -53,6 +53,7 @@ func TestTaskSubmissionReservationPreventsDuplicateCreationAndReusesTask(t *test
 	assert.Equal(t, "task_public", retry.TaskID)
 	assert.Equal(t, 89, retry.ChannelID)
 	assert.Equal(t, 2, retry.ChannelKeyIndex)
+	assert.Equal(t, "original-account", retry.ChannelFingerprint)
 
 	task := &Task{TaskID: retry.TaskID, UserId: 10, Status: TaskStatusSubmitted}
 	require.NoError(t, InsertTaskWithSubmission(task, scopeHash, retry.LeaseToken))
@@ -99,7 +100,7 @@ func TestTaskSubmissionExpiredLeaseRejectsStaleOwner(t *testing.T) {
 	assert.Equal(t, TaskSubmissionOwner, reclaimed.State)
 	assert.Equal(t, first.TaskID, reclaimed.TaskID)
 	assert.NotEqual(t, first.LeaseToken, reclaimed.LeaseToken)
-	_, err = BindTaskSubmissionChannel(scopeHash, first.TaskID, first.LeaseToken, 89, 0)
+	_, err = BindTaskSubmissionChannel(scopeHash, first.TaskID, first.LeaseToken, 89, 0, "")
 	require.Error(t, err)
 
 	err = InsertTaskWithSubmission(

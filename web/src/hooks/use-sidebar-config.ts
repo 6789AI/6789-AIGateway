@@ -16,105 +16,25 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { ExternalLink, Link2 } from 'lucide-react'
 import { useMemo } from 'react'
 
-import type { NavGroup, NavItem } from '@/components/layout/types'
+import { normalizeHref } from '@/components/layout/lib/url-utils'
+import type { NavGroup, NavItem, NavLink } from '@/components/layout/types'
 import { useStatus } from '@/hooks/use-status'
+import { resolveLegacyRoute } from '@/lib/legacy-route'
+import { ROLE } from '@/lib/roles'
+import {
+  isSidebarLinkSection,
+  parseSidebarModulesAdmin,
+  type SidebarModulesAdminConfig,
+} from '@/lib/sidebar-modules'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { getSidebarModuleRoute } from './sidebar-module-routes'
 
-type SidebarSectionConfig = {
-  enabled: boolean
-  [key: string]: boolean
-}
-
-type SidebarModulesAdminConfig = Record<string, SidebarSectionConfig>
-
-// User-layer config is shape-identical to admin, but may be null
-// to signal "no narrowing" (empty/invalid/legacy users).
-type SidebarModulesUserConfig = SidebarModulesAdminConfig | null
-
-/**
- * Default sidebar modules configuration
- */
-const DEFAULT_SIDEBAR_MODULES: SidebarModulesAdminConfig = {
-  chat: {
-    enabled: true,
-    playground: true,
-    chat: true,
-  },
-  console: {
-    enabled: true,
-    detail: true,
-    token: true,
-    log: true,
-    troubleshooting: true,
-    midjourney: true,
-    task: true,
-  },
-  personal: {
-    enabled: true,
-    topup: true,
-    redemptionTopup: true,
-    personal: true,
-  },
-  admin: {
-    enabled: true,
-    channel: true,
-    models: true,
-    redemption: true,
-    user: true,
-    setting: true,
-    subscription: true,
-  },
-}
-
-const mergeWithDefaultSidebarModules = (
-  config: SidebarModulesAdminConfig
-): SidebarModulesAdminConfig => {
-  const merged: SidebarModulesAdminConfig = { ...config }
-
-  Object.entries(DEFAULT_SIDEBAR_MODULES).forEach(
-    ([sectionKey, defaultSection]) => {
-      const existingSection = merged[sectionKey]
-      if (!existingSection) {
-        merged[sectionKey] = { ...defaultSection }
-        return
-      }
-
-      merged[sectionKey] = { ...defaultSection, ...existingSection }
-      Object.keys(defaultSection).forEach((moduleKey) => {
-        if (merged[sectionKey][moduleKey] === undefined) {
-          merged[sectionKey][moduleKey] = defaultSection[moduleKey]
-        }
-      })
-    }
-  )
-
-  return merged
-}
-
-/**
- * Parse backend SidebarModulesAdmin configuration
- */
-function parseSidebarConfig(
-  value: string | null | undefined
-): SidebarModulesAdminConfig {
-  // If empty string, null, or undefined, use default config
-  if (!value || value.trim() === '') {
-    return DEFAULT_SIDEBAR_MODULES
-  }
-
-  try {
-    const parsed = JSON.parse(value) as SidebarModulesAdminConfig
-    return mergeWithDefaultSidebarModules(parsed)
-  } catch {
-    // eslint-disable-next-line no-console
-    console.error('Failed to parse sidebar modules configuration')
-    return DEFAULT_SIDEBAR_MODULES
-  }
-}
+type SidebarSections = SidebarModulesAdminConfig['sections']
+type SidebarModulesUserConfig = SidebarSections | null
 
 /**
  * Parse user-level sidebar_modules. Returns null when the value is empty,
@@ -128,7 +48,7 @@ function parseUserSidebarConfig(
     return null
   }
   try {
-    const parsed = JSON.parse(value) as SidebarModulesAdminConfig
+    const parsed = JSON.parse(value) as SidebarSections
     if (!parsed || typeof parsed !== 'object') return null
     return parsed
   } catch {
@@ -144,7 +64,7 @@ function parseUserSidebarConfig(
  */
 function isModuleEnabled(
   url: string,
-  adminConfig: SidebarModulesAdminConfig,
+  adminConfig: SidebarSections,
   userConfig: SidebarModulesUserConfig
 ): boolean {
   const mapping = getSidebarModuleRoute(url)
@@ -168,77 +88,126 @@ function isModuleEnabled(
   return userSection[module] !== false
 }
 
-/**
- * Check if a navigation item should be visible
- */
-function isNavItemVisible(
+function getModuleLabel(
+  url: string,
+  labels: SidebarModulesAdminConfig['moduleLabels']
+): string | undefined {
+  // Overview shares the dashboard switch, and System Info only has a role gate.
+  if (url === '/dashboard/overview') return labels.console?.overview
+  if (url === '/system-info') return labels.admin?.systemInfo
+  const route = getSidebarModuleRoute(url)
+  if (!route || !isSidebarLinkSection(route.section)) return undefined
+  return labels[route.section]?.[route.module]
+}
+
+export function getSidebarSection(group: NavGroup) {
+  const section = group.id === 'general' ? 'console' : group.id
+  return section && isSidebarLinkSection(section) ? section : undefined
+}
+
+export function getSidebarItemDisplay(
   item: NavItem,
-  adminConfig: SidebarModulesAdminConfig,
-  userConfig: SidebarModulesUserConfig
-): boolean {
-  // Handle dynamic chat presets type — also runs the admin × user AND gate
-  if ('type' in item && item.type === 'chat-presets') {
-    const adminChat = adminConfig.chat
-    const adminAllowed = Boolean(adminChat?.enabled && adminChat.chat === true)
-    if (!adminAllowed) return false
-    if (!userConfig) return true
-    const userChat = userConfig.chat
-    if (!userChat) return true
-    if (userChat.enabled === false) return false
-    return userChat.chat !== false
-  }
+  config: SidebarModulesAdminConfig,
+  userConfig: SidebarModulesUserConfig = null
+) {
+  const path = item.type === 'chat-presets' ? '/chat' : item.url
+  if (!path) return { title: item.title, visible: true }
 
-  // Handle direct link type
-  if ('url' in item && item.url) {
-    const configUrls = item.configUrls ?? [item.url]
-    return configUrls.some((url) =>
-      isModuleEnabled(url as string, adminConfig, userConfig)
-    )
-  }
-
-  // Handle collapsible type (with sub-items)
-  if ('items' in item && item.items) {
-    // If has sub-items, show this collapsible item if at least one sub-item is visible
-    return item.items.some((subItem) =>
-      isModuleEnabled(subItem.url as string, adminConfig, userConfig)
-    )
-  }
-
-  return true
+  const urls = (item.configUrls ?? [path]).filter((url): url is string => !!url)
+  const visible = urls.filter((url) =>
+    isModuleEnabled(url, config.sections, userConfig)
+  )
+  // Shared entries prefer the first enabled label. The color editor also
+  // needs a name when all the routes for an entry are hidden.
+  const title = (visible.length ? visible : urls)
+    .map((url) => getModuleLabel(url, config.moduleLabels))
+    .find(Boolean)
+  return { title: title ?? item.title, visible: visible.length > 0 }
 }
 
-/**
- * Filter navigation items
- */
-function filterNavItems(
-  items: NavItem[],
-  adminConfig: SidebarModulesAdminConfig,
+function resolveNavGroup(
+  group: NavGroup,
+  config: SidebarModulesAdminConfig,
   userConfig: SidebarModulesUserConfig
-): NavItem[] {
-  return items
-    .map((item) => {
-      // If collapsible item, also filter its sub-items
-      if ('items' in item && item.items) {
-        const filteredSubItems = item.items.filter((subItem) =>
-          isModuleEnabled(subItem.url as string, adminConfig, userConfig)
-        )
+): NavGroup {
+  const { sections: adminConfig, customLinks, moduleLabels } = config
+  const items: NavItem[] = []
+  for (const item of group.items) {
+    if (item.items) {
+      const subItems = item.items.filter((subItem) =>
+        isModuleEnabled(subItem.url as string, adminConfig, userConfig)
+      )
+      if (subItems.length) items.push({ ...item, items: subItems })
+      continue
+    }
 
-        return {
-          ...item,
-          items: filteredSubItems,
-        }
+    const { title, visible } = getSidebarItemDisplay(item, config, userConfig)
+    if (!visible) continue
+    items.push(title === item.title ? item : { ...item, title })
+  }
+
+  const section = getSidebarSection(group)
+  if (!section) return { ...group, items }
+  const customTitle = moduleLabels[section]?.title
+  const result = {
+    ...group,
+    title: customTitle ?? group.title,
+    hasCustomTitle: Boolean(customTitle),
+    items,
+  }
+  const preferences = userConfig?.[section]
+  if (!adminConfig[section]?.enabled || preferences?.enabled === false) {
+    return result
+  }
+
+  for (const link of customLinks[section] ?? []) {
+    if (!link.enabled || preferences?.[link.key] === false) continue
+
+    const item: NavLink = {
+      customLinkKey: link.key,
+      title: link.label,
+      url: link.href,
+      icon: Link2,
+    }
+    const sitePath = link.href.startsWith('/')
+    const destination = new URL(link.href, 'https://sidebar.invalid')
+    if (
+      sitePath ||
+      (typeof window !== 'undefined' &&
+        destination.origin === window.location.origin)
+    ) {
+      // Pasted URLs to this site inherit the same rules as relative paths.
+      const legacyHref = resolveLegacyRoute(link.href)
+      const path = normalizeHref(
+        legacyHref
+          ? new URL(legacyHref, destination).pathname
+          : destination.pathname
+      ).toLowerCase()
+      const base = `/${path.split('/')[1]}`
+      const target = getSidebarModuleRoute(path) ? path : base
+      if (!isModuleEnabled(target, adminConfig, userConfig)) continue
+      if (base === '/system-info' || base === '/system-settings') {
+        item.requiredRole = ROLE.SUPER_ADMIN
+      } else if (getSidebarModuleRoute(target)?.section === 'admin') {
+        item.requiredRole = ROLE.ADMIN
       }
-      return item
-    })
-    .filter((item) => isNavItemVisible(item, adminConfig, userConfig))
+    }
+    if (!sitePath) {
+      item.externalUrl = link.href
+      item.icon = ExternalLink
+    }
+    items.push(item)
+  }
+
+  return result
 }
 
 /**
- * Filter sidebar navigation groups by admin × user sidebar_modules config.
+ * Read the shared admin × user sidebar_modules config.
  *
  * Two layers, AND-combined:
  *   1. Admin (status.SidebarModulesAdmin) — authoritative, falls back to
- *      DEFAULT_SIDEBAR_MODULES when empty/invalid. Disabling here hides the
+ *      built-in defaults when empty/invalid. Disabling here hides the
  *      item for everyone regardless of user preference.
  *   2. User (auth.user.sidebar_modules) — narrower overlay, null sentinel
  *      means "don't narrow". A section/module is only hidden if the user
@@ -249,42 +218,38 @@ function filterNavItems(
  *      stale historical value cannot lock them out of entries they have no
  *      UI to restore.
  */
-export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
+function useSidebarSettings() {
   const { status } = useStatus()
-  const { auth } = useAuthStore()
+  const preferences = useAuthStore(({ auth }) =>
+    auth.user?.permissions?.sidebar_settings === false
+      ? null
+      : auth.user?.sidebar_modules
+  )
 
   const adminConfig = useMemo(
     () =>
-      parseSidebarConfig(
+      parseSidebarModulesAdmin(
         status?.SidebarModulesAdmin as string | null | undefined
       ),
     [status?.SidebarModulesAdmin]
   )
 
-  const userConfig = useMemo(() => {
-    // If the backend marks the user as unable to configure the sidebar
-    // (e.g. root accounts), skip the user overlay entirely — a stale
-    // historical sidebar_modules value from a previous role would otherwise
-    // hide admin entries for someone who has no in-product UI to restore
-    // them.
-    if (auth?.user?.permissions?.sidebar_settings === false) {
-      return null
-    }
-    return parseUserSidebarConfig(auth?.user?.sidebar_modules)
-  }, [auth?.user?.permissions?.sidebar_settings, auth?.user?.sidebar_modules])
+  const userConfig = useMemo(
+    () => parseUserSidebarConfig(preferences),
+    [preferences]
+  )
+  return { adminConfig, userConfig }
+}
 
-  const filteredNavGroups = useMemo(
+export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
+  const { adminConfig, userConfig } = useSidebarSettings()
+  return useMemo(
     () =>
       navGroups
-        .map((group) => ({
-          ...group,
-          items: filterNavItems(group.items, adminConfig, userConfig),
-        }))
+        .map((group) => resolveNavGroup(group, adminConfig, userConfig))
         .filter((group) => group.items.length > 0), // Only show navigation groups with visible items
     [navGroups, adminConfig, userConfig]
   )
-
-  return filteredNavGroups
 }
 
 /**
@@ -293,16 +258,6 @@ export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
  * dropdown's wallet link) so they honour the same "wallet display" toggle.
  */
 export function useIsSidebarModuleVisible(url: string): boolean {
-  const { status } = useStatus()
-  const { auth } = useAuthStore()
-
-  const adminConfig = parseSidebarConfig(
-    status?.SidebarModulesAdmin as string | null | undefined
-  )
-  const userConfig =
-    auth?.user?.permissions?.sidebar_settings === false
-      ? null
-      : parseUserSidebarConfig(auth?.user?.sidebar_modules)
-
-  return isModuleEnabled(url, adminConfig, userConfig)
+  const { adminConfig, userConfig } = useSidebarSettings()
+  return isModuleEnabled(url, adminConfig.sections, userConfig)
 }

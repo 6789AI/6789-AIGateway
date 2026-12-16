@@ -185,6 +185,11 @@ export const TASK_ACTIONS = {
   FIRST_TAIL_GENERATE: 'firstTailGenerate', // 首尾生视频
   REFERENCE_GENERATE: 'referenceGenerate', // 参照生视频
   REMIX_GENERATE: 'remixGenerate', // 视频 Remix
+
+  TRIPO3D_GENERATE: 'tripo3dGenerate',
+  TRIPO3D_SEGMENT: 'tripo3dSegment',
+  TRIPO3D_DECIMATE: 'tripo3dDecimate',
+  TRIPO3D_IMAGE_TO_DECIMATE: 'tripo3dImage2Decimate',
 } as const
 
 /**
@@ -298,6 +303,22 @@ export const TASK_ACTION_MAPPINGS: Record<string, StatusMapping> = {
   },
   [TASK_ACTIONS.REMIX_GENERATE]: {
     label: 'Video Remix',
+    variant: 'blue',
+  },
+  [TASK_ACTIONS.TRIPO3D_GENERATE]: {
+    label: 'Generate 3D model',
+    variant: 'blue',
+  },
+  [TASK_ACTIONS.TRIPO3D_SEGMENT]: {
+    label: 'Split 3D model',
+    variant: 'blue',
+  },
+  [TASK_ACTIONS.TRIPO3D_DECIMATE]: {
+    label: 'Retopologize mesh',
+    variant: 'blue',
+  },
+  [TASK_ACTIONS.TRIPO3D_IMAGE_TO_DECIMATE]: {
+    label: 'Image to low-poly model',
     variant: 'blue',
   },
 }

@@ -158,64 +158,100 @@ func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
 	return make([]constant.EndpointType, 0)
 }
 
-func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCustomConfigs map[int]*dto.AdvancedCustomConfig) []constant.EndpointType {
-	if ability.ChannelType != constant.ChannelTypeAdvancedCustom {
-		return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
+type pricingChannelConfig struct {
+	advancedCustom *dto.AdvancedCustomConfig
+	fluxPort       bool
+	modelMapping   map[string]string
+}
+
+func (config pricingChannelConfig) tripo3DEndpoint(model string) constant.EndpointType {
+	if !config.fluxPort {
+		return ""
 	}
-	if config := advancedCustomConfigs[ability.ChannelId]; config != nil {
-		return config.SupportedEndpointTypesForModel(ability.Model)
+	mapped := resolveTaskModelMapping(config.modelMapping, model)
+	if mapped == "" {
+		return ""
+	}
+	switch constant.Tripo3DModel(constant.Tripo3DGeneratePath, mapped) {
+	case constant.Tripo3DV31, constant.Tripo3DV30:
+		return constant.EndpointTypeTripo3DGenerate
+	}
+	// Mesh requests are routed by path, so a model alias cannot select them.
+	if mapped != model {
+		return ""
+	}
+	switch model {
+	case constant.Tripo3DModel(constant.Tripo3DSegmentPath, ""):
+		return constant.EndpointTypeTripo3DSegment
+	case constant.Tripo3DModel(constant.Tripo3DDecimatePath, ""):
+		return constant.EndpointTypeTripo3DDecimate
+	case constant.Tripo3DModel(constant.Tripo3DImage2DecimatePath, ""):
+		return constant.EndpointTypeTripo3DImage2Decimate
+	}
+	return ""
+}
+
+func getPricingEndpointTypesForAbility(ability AbilityWithChannel, config pricingChannelConfig) []constant.EndpointType {
+	var endpoints []constant.EndpointType
+	if endpoint := config.tripo3DEndpoint(ability.Model); endpoint != "" {
+		endpoints = append(endpoints, endpoint)
+	}
+	if ability.ChannelType == constant.ChannelTypeAdvancedCustom && config.advancedCustom != nil {
+		return append(endpoints, config.advancedCustom.SupportedEndpointTypesForModel(ability.Model)...)
+	}
+	if len(endpoints) > 0 {
+		return endpoints
 	}
 	return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
 }
 
-// loadPricingAdvancedCustomConfigs runs inside updatePricing while
-// updatePricingLock is held, and nests channelSyncLock.RLock. This defines the
-// global lock order updatePricingLock -> channelSyncLock: any code path holding
-// channelSyncLock must release it before touching the pricing cache (see
-// InitChannelCache / CacheUpdateChannel), otherwise it deadlocks.
-// The returned configs are pointers shared with the channel cache; they are
-// replaced wholesale on update and never mutated in place, so reading them after
-// RUnlock is safe.
-func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[int]*dto.AdvancedCustomConfig {
-	channelIDs := make([]int, 0)
-	seen := make(map[int]struct{})
-	for _, ability := range enableAbilities {
-		if ability.ChannelType != constant.ChannelTypeAdvancedCustom {
-			continue
-		}
-		if _, exists := seen[ability.ChannelId]; exists {
-			continue
-		}
-		seen[ability.ChannelId] = struct{}{}
-		channelIDs = append(channelIDs, ability.ChannelId)
+// Snapshot only routing fields. GetPricing holds updatePricingLock before taking
+// channelSyncLock, so cache writers must release channelSyncLock before invalidation.
+// Parse settings once per channel, outside the cache lock; GetOtherSettings can
+// write back malformed settings and must not be called on this partial snapshot.
+func loadPricingChannelConfigs() map[int]pricingChannelConfig {
+	type routingFields struct {
+		ID           int
+		Type         int
+		Settings     string
+		ModelMapping *string
 	}
-	if len(channelIDs) == 0 {
+	var channels []routingFields
+	if common.MemoryCacheEnabled {
+		channelSyncLock.RLock()
+		for _, channel := range channelsIDM {
+			if channel.Status == common.ChannelStatusEnabled && channel.OtherSettings != "" {
+				channels = append(channels, routingFields{
+					ID: channel.Id, Type: channel.Type, Settings: channel.OtherSettings, ModelMapping: channel.ModelMapping,
+				})
+			}
+		}
+		channelSyncLock.RUnlock()
+	} else if err := DB.Model(&Channel{}).Select("id", "type", "settings", "model_mapping").
+		Where("status = ? AND settings <> ?", common.ChannelStatusEnabled, "").Find(&channels).Error; err != nil {
+		common.SysLog(fmt.Sprintf("load pricing channel settings error: %v", err))
 		return nil
 	}
 
-	configs := make(map[int]*dto.AdvancedCustomConfig, len(channelIDs))
-	if common.MemoryCacheEnabled {
-		channelSyncLock.RLock()
-		defer channelSyncLock.RUnlock()
-		for _, channelID := range channelIDs {
-			if config := channel2advancedCustomConfig[channelID]; config != nil {
-				configs[channelID] = config
-			}
-		}
-		return configs
-	}
-
-	for _, channelID := range channelIDs {
-		channel, err := CacheGetChannel(channelID)
-		if err != nil {
-			common.SysLog(fmt.Sprintf("load advanced custom channel settings error: channel_id=%d, error=%v", channelID, err))
+	configs := make(map[int]pricingChannelConfig)
+	for _, channel := range channels {
+		if !ChannelTypeSupportsImageGeneration(channel.Type) {
 			continue
 		}
-		if channel.Type != constant.ChannelTypeAdvancedCustom {
+		var settings dto.ChannelOtherSettings
+		if err := common.UnmarshalJsonStr(channel.Settings, &settings); err != nil {
 			continue
 		}
-		if config := channel.GetOtherSettings().AdvancedCustom; config != nil {
-			configs[channelID] = config
+		var config pricingChannelConfig
+		if channel.Type == constant.ChannelTypeAdvancedCustom {
+			config.advancedCustom = settings.AdvancedCustom
+		}
+		if settings.AsyncImageEnabled && AsyncImageProvider(settings) == dto.AsyncImageProviderFluxPort {
+			config.fluxPort = channel.ModelMapping == nil || *channel.ModelMapping == "" ||
+				common.UnmarshalJsonStr(*channel.ModelMapping, &config.modelMapping) == nil
+		}
+		if config.fluxPort || config.advancedCustom != nil {
+			configs[channel.ID] = config
 		}
 	}
 	return configs
@@ -322,12 +358,12 @@ func updatePricing() {
 
 	//这里使用切片而不是Set，因为一个模型可能支持多个端点类型，并且第一个端点是优先使用端点
 	modelSupportEndpointsStr := make(map[string][]string)
-	advancedCustomConfigs := loadPricingAdvancedCustomConfigs(enableAbilities)
+	channelConfigs := loadPricingChannelConfigs()
 
 	// 先根据已有能力填充原生端点
 	for _, ability := range enableAbilities {
 		endpoints := modelSupportEndpointsStr[ability.Model]
-		channelTypes := getPricingEndpointTypesForAbility(ability, advancedCustomConfigs)
+		channelTypes := getPricingEndpointTypesForAbility(ability, channelConfigs[ability.ChannelId])
 		for _, channelType := range channelTypes {
 			if !common.StringsContains(endpoints, string(channelType)) {
 				endpoints = append(endpoints, string(channelType))

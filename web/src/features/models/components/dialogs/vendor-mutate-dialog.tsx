@@ -41,6 +41,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { createVendor, updateVendor } from '../../api'
 import { vendorsQueryKeys, modelsQueryKeys } from '../../lib'
 import { vendorFormSchema, type Vendor } from '../../types'
+import { BuiltInIconOptions } from '../built-in-icon-options'
 
 type VendorMutateDialogProps = {
   open: boolean
@@ -59,6 +60,7 @@ export function VendorMutateDialog({
   const queryClient = useQueryClient()
   const isEdit = Boolean(currentVendor?.id)
   const [isSaving, setIsSaving] = useState(false)
+  const submitLabel = isEdit ? t('Update') : t('Create')
 
   const form = useForm({
     resolver: zodResolver(vendorFormSchema),
@@ -93,8 +95,8 @@ export function VendorMutateDialog({
   const onSubmit = async (values: Record<string, unknown>) => {
     setIsSaving(true)
     try {
-      const response = isEdit
-        ? await updateVendor({ ...values, id: currentVendor!.id })
+      const response = currentVendor?.id
+        ? await updateVendor({ ...values, id: currentVendor.id })
         : await createVendor(values)
 
       if (response.success) {
@@ -146,7 +148,7 @@ export function VendorMutateDialog({
             {isSaving ? (
               <Loader2 className='mr-2 h-4 w-4 animate-spin' />
             ) : null}
-            {isSaving ? t('Saving...') : isEdit ? t('Update') : t('Create')}
+            {isSaving ? t('Saving...') : submitLabel}
           </Button>
         </>
       }
@@ -210,6 +212,10 @@ export function VendorMutateDialog({
                 <FormDescription>
                   {t('@lobehub/icons key name')}
                 </FormDescription>
+                <BuiltInIconOptions
+                  value={field.value}
+                  onChange={field.onChange}
+                />
                 <FormMessage />
               </FormItem>
             )}

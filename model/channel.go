@@ -985,7 +985,7 @@ func (channel *Channel) ValidateSettings() error {
 	if provider != "" &&
 		provider != dto.AsyncImageProviderAli &&
 		provider != dto.AsyncImageProviderNewAPI &&
-		provider != dto.AsyncImageProviderGrsai {
+		provider != dto.AsyncImageProviderFluxPort {
 		return fmt.Errorf("invalid async_image_provider: %s", channelOtherSettings.AsyncImageProvider)
 	}
 	if channelOtherSettings.AsyncImageEnabled {

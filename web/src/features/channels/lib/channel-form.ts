@@ -74,7 +74,7 @@ export const HTTP_PROTOCOL_AUTO = 'auto'
 export const HTTP_PROTOCOL_HTTP1 = 'http1'
 export const MAX_HTTP2_CONNECTION_SHARDS = 8
 
-export const ASYNC_IMAGE_PROTOCOLS = ['ali', 'new_api', 'grsai'] as const
+export const ASYNC_IMAGE_PROTOCOLS = ['ali', 'new_api', 'fluxport'] as const
 export type AsyncImageProvider = (typeof ASYNC_IMAGE_PROTOCOLS)[number]
 
 export const VIDEO_PROTOCOLS = ['openai', 'vinted'] as const
@@ -118,8 +118,8 @@ export function getDefaultAsyncImageProvider(
   if (channelType === 17) return 'ali'
   try {
     const hostname = new URL(baseUrl || '').hostname.toLowerCase()
-    if (hostname === 'grsaiapi.com' || hostname === 'grsai.dakka.com.cn') {
-      return 'grsai'
+    if (hostname === 'api.ai-media.vip' || hostname === 'api.uselg.top') {
+      return 'fluxport'
     }
   } catch {
     // Incomplete URLs use the New API-compatible default while editing.
@@ -594,10 +594,7 @@ export function transformChannelToFormDefaults(
   let disableTaskPollingSleep = false
   let asyncImageEnabled = false
   let asyncImageProviderExplicit = false
-  let asyncImageProvider: AsyncImageProvider = getDefaultAsyncImageProvider(
-    channel.type,
-    channel.base_url || undefined
-  )
+  let asyncImageProvider: AsyncImageProvider | undefined
   let videoProtocol: VideoProtocol = getDefaultVideoProtocol(
     channel.type,
     channel.base_url || undefined
@@ -623,10 +620,12 @@ export function transformChannelToFormDefaults(
       claudeBetaQuery = parsed.claude_beta_query === true
       disableTaskPollingSleep = parsed.disable_task_polling_sleep === true
       asyncImageEnabled = parsed.async_image_enabled === true
-      if (isAsyncImageProvider(parsed.async_image_provider)) {
-        asyncImageProvider = parsed.async_image_provider
-        asyncImageProviderExplicit = true
-      }
+      const provider = parsed.async_image_provider
+      const normalized =
+        typeof provider === 'string' ? provider.trim().toLowerCase() : ''
+      if (isAsyncImageProvider(normalized)) asyncImageProvider = normalized
+      // Never substitute a guessed protocol when editing an enabled channel.
+      asyncImageProviderExplicit = asyncImageEnabled || Boolean(provider)
       if (VIDEO_PROTOCOLS.includes(parsed.video_protocol)) {
         videoProtocol = parsed.video_protocol
       }
@@ -646,6 +645,13 @@ export function transformChannelToFormDefaults(
       // eslint-disable-next-line no-console
       console.error('Failed to parse channel settings:', error)
     }
+  }
+
+  if (!asyncImageProviderExplicit) {
+    asyncImageProvider = getDefaultAsyncImageProvider(
+      channel.type,
+      channel.base_url || undefined
+    )
   }
 
   return {
@@ -823,9 +829,7 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
 
   if (supportsAsyncImageConfiguration(formData.type)) {
     settingsObj.async_image_enabled = formData.async_image_enabled === true
-    settingsObj.async_image_provider =
-      formData.async_image_provider ||
-      getDefaultAsyncImageProvider(formData.type, formData.base_url)
+    settingsObj.async_image_provider = formData.async_image_provider
   } else {
     delete settingsObj.async_image_enabled
     delete settingsObj.async_image_provider

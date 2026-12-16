@@ -17,44 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { after, afterEach, test } from 'node:test'
+import { afterEach, test } from 'node:test'
 
-import { Window } from 'happy-dom'
+import { installTestDom } from '@/lib/__tests__/test-dom'
 
-const domWindow = new Window({ url: 'http://localhost/models/metadata' })
-const domGlobals = [
-  'window',
-  'document',
-  'navigator',
-  'location',
-  'history',
-  'localStorage',
-  'HTMLElement',
-  'HTMLButtonElement',
-  'HTMLInputElement',
-  'SVGElement',
-  'Node',
-  'Element',
-  'Event',
-  'KeyboardEvent',
-  'PointerEvent',
-  'MouseEvent',
-  'FocusEvent',
-  'CustomEvent',
-  'MutationObserver',
-  'ResizeObserver',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'getComputedStyle',
-  'matchMedia',
-  'customElements',
-] as const
-for (const key of domGlobals) {
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
+installTestDom('http://localhost/models/metadata')
 
 const React = await import('react')
 const { act } = React
@@ -66,6 +33,7 @@ const { QueryClient, QueryClientProvider } =
   await import('@tanstack/react-query')
 const { api } = await import('@/lib/api')
 const { VendorManagementDialog } = await import('../vendor-management-dialog')
+const { VendorMutateDialog } = await import('../vendor-mutate-dialog')
 
 const i18n = createInstance()
 await i18n.use(initReactI18next).init({
@@ -84,17 +52,31 @@ type ApiClient = {
     config?: { params?: Record<string, unknown> }
   ) => Promise<{ data: unknown }>
   delete: (url: string) => Promise<{ data: unknown }>
+  put: (
+    url: string,
+    data: Record<string, unknown>
+  ) => Promise<{ data: unknown }>
 }
 const apiClient = api as unknown as ApiClient
 const originalGet = apiClient.get
 const originalDelete = apiClient.delete
+const originalPut = apiClient.put
 let rendered: {
   host: HTMLDivElement
   root: ReturnType<typeof createRoot>
   queryClient: InstanceType<typeof QueryClient>
 } | null = null
 
-async function renderDialog() {
+async function renderDialog(
+  dialog = (
+    <VendorManagementDialog
+      open
+      onOpenChange={() => {}}
+      onCreate={() => {}}
+      onEdit={() => {}}
+    />
+  )
+) {
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
@@ -105,14 +87,7 @@ async function renderDialog() {
   await act(async () =>
     root.render(
       <QueryClientProvider client={queryClient}>
-        <I18nextProvider i18n={i18n}>
-          <VendorManagementDialog
-            open
-            onOpenChange={() => {}}
-            onCreate={() => {}}
-            onEdit={() => {}}
-          />
-        </I18nextProvider>
+        <I18nextProvider i18n={i18n}>{dialog}</I18nextProvider>
       </QueryClientProvider>
     )
   )
@@ -157,6 +132,7 @@ function vendorResponse(
 afterEach(async () => {
   apiClient.get = originalGet
   apiClient.delete = originalDelete
+  apiClient.put = originalPut
   if (rendered) {
     await act(async () => rendered?.root.unmount())
     rendered.queryClient.clear()
@@ -166,7 +142,62 @@ afterEach(async () => {
   document.body.replaceChildren()
 })
 
-after(() => domWindow.close())
+test('the Tripo3D preset fills the icon without renaming or submitting the new vendor', async () => {
+  await renderDialog(<VendorMutateDialog open onOpenChange={() => {}} />)
+  const input = document.querySelector<HTMLInputElement>('input[name="icon"]')
+  const name = document.querySelector<HTMLInputElement>('input[name="name"]')
+  const preset = [...document.querySelectorAll('button')].find((button) =>
+    button.textContent?.includes('Tripo3D')
+  )
+  assert.ok(preset)
+  assert.equal(preset.type, 'button')
+  assert.equal(preset.getAttribute('aria-pressed'), 'false')
+  await act(async () => preset.click())
+  assert.equal(preset.getAttribute('aria-pressed'), 'true')
+  assert.equal(input?.value, 'Tripo3D')
+  assert.equal(name?.value, '')
+})
+
+test('an existing vendor keeps its icon until the Sand.ai preset is selected and saved', async () => {
+  const saved: Record<string, unknown>[] = []
+  apiClient.put = async (url, values) => {
+    assert.equal(url, '/api/vendors/')
+    saved.push(values)
+    return { data: { success: true } }
+  }
+  await renderDialog(
+    <VendorMutateDialog
+      open
+      onOpenChange={() => {}}
+      currentVendor={{
+        id: 7,
+        name: '三呆',
+        icon: 'Muse',
+        status: 1,
+        created_time: 0,
+        updated_time: 0,
+      }}
+    />
+  )
+  const input = document.querySelector<HTMLInputElement>('input[name="icon"]')
+  assert.equal(input?.value, 'Muse')
+  const preset = [...document.querySelectorAll('button')].find((button) =>
+    button.textContent?.includes('MAGI-2')
+  )
+  assert.ok(preset)
+  assert.equal(preset.getAttribute('aria-pressed'), 'false')
+  await act(async () => preset.click())
+  assert.equal(input?.value, 'SandAI')
+  assert.equal(preset.getAttribute('aria-pressed'), 'true')
+  assert.equal(saved.length, 0)
+  const submit = document.querySelector<HTMLButtonElement>(
+    'button[type="submit"]'
+  )
+  assert.ok(submit)
+  await act(async () => submit.click())
+  assert.equal(saved[0]?.icon, 'SandAI')
+  assert.equal(saved[0]?.name, '三呆')
+})
 
 test('deletes a selected vendor only after confirmation and refreshes the list', async () => {
   let exists = true

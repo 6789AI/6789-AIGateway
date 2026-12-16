@@ -10,24 +10,48 @@ import (
 )
 
 func ChannelSupportsAsyncImage(channel *Channel, modelName string) bool {
-	if channel == nil {
+	mapped := channelMappedTaskModel(channel, modelName)
+	if mapped == "" {
 		return false
+	}
+	return ChannelMetadataSupportsAsyncImage(channel.Type, channel.GetBaseURL(), channel.GetOtherSettings(), mapped)
+}
+
+// Tripo3D shares FluxPort's channel setting but has its own native routes.
+// Do not select an ordinary image channel even if it lists the same model.
+func ChannelSupportsTripo3D(channel *Channel, path, modelName string) bool {
+	mapped := channelMappedTaskModel(channel, modelName)
+	if mapped == "" || !ChannelTypeSupportsImageGeneration(channel.Type) {
+		return false
+	}
+	settings := channel.GetOtherSettings()
+	if !settings.AsyncImageEnabled || AsyncImageProvider(settings) != dto.AsyncImageProviderFluxPort {
+		return false
+	}
+	if path == constant.Tripo3DGeneratePath || path == constant.Tripo3DUploadPath {
+		version := constant.Tripo3DModel(path, mapped)
+		return version == constant.Tripo3DV31 || version == constant.Tripo3DV30
+	}
+	return mapped == constant.Tripo3DModel(path, "")
+}
+
+func channelMappedTaskModel(channel *Channel, modelName string) string {
+	if channel == nil {
+		return ""
 	}
 
 	mappingJSON := channel.GetModelMapping()
 	if mappingJSON == "" || mappingJSON == "{}" {
-		return ChannelMetadataSupportsAsyncImage(
-			channel.Type,
-			channel.GetBaseURL(),
-			channel.GetOtherSettings(),
-			modelName,
-		)
+		return modelName
 	}
 	modelMap := make(map[string]string)
 	if err := common.UnmarshalJsonStr(mappingJSON, &modelMap); err != nil {
-		return false
+		return ""
 	}
+	return resolveTaskModelMapping(modelMap, modelName)
+}
 
+func resolveTaskModelMapping(modelMap map[string]string, modelName string) string {
 	currentModel := modelName
 	visited := map[string]bool{currentModel: true}
 	for {
@@ -36,20 +60,12 @@ func ChannelSupportsAsyncImage(channel *Channel, modelName string) bool {
 			break
 		}
 		if visited[mappedModel] {
-			return false
+			return ""
 		}
 		visited[mappedModel] = true
 		currentModel = mappedModel
 	}
-	if currentModel == "" {
-		return false
-	}
-	return ChannelMetadataSupportsAsyncImage(
-		channel.Type,
-		channel.GetBaseURL(),
-		channel.GetOtherSettings(),
-		currentModel,
-	)
+	return currentModel
 }
 
 // ChannelMetadataSupportsAsyncImage reports whether this channel is explicitly
@@ -61,8 +77,8 @@ func ChannelMetadataSupportsAsyncImage(channelType int, _ string, settings dto.C
 	switch AsyncImageProvider(settings) {
 	case dto.AsyncImageProviderAli:
 		return !model_setting.IsSyncImageModel(upstreamModel)
-	case dto.AsyncImageProviderGrsai:
-		return IsGrsaiImageModel(upstreamModel)
+	case dto.AsyncImageProviderFluxPort:
+		return upstreamModel == "midjourney-v8.2"
 	case dto.AsyncImageProviderNewAPI:
 		return true
 	default:
@@ -72,17 +88,6 @@ func ChannelMetadataSupportsAsyncImage(channelType int, _ string, settings dto.C
 
 func AsyncImageProvider(settings dto.ChannelOtherSettings) string {
 	return strings.ToLower(strings.TrimSpace(settings.AsyncImageProvider))
-}
-
-func IsGrsaiAsyncImageChannel(_ string, settings dto.ChannelOtherSettings) bool {
-	return settings.AsyncImageEnabled && AsyncImageProvider(settings) == dto.AsyncImageProviderGrsai
-}
-
-func IsGrsaiImageModel(modelName string) bool {
-	modelName = strings.ToLower(strings.TrimSpace(modelName))
-	return strings.HasPrefix(modelName, "nano-banana") ||
-		modelName == "gpt-image-2" ||
-		strings.HasPrefix(modelName, "gpt-image-2-")
 }
 
 func ChannelTypeSupportsImageGeneration(channelType int) bool {

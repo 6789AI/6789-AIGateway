@@ -21,6 +21,8 @@ import { after, describe, test } from 'node:test'
 
 import { Window } from 'happy-dom'
 
+import type { BannerConfig, GlobalBannerView } from '../types'
+
 const domWindow = new Window({ url: 'http://localhost/' })
 const domGlobals = [
   'window',
@@ -58,6 +60,7 @@ const {
 const { createInstance } = await import('i18next')
 const { I18nextProvider, initReactI18next } = await import('react-i18next')
 const { GlobalBannerFrame } = await import('../global-banner')
+const { getGlobalBannerView } = await import('../use-global-banner')
 
 const i18n = createInstance()
 await i18n.use(initReactI18next).init({
@@ -249,6 +252,85 @@ describe('global banner', () => {
 
     await act(async () => root.unmount())
     container.remove()
+  })
+
+  test('toggles each banner effect independently without covering links or countdowns', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    const defaults = getGlobalBannerView(undefined, 0, 0)
+    type Effect = Pick<BannerConfig, 'effect_enabled' | 'effect_preset'>
+    const render = (global: Effect, promotion: Effect) => {
+      const view: GlobalBannerView = {
+        ...defaults,
+        visible: true,
+        globalBanner: {
+          ...defaults.globalBanner,
+          ...global,
+          enabled: true,
+          content: 'Service update',
+          countdown_enabled: true,
+          countdown_end_at: 1060,
+          link_url: '/news',
+        },
+        freeModelBanner: {
+          ...defaults.freeModelBanner,
+          ...promotion,
+          link_url: '/offers',
+        },
+        models: [{ model_name: 'video-free', promotion_type: 'free' }],
+        globalRemainingSeconds: 60,
+      }
+      return act(async () => {
+        root.render(
+          <I18nextProvider i18n={i18n}>
+            <GlobalBannerFrame view={view}>
+              <main />
+            </GlobalBannerFrame>
+          </I18nextProvider>
+        )
+      })
+    }
+
+    try {
+      await render({}, {})
+      assert.equal(container.querySelector('canvas'), null)
+
+      await render(
+        { effect_enabled: true },
+        { effect_enabled: true, effect_preset: 'aurora' }
+      )
+      const global = container.querySelector('[data-banner-kind="global"]')
+      const offer = container.querySelector(
+        '[data-banner-kind="model-promotions"]'
+      )
+      assert.ok(global)
+      assert.ok(offer)
+      for (const effect of [
+        global.querySelector('canvas[data-banner-effect="glyph-ember"]'),
+        offer.querySelector('canvas[data-banner-effect="aurora"]'),
+      ]) {
+        assert.ok(effect)
+        assert.equal(effect.getAttribute('aria-hidden'), 'true')
+        assert.ok(effect.classList.contains('pointer-events-none'))
+      }
+      assert.equal(global.querySelector('a')?.getAttribute('href'), '/news')
+      assert.equal(offer.querySelector('a')?.getAttribute('href'), '/offers')
+      assert.equal(global.querySelector('time')?.textContent, '00:00:01:00')
+      const pageStyle = document.documentElement.style
+      assert.equal(pageStyle.getPropertyValue('--global-banner-height'), '5rem')
+
+      await render(
+        { effect_enabled: true, effect_preset: 'meteors' },
+        { effect_enabled: false, effect_preset: 'aurora' }
+      )
+      const effects = container.querySelectorAll('canvas')
+      assert.equal(effects.length, 1)
+      assert.equal(effects[0]?.dataset.bannerEffect, 'meteors')
+    } finally {
+      await act(async () => root.unmount())
+      container.remove()
+    }
   })
 
   test('renders custom Unicode characters instead of preset icons', async () => {

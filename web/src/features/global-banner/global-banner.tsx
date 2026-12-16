@@ -21,11 +21,17 @@ import { useTranslation } from 'react-i18next'
 
 import { buttonVariants } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
+import { cn } from '@/lib/utils'
 
 import { getReadableTextColor, safeHexColor } from './banner-colors'
+import { BannerEffect } from './banner-effect'
 import { getCountdownParts } from './countdown'
 import { MarketingBannerIcon } from './marketing-banner-icon'
-import type { BannerConfig, GlobalBannerView } from './types'
+import type {
+  BannerConfig,
+  FreeModelBannerStyle,
+  GlobalBannerView,
+} from './types'
 import { useGlobalBanner } from './use-global-banner'
 
 const bannerRowHeightRem = 2.5
@@ -84,6 +90,57 @@ function safeBannerLink(value: string): string | null {
   }
 }
 
+function BannerRow(props: {
+  config: FreeModelBannerStyle
+  kind: 'global' | 'model-promotions'
+  ariaLabel: string
+  children: React.ReactNode
+}) {
+  const backgroundColor = safeHexColor(
+    props.config.background_color,
+    fallbackBackgroundColor
+  )
+  const textColor = safeHexColor(props.config.text_color, fallbackTextColor)
+  const showEmoji =
+    props.config.effect_enabled === true &&
+    props.config.effect_preset === 'emoji-pop'
+  return (
+    <aside
+      className={cn(
+        'relative isolate flex h-10 w-full items-center',
+        showEmoji && 'px-4 sm:px-5'
+      )}
+      style={{ backgroundColor, color: textColor }}
+      aria-label={props.ariaLabel}
+      data-banner-kind={props.kind}
+    >
+      {props.config.effect_enabled === true && (
+        <BannerEffect
+          preset={props.config.effect_preset}
+          backgroundColor={backgroundColor}
+          color={props.config.effect_color}
+          highlightColor={props.config.effect_highlight_color}
+          emojiDensity={props.config.effect_emoji_density}
+          emojiTheme={props.config.effect_emoji_theme}
+        />
+      )}
+      <div
+        data-banner-content
+        className={cn(
+          'mx-auto flex h-full max-w-7xl min-w-0 items-center justify-center',
+          showEmoji ? 'gap-1 sm:gap-2' : 'w-full gap-2 px-2 sm:px-4'
+        )}
+      >
+        <MarketingBannerIcon
+          name={props.config.icon}
+          className='size-4 shrink-0'
+        />
+        {props.children}
+      </div>
+    </aside>
+  )
+}
+
 type ConfiguredBannerRowProps = {
   config: BannerConfig
   remainingSeconds: number | null
@@ -103,52 +160,39 @@ function ConfiguredBannerRow(props: ConfiguredBannerRowProps) {
   )
 
   return (
-    <aside
-      className='flex h-10 w-full items-center'
-      style={{
-        backgroundColor: safeHexColor(
-          props.config.background_color,
-          fallbackBackgroundColor
-        ),
-        color: safeHexColor(props.config.text_color, fallbackTextColor),
-      }}
-      aria-label={props.ariaLabel}
-      data-banner-kind={props.kind}
+    <BannerRow
+      config={props.config}
+      ariaLabel={props.ariaLabel}
+      kind={props.kind}
     >
-      <div className='mx-auto flex h-full w-full max-w-7xl min-w-0 items-center justify-center gap-2 px-2 sm:px-4'>
-        <MarketingBannerIcon
-          name={props.config.icon}
-          className='size-4 shrink-0'
+      <span className='min-w-0 truncate text-xs font-semibold'>
+        {props.config.content}
+      </span>
+      {props.remainingSeconds !== null && (
+        <Countdown
+          remainingSeconds={props.remainingSeconds}
+          label={props.countdownLabel}
         />
-        <span className='min-w-0 truncate text-xs font-semibold'>
-          {props.config.content}
-        </span>
-        {props.remainingSeconds !== null && (
-          <Countdown
-            remainingSeconds={props.remainingSeconds}
-            label={props.countdownLabel}
-          />
-        )}
-        {link && (
-          <a
-            href={link}
-            target={link.startsWith('/') ? undefined : '_blank'}
-            rel='noreferrer'
-            aria-label={`${props.openLabel}: ${props.config.content}`}
-            className={buttonVariants({
-              size: 'xs',
-              className: 'max-w-20 px-2 hover:opacity-90 sm:max-w-36',
-            })}
-            style={{
-              backgroundColor: buttonColor,
-              color: getReadableTextColor(buttonColor),
-            }}
-          >
-            <span className='truncate'>{buttonText}</span>
-          </a>
-        )}
-      </div>
-    </aside>
+      )}
+      {link && (
+        <a
+          href={link}
+          target={link.startsWith('/') ? undefined : '_blank'}
+          rel='noreferrer'
+          aria-label={`${props.openLabel}: ${props.config.content}`}
+          className={buttonVariants({
+            size: 'xs',
+            className: 'max-w-20 px-2 hover:opacity-90 sm:max-w-36',
+          })}
+          style={{
+            backgroundColor: buttonColor,
+            color: getReadableTextColor(buttonColor),
+          }}
+        >
+          <span className='truncate'>{buttonText}</span>
+        </a>
+      )}
+    </BannerRow>
   )
 }
 
@@ -211,59 +255,43 @@ function ModelPromotionBannerRow(props: GlobalBannerProps) {
     : promotionSummary
 
   return (
-    <aside
-      className='flex h-10 w-full items-center'
-      style={{
-        backgroundColor: safeHexColor(
-          props.view.freeModelBanner.background_color,
-          fallbackBackgroundColor
-        ),
-        color: safeHexColor(
-          props.view.freeModelBanner.text_color,
-          fallbackTextColor
-        ),
-      }}
-      aria-label={t('Limited-time model offer')}
-      data-banner-kind='model-promotions'
+    <BannerRow
+      config={props.view.freeModelBanner}
+      ariaLabel={t('Limited-time model offer')}
+      kind='model-promotions'
     >
-      <div className='mx-auto flex h-full w-full max-w-7xl min-w-0 items-center justify-center gap-2 px-2 sm:px-4'>
-        <MarketingBannerIcon
-          name={props.view.freeModelBanner.icon}
-          className='size-4 shrink-0'
+      <span className='min-w-0 truncate text-xs font-semibold'>
+        {visibleSummary}
+      </span>
+
+      {props.view.promotionRemainingSeconds !== null ? (
+        <Countdown
+          remainingSeconds={props.view.promotionRemainingSeconds}
+          label={t('Offer period remaining')}
         />
-        <span className='min-w-0 truncate text-xs font-semibold'>
-          {visibleSummary}
+      ) : (
+        <span className='bg-background/90 text-foreground shrink-0 rounded px-2 py-1 text-xs font-semibold'>
+          {t('Active now')}
         </span>
+      )}
 
-        {props.view.promotionRemainingSeconds !== null ? (
-          <Countdown
-            remainingSeconds={props.view.promotionRemainingSeconds}
-            label={t('Offer period remaining')}
-          />
-        ) : (
-          <span className='bg-background/90 text-foreground shrink-0 rounded px-2 py-1 text-xs font-semibold'>
-            {t('Active now')}
-          </span>
-        )}
-
-        <a
-          href={link}
-          target={link.startsWith('/') ? undefined : '_blank'}
-          rel='noreferrer'
-          aria-label={buttonText}
-          className={buttonVariants({
-            size: 'xs',
-            className: 'max-w-20 px-2 hover:opacity-90 sm:max-w-36',
-          })}
-          style={{
-            backgroundColor: buttonColor,
-            color: getReadableTextColor(buttonColor),
-          }}
-        >
-          <span className='truncate'>{buttonText}</span>
-        </a>
-      </div>
-    </aside>
+      <a
+        href={link}
+        target={link.startsWith('/') ? undefined : '_blank'}
+        rel='noreferrer'
+        aria-label={buttonText}
+        className={buttonVariants({
+          size: 'xs',
+          className: 'max-w-20 px-2 hover:opacity-90 sm:max-w-36',
+        })}
+        style={{
+          backgroundColor: buttonColor,
+          color: getReadableTextColor(buttonColor),
+        }}
+      >
+        <span className='truncate'>{buttonText}</span>
+      </a>
+    </BannerRow>
   )
 }
 

@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useMemo } from 'react'
+import { zodResolver } from '@hookform/resolvers/zod'
+import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -28,6 +29,13 @@ import {
   FormLabel,
 } from '@/components/ui/form'
 import { Switch } from '@/components/ui/switch'
+import {
+  isSidebarLinkSection,
+  SIDEBAR_MODULES_DEFAULT,
+  type SidebarModulesAdminConfig,
+  serializeSidebarModulesAdmin,
+  sidebarModulesSchema,
+} from '@/lib/sidebar-modules'
 
 import {
   SettingsControlChildren,
@@ -39,18 +47,13 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
-import {
-  SIDEBAR_MODULES_DEFAULT,
-  type SidebarModulesAdminConfig,
-  serializeSidebarModulesAdmin,
-} from './config'
+import { SidebarLinksEditor } from './sidebar-links-editor'
+import { SidebarModuleLabel } from './sidebar-module-label'
 
 type SidebarModulesSectionProps = {
   config: SidebarModulesAdminConfig
   initialSerialized: string
 }
-
-type SidebarFormValues = SidebarModulesAdminConfig
 
 const toTitleCase = (value: string) =>
   value
@@ -63,6 +66,7 @@ export function SidebarModulesSection({
 }: SidebarModulesSectionProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
+  const [editing, setEditing] = useState<string | null>(null)
 
   const sectionMeta: Record<string, { title: string; description: string }> = {
     chat: {
@@ -98,6 +102,10 @@ export function SidebarModulesSection({
       },
     },
     console: {
+      overview: {
+        title: t('Overview'),
+        description: t('Usage at a glance'),
+      },
       detail: {
         title: t('Dashboard'),
         description: t('Aggregated usage metrics and trend charts.'),
@@ -154,6 +162,10 @@ export function SidebarModulesSection({
         title: t('Users'),
         description: t('Administer user accounts and roles.'),
       },
+      systemInfo: {
+        title: t('System Info'),
+        description: t('Super Admin'),
+      },
       setting: {
         title: t('System settings'),
         description: t('Advanced platform configuration.'),
@@ -164,33 +176,30 @@ export function SidebarModulesSection({
       },
     },
   }
-  const formDefaults = useMemo(() => config, [config])
-
-  const form = useForm<SidebarFormValues>({
-    defaultValues: formDefaults,
+  const form = useForm<SidebarModulesAdminConfig>({
+    resolver: zodResolver(sidebarModulesSchema),
+    values: config,
   })
 
-  useEffect(() => {
-    form.reset(formDefaults)
-  }, [formDefaults, form])
-
-  const onSubmit = async (values: SidebarFormValues) => {
+  const onSubmit = (values: SidebarModulesAdminConfig) => {
+    setEditing(null)
     const serialized = serializeSidebarModulesAdmin(values)
     if (serialized === initialSerialized) {
       return
     }
 
-    await updateOption.mutateAsync({
+    updateOption.mutate({
       key: 'SidebarModulesAdmin',
       value: serialized,
     })
   }
 
   const resetToDefault = () => {
+    setEditing(null)
     form.reset(SIDEBAR_MODULES_DEFAULT)
   }
 
-  const sections = Object.entries(config)
+  const sections = Object.entries(config.sections)
 
   return (
     <SettingsSection title={t('Sidebar modules')}>
@@ -208,20 +217,31 @@ export function SidebarModulesSection({
               title: toTitleCase(sectionKey),
               description: t('Custom sidebar section'),
             }
-            const modules = Object.entries(sectionConfig).filter(
-              ([moduleKey]) => moduleKey !== 'enabled'
-            )
+            const enabled = form.watch(`sections.${sectionKey}.enabled`)
+            const modules = new Set([
+              ...Object.keys(moduleMeta[sectionKey] ?? {}),
+              ...Object.keys(sectionConfig),
+            ])
+            modules.delete('enabled')
 
             return (
               <SettingsControlGroup key={sectionKey}>
                 <FormField
                   control={form.control}
-                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                  name={`${sectionKey}.enabled` as any}
+                  name={`sections.${sectionKey}.enabled`}
                   render={({ field }) => (
                     <SettingsSwitchItem>
                       <SettingsSwitchContent>
-                        <FormLabel>{sectionInfo.title}</FormLabel>
+                        {isSidebarLinkSection(sectionKey) ? (
+                          <SidebarModuleLabel
+                            title={sectionInfo.title}
+                            name={`moduleLabels.${sectionKey}.title`}
+                            editing={editing}
+                            onEdit={setEditing}
+                          />
+                        ) : (
+                          <FormLabel>{sectionInfo.title}</FormLabel>
+                        )}
                         <FormDescription>
                           {sectionInfo.description}
                         </FormDescription>
@@ -237,21 +257,44 @@ export function SidebarModulesSection({
                 />
 
                 <SettingsControlChildren className='grid gap-3 md:grid-cols-2'>
-                  {modules.map(([moduleKey]) => {
+                  {[...modules].map((moduleKey) => {
                     const moduleInfo = moduleMeta[sectionKey]?.[moduleKey] ?? {
                       title: toTitleCase(moduleKey),
                       description: t('Custom module'),
+                    }
+                    const hasSwitch = Object.hasOwn(sectionConfig, moduleKey)
+                    const label =
+                      isSidebarLinkSection(sectionKey) &&
+                      moduleMeta[sectionKey]?.[moduleKey] ? (
+                        <SidebarModuleLabel
+                          title={moduleInfo.title}
+                          name={`moduleLabels.${sectionKey}.${moduleKey}`}
+                          editing={editing}
+                          onEdit={setEditing}
+                          standalone={!hasSwitch}
+                        />
+                      ) : (
+                        <FormLabel>{moduleInfo.title}</FormLabel>
+                      )
+                    if (!hasSwitch) {
+                      return (
+                        <SettingsSwitchContent key={moduleKey} className='py-2'>
+                          {label}
+                          <p className='text-muted-foreground text-sm'>
+                            {moduleInfo.description}
+                          </p>
+                        </SettingsSwitchContent>
+                      )
                     }
                     return (
                       <FormField
                         key={`${sectionKey}.${moduleKey}`}
                         control={form.control}
-                        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                        name={`${sectionKey}.${moduleKey}` as any}
+                        name={`sections.${sectionKey}.${moduleKey}`}
                         render={({ field }) => (
                           <SettingsSwitchItem className='py-2'>
                             <SettingsSwitchContent>
-                              <FormLabel>{moduleInfo.title}</FormLabel>
+                              {label}
                               <FormDescription>
                                 {moduleInfo.description}
                               </FormDescription>
@@ -260,10 +303,7 @@ export function SidebarModulesSection({
                               <Switch
                                 checked={Boolean(field.value)}
                                 onCheckedChange={field.onChange}
-                                disabled={
-                                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                                  !form.watch(`${sectionKey}.enabled` as any)
-                                }
+                                disabled={!enabled}
                               />
                             </FormControl>
                           </SettingsSwitchItem>
@@ -272,6 +312,13 @@ export function SidebarModulesSection({
                     )
                   })}
                 </SettingsControlChildren>
+                {isSidebarLinkSection(sectionKey) && (
+                  <SidebarLinksEditor
+                    section={sectionKey}
+                    title={sectionInfo.title}
+                    enabled={enabled}
+                  />
+                )}
               </SettingsControlGroup>
             )
           })}

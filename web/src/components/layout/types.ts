@@ -43,6 +43,7 @@ type BaseNavItem = {
 export type NavLink = BaseNavItem & {
   url: LinkProps['to'] | (string & {})
   externalUrl?: string
+  customLinkKey?: string
   items?: never
   type?: never
 }
@@ -76,6 +77,7 @@ export type NavItem = NavCollapsible | NavLink | NavChatPresets
 export type NavGroup = {
   id?: string
   title: string
+  hasCustomTitle?: boolean
   items: NavItem[]
 }
 

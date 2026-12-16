@@ -125,6 +125,12 @@ export type SiteSettings = {
   'global_banner.background_color': string
   'global_banner.text_color': string
   'global_banner.icon': string
+  'global_banner.effect_enabled': boolean
+  'global_banner.effect_preset': string
+  'global_banner.effect_emoji_theme': string
+  'global_banner.effect_emoji_density': number
+  'global_banner.effect_color': string
+  'global_banner.effect_highlight_color': string
   'global_banner.countdown_enabled': boolean
   'global_banner.countdown_end_at': number
   'global_banner.link_url': string
@@ -135,6 +141,12 @@ export type SiteSettings = {
   'marketing_banner.background_color': string
   'marketing_banner.text_color': string
   'marketing_banner.icon': string
+  'marketing_banner.effect_enabled': boolean
+  'marketing_banner.effect_preset': string
+  'marketing_banner.effect_emoji_theme': string
+  'marketing_banner.effect_emoji_density': number
+  'marketing_banner.effect_color': string
+  'marketing_banner.effect_highlight_color': string
   'marketing_banner.countdown_enabled': boolean
   'marketing_banner.countdown_end_at': number
   'marketing_banner.link_url': string

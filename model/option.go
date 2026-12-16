@@ -238,6 +238,8 @@ func validateOptionValue(key string, value string) error {
 		return err
 	}
 	switch key {
+	case "SidebarModulesAdmin":
+		return system_setting.ValidateSidebarModules(value)
 	case "QuotaForInviterEnabled", "QuotaForInviteeEnabled", "AffiliateRebateEnabled":
 		if value != "true" && value != "false" {
 			return errors.New("奖励开关必须为布尔值")

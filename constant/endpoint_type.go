@@ -18,3 +18,11 @@ const (
 	EndpointTypeEmbeddings            = types.EndpointTypeEmbeddings
 	EndpointTypeOpenAIVideo           = types.EndpointTypeOpenAIVideo
 )
+
+// Native task routes are served by the gateway, outside the conversion kit.
+const (
+	EndpointTypeTripo3DGenerate       EndpointType = "tripo3d-generate"
+	EndpointTypeTripo3DSegment        EndpointType = "tripo3d-segment"
+	EndpointTypeTripo3DDecimate       EndpointType = "tripo3d-decimate"
+	EndpointTypeTripo3DImage2Decimate EndpointType = "tripo3d-image2decimate"
+)

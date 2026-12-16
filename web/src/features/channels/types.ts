@@ -93,7 +93,7 @@ export interface ChannelSettings {
 export interface ChannelOtherSettings {
   azure_responses_version?: string
   async_image_enabled?: boolean
-  async_image_provider?: 'ali' | 'new_api' | 'grsai' | string
+  async_image_provider?: 'ali' | 'new_api' | 'fluxport' | string
   video_protocol?: 'openai' | 'vinted' | string
   vertex_key_type?: 'json' | 'api_key'
   openrouter_enterprise?: boolean

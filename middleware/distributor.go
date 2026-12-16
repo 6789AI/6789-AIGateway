@@ -26,8 +26,9 @@ import (
 )
 
 type ModelRequest struct {
-	Model string `json:"model"`
-	Group string `json:"group,omitempty"`
+	Model         string `json:"model"`
+	Group         string `json:"group,omitempty"`
+	ImageParentID string `json:"-"`
 }
 
 func Distribute() func(c *gin.Context) {
@@ -36,6 +37,10 @@ func Distribute() func(c *gin.Context) {
 		channelId, ok := common.GetContextKey(c, constant.ContextKeyTokenSpecificChannelId)
 		modelRequest, shouldSelectChannel, err := getModelRequest(c)
 		if err != nil {
+			if constant.IsTripo3DPath(c.Request.URL.Path) && common.IsRequestBodyTooLargeError(err) {
+				abortWithOpenAiMessage(c, http.StatusRequestEntityTooLarge, "Tripo3D request exceeds the upload limit")
+				return
+			}
 			abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			return
 		}
@@ -165,8 +170,47 @@ func Distribute() func(c *gin.Context) {
 				}
 			}
 		}
+		if constant.IsTripo3DPath(selectionPath) && !model.ChannelSupportsTripo3D(channel, selectionPath, modelRequest.Model) {
+			abortWithOpenAiMessage(c, http.StatusBadRequest, "Select a FluxPort channel configured for this Tripo3D operation")
+			return
+		}
+		if modelRequest.ImageParentID != "" {
+			channel, err = fluxPortParentChannel(c, channel, modelRequest)
+			if err != nil {
+				abortWithOpenAiMessage(c, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+		if channel != nil && c.Request.URL.Path == "/v1/images/generations" && c.Request.Method == http.MethodPost {
+			if model.AsyncImageProvider(channel.GetOtherSettings()) == dto.AsyncImageProviderFluxPort &&
+				model.ChannelSupportsAsyncImage(channel, modelRequest.Model) {
+				// FluxPort also accepts its native JSON without an async flag.
+				common.SetContextKey(c, constant.ContextKeyAsyncImageRequest, true)
+				common.SetContextKey(c, constant.ContextKeyChannelSelectionPath, relayconstant.AsyncImageGenerationSelectionPath)
+				c.Set("relay_mode", relayconstant.RelayModeImageSubmit)
+			} else if key := strings.TrimSpace(c.GetHeader("Idempotency-Key")); key != "" {
+				// A different protocol cannot safely replay a FluxPort submission.
+				scope := model.TaskSubmissionScopeHash(c.GetInt("id"), common.GetContextKeyInt(c, constant.ContextKeyTokenId), c.Request.URL.Path, key)
+				if exists, err := model.HasTaskSubmission(scope); err != nil {
+					abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "Cannot check image request identity")
+					return
+				} else if exists {
+					abortWithOpenAiMessage(c, http.StatusConflict, "This request is bound to FluxPort. Query the original image task.")
+					return
+				}
+			}
+		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-		SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		if setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model); setupErr != nil && constant.IsTripo3DPath(selectionPath) {
+			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "No enabled Tripo3D channel credential")
+			return
+		}
+		if parent, ok := common.GetContextKeyType[*model.Task](c, constant.ContextKeyFluxPortParent); ok {
+			if err := bindFluxPortParentKey(c, channel, parent); err != nil {
+				abortWithOpenAiMessage(c, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
 		c.Next()
 		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
 			service.RecordChannelAffinity(c, channel.Id)
@@ -175,11 +219,12 @@ func Distribute() func(c *gin.Context) {
 }
 
 // channelSupportsRequestPath reports whether a channel can serve the request path.
-// Only Advanced Custom (type 58) channels are path-checked; all other channel types
-// always pass. A type-58 channel is usable only when one of its routes matches.
 func channelSupportsRequestPath(channel *model.Channel, requestPath string, requestModel string) bool {
 	if channel == nil {
 		return false
+	}
+	if constant.IsTripo3DPath(requestPath) {
+		return model.ChannelSupportsTripo3D(channel, requestPath, requestModel)
 	}
 	if requestPath == relayconstant.AsyncImageGenerationSelectionPath {
 		return model.ChannelSupportsAsyncImage(channel, requestModel)
@@ -258,6 +303,42 @@ func getJSONStringValue(result gjson.Result, field string) (string, error) {
 }
 
 func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
+	if path := c.Request.URL.Path; constant.IsTripo3DPath(path) {
+		var name string
+		if path == constant.Tripo3DUploadPath {
+			// The controller streams the same parsed file. Bound multipart
+			// overhead separately from the upstream's 50 MiB file limit.
+			if c.ContentType() != gin.MIMEMultipartPOSTForm {
+				return nil, false, errors.New("Tripo3D upload requires multipart/form-data")
+			}
+			maxMB := 51
+			if constant.MaxRequestBodyMB > 0 {
+				maxMB = min(maxMB, constant.MaxRequestBodyMB)
+			}
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, int64(maxMB)<<20)
+			if err := c.Request.ParseMultipartForm(1 << 20); err != nil {
+				return nil, false, err
+			}
+			if values := c.Request.MultipartForm.Value["model"]; len(values) > 0 {
+				name = values[0]
+			}
+		} else {
+			if c.ContentType() != gin.MIMEJSON {
+				return nil, false, errors.New("Tripo3D tasks require application/json")
+			}
+			request, err := getModelFromJSONBody(c)
+			if err != nil {
+				return nil, false, err
+			}
+			name = request.Model
+			if path != constant.Tripo3DGeneratePath && name != "" && name != constant.Tripo3DModel(path, "") {
+				return nil, false, errors.New("model does not match the Tripo3D operation")
+			}
+			c.Set("platform", constant.TaskPlatformTripo3D)
+			c.Set("relay_mode", relayconstant.RelayModeTripo3DSubmit)
+		}
+		return &ModelRequest{Model: constant.Tripo3DModel(path, name)}, true, nil
+	}
 	var modelRequest ModelRequest
 	shouldSelectChannel := true
 	var err error
@@ -354,6 +435,12 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 				return nil, false, errors.New(i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			}
 			modelRequest.Model = imageRequest.Model
+			if rawID := imageRequest.Extra["parent_task_id"]; rawID != nil && imageRequest.Extra["operation"] != nil {
+				var parentID string
+				if common.Unmarshal(rawID, &parentID) == nil && strings.HasPrefix(parentID, "task_") {
+					modelRequest.ImageParentID = parentID
+				}
+			}
 			async := imageRequest.Async != nil && *imageRequest.Async
 			if common.HasPreferDirective(c.Request.Header, "respond-async") {
 				async = true

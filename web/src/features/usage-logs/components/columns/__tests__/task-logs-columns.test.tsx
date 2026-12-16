@@ -119,12 +119,12 @@ describe('task log columns', () => {
 
   test('shows the channel number without exposing the provider platform', async () => {
     const rendered = await renderColumn(
-      { ...baseTaskLog, platform: 'grsai' },
+      { ...baseTaskLog, platform: 'vinted' },
       'task_id'
     )
 
     assert.match(rendered.container.textContent ?? '', /90 · Text to Video/)
-    assert.doesNotMatch(rendered.container.textContent ?? '', /grsai/i)
+    assert.doesNotMatch(rendered.container.textContent ?? '', /vinted/i)
 
     await act(async () => rendered.root.unmount())
     rendered.container.remove()
@@ -144,5 +144,23 @@ describe('task log columns', () => {
 
     await act(async () => rendered.root.unmount())
     rendered.container.remove()
+  })
+
+  test('identifies 3D operations in user logs without revealing the platform', async () => {
+    for (const [action, label] of [
+      ['tripo3dGenerate', 'Generate 3D model'],
+      ['tripo3dSegment', 'Split 3D model'],
+      ['tripo3dDecimate', 'Retopologize mesh'],
+      ['tripo3dImage2Decimate', 'Image to low-poly model'],
+    ]) {
+      const rendered = await renderColumn({ ...baseTaskLog, action }, 'task_id')
+      try {
+        assert.ok(rendered.container.textContent?.includes(label))
+        assert.doesNotMatch(rendered.container.textContent ?? '', /tripo3d/i)
+      } finally {
+        await act(async () => rendered.root.unmount())
+        rendered.container.remove()
+      }
+    }
   })
 })

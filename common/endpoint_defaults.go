@@ -26,6 +26,10 @@ var defaultEndpointInfoMap = map[constant.EndpointType]EndpointInfo{
 	constant.EndpointTypeJinaRerank:            {Path: "/v1/rerank", Method: "POST"},
 	constant.EndpointTypeImageGeneration:       {Path: "/v1/images/generations", Method: "POST"},
 	constant.EndpointTypeEmbeddings:            {Path: "/v1/embeddings", Method: "POST"},
+	constant.EndpointTypeTripo3DGenerate:       {Path: constant.Tripo3DGeneratePath, Method: "POST"},
+	constant.EndpointTypeTripo3DSegment:        {Path: constant.Tripo3DSegmentPath, Method: "POST"},
+	constant.EndpointTypeTripo3DDecimate:       {Path: constant.Tripo3DDecimatePath, Method: "POST"},
+	constant.EndpointTypeTripo3DImage2Decimate: {Path: constant.Tripo3DImage2DecimatePath, Method: "POST"},
 }
 
 // GetDefaultEndpointInfo 返回指定端点类型的默认信息以及是否存在

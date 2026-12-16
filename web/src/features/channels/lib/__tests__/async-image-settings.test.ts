@@ -27,12 +27,11 @@ import {
   supportsAsyncImageConfiguration,
   transformChannelToFormDefaults,
   transformFormDataToCreatePayload,
+  transformFormDataToUpdatePayload,
   type ChannelFormValues,
 } from '../channel-form'
 
-function validForm(
-  values: Partial<ChannelFormValues> = {}
-): ChannelFormValues {
+function validForm(values: Partial<ChannelFormValues> = {}): ChannelFormValues {
   return {
     ...CHANNEL_FORM_DEFAULT_VALUES,
     name: 'image channel',
@@ -50,8 +49,8 @@ function channelFixture(settings: Record<string, unknown>): Channel {
     name: 'custom image',
     status: 1,
     key: '',
-    base_url: 'https://grsaiapi.com',
-    models: 'image-model',
+    base_url: 'https://api.ai-media.vip',
+    models: 'midjourney-v8.2',
     group: 'default',
     priority: 0,
     weight: 0,
@@ -75,11 +74,43 @@ describe('async image channel settings', () => {
   test('smart-selects the initial protocol from channel type and base URL', () => {
     assert.equal(getDefaultAsyncImageProvider(17, 'https://example.com'), 'ali')
     assert.equal(
-      getDefaultAsyncImageProvider(8, 'https://grsaiapi.com'),
-      'grsai'
+      getDefaultAsyncImageProvider(8, 'https://api.ai-media.vip/'),
+      'fluxport'
+    )
+    assert.equal(
+      getDefaultAsyncImageProvider(1, 'https://api.ai-media.vip.example.org'),
+      'new_api'
     )
     assert.equal(
       getDefaultAsyncImageProvider(60, 'https://new-api.example.com'),
+      'new_api'
+    )
+  })
+
+  test('preselects FluxPort only on the exact Tripo3D API host and preserves saved protocols', () => {
+    const channel = {
+      ...channelFixture({}),
+      type: 1,
+      base_url: 'https://api.uselg.top/v1',
+      models: 'tripo3d-v3.1-20260211',
+    }
+    const defaults = transformChannelToFormDefaults(channel)
+    assert.equal(defaults.async_image_provider, 'fluxport')
+    assert.equal(defaults.async_image_enabled, false)
+    assert.equal(
+      getDefaultAsyncImageProvider(1, 'https://api.uselg.top.example.org'),
+      'new_api'
+    )
+    assert.equal(getDefaultAsyncImageProvider(17, channel.base_url), 'ali')
+
+    channel.settings = JSON.stringify({
+      async_image_enabled: true,
+      async_image_provider: 'new_api',
+    })
+    const form = transformChannelToFormDefaults(channel)
+    const update = transformFormDataToUpdatePayload(form, channel.id)
+    assert.equal(
+      JSON.parse(String(update.settings)).async_image_provider,
       'new_api'
     )
   })
@@ -108,13 +139,52 @@ describe('async image channel settings', () => {
     assert.equal(unsupportedType.success, false)
   })
 
-  test('keeps a legacy provider selected but does not enable it', () => {
+  test('preserves an explicit protocol on the FluxPort host without enabling it', () => {
     const defaults = transformChannelToFormDefaults(
-      channelFixture({ async_image_provider: 'grsai' })
+      channelFixture({ async_image_provider: 'new_api' })
     )
     assert.equal(defaults.async_image_enabled, false)
-    assert.equal(defaults.async_image_provider, 'grsai')
+    assert.equal(defaults.async_image_provider, 'new_api')
     assert.equal(defaults.async_image_provider_explicit, true)
+  })
+
+  test('saves FluxPort on a proxy host after editing the channel', () => {
+    const channel = channelFixture({
+      async_image_enabled: true,
+      async_image_provider: 'fluxport',
+    })
+    channel.base_url = 'https://proxy.example.com'
+    const form = channelFormSchema.parse(
+      transformChannelToFormDefaults(channel)
+    )
+    const update = transformFormDataToUpdatePayload(form, channel.id)
+    const settings = JSON.parse(String(update.settings))
+    assert.equal(settings.async_image_enabled, true)
+    assert.equal(settings.async_image_provider, 'fluxport')
+  })
+
+  test('requires an explicit choice for an enabled channel with an unsupported or missing protocol', () => {
+    for (const provider of ['retired', undefined]) {
+      const channel = channelFixture({
+        async_image_enabled: true,
+        async_image_provider: provider,
+      })
+      const form = transformChannelToFormDefaults(channel)
+      assert.equal(form.async_image_enabled, true)
+      assert.equal(form.async_image_provider, undefined)
+      const result = channelFormSchema.safeParse(form)
+      assert.equal(result.success, false)
+      assert.deepEqual(result.error.issues[0]?.path, ['async_image_provider'])
+
+      form.async_image_enabled = false
+      const update = transformFormDataToUpdatePayload(
+        channelFormSchema.parse(form),
+        channel.id
+      )
+      const settings = JSON.parse(String(update.settings))
+      assert.equal(settings.async_image_enabled, false)
+      assert.equal('async_image_provider' in settings, false)
+    }
   })
 
   test('serializes enabled settings and removes them for unsupported types', () => {
@@ -126,9 +196,7 @@ describe('async image channel settings', () => {
         async_image_provider: 'new_api',
       })
     )
-    const enabledSettings = JSON.parse(
-      String(enabledPayload.channel.settings)
-    )
+    const enabledSettings = JSON.parse(String(enabledPayload.channel.settings))
     assert.equal(enabledSettings.async_image_enabled, true)
     assert.equal(enabledSettings.async_image_provider, 'new_api')
 
@@ -136,7 +204,7 @@ describe('async image channel settings', () => {
       validForm({
         type: 14,
         async_image_enabled: false,
-        async_image_provider: 'grsai',
+        async_image_provider: 'fluxport',
       })
     )
     const unsupportedSettings = JSON.parse(

@@ -96,10 +96,10 @@ func TestTaskDurationMultiplierFiltersSubmitAdjustment(t *testing.T) {
 	assert.Equal(t, map[string]float64{"resolution": 3}, adjusted)
 }
 
-func TestGetTaskAdaptorSupportsGrsaiPlatform(t *testing.T) {
-	adaptor := GetTaskAdaptor(constant.TaskPlatformGrsai)
+func TestGetTaskAdaptorSupportsFluxPortPlatform(t *testing.T) {
+	adaptor := GetTaskAdaptor(constant.TaskPlatformFluxPort)
 	require.NotNil(t, adaptor)
-	assert.Equal(t, "Grsai", adaptor.GetChannelName())
+	assert.Equal(t, "FluxPort", adaptor.GetChannelName())
 }
 
 func TestGetTaskAdaptorSupportsConfiguredAsyncImagePlatforms(t *testing.T) {

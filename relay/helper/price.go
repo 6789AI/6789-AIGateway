@@ -120,6 +120,14 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	}()
 	now := billingActivityTime(info)
 	modelPrice, usePrice := ratio_setting.GetModelPrice(info.OriginModelName, false)
+	if info.TaskRelayInfo != nil && info.ImageOperation != "" {
+		if price, ok := ratio_setting.GetModelPrice(info.OriginModelName+":"+info.ImageOperation, false); ok {
+			modelPrice, usePrice = price, true
+		}
+		if !usePrice {
+			return hosttypes.PriceData{}, fmt.Errorf("image operation %s requires a per-call price for %s or %s:%s", info.ImageOperation, info.OriginModelName, info.OriginModelName, info.ImageOperation)
+		}
+	}
 
 	groupRatioInfo := HandleGroupRatio(c, info)
 

@@ -19,9 +19,19 @@ For commercial licensing, please contact support@quantumnous.com
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
+import { resolveEmojiDensity } from '../types'
 import { getGlobalBannerView } from '../use-global-banner'
 
 describe('global banner view', () => {
+  test('uses the default emoji density for missing or invalid banner settings', () => {
+    for (const value of [undefined, null, 0, 1.5, 11, '10', Number.NaN]) {
+      assert.equal(resolveEmojiDensity(value), 5)
+    }
+    for (const value of [1, 7, 10]) {
+      assert.equal(resolveEmojiDensity(value), value)
+    }
+  })
+
   test('does not show the free-model style without an active promotion', () => {
     const view = getGlobalBannerView(
       {

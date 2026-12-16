@@ -17,7 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { HugeiconsIcon } from '@hugeicons/react'
-import { useWatch, type FieldPath, type UseFormReturn } from 'react-hook-form'
+import { RotateCcw } from 'lucide-react'
+import { useId } from 'react'
+import {
+  useWatch,
+  type FieldPath,
+  type FieldPathByValue,
+  type UseFormReturn,
+} from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -30,6 +37,7 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
@@ -38,13 +46,20 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import {
+  BANNER_EFFECT_PRESETS,
+  BANNER_EMOJI_THEMES,
+  BannerEffect,
   MARKETING_BANNER_ICON_NAMES,
   MARKETING_BANNER_ICON_OPTIONS,
+  MAX_EMOJI_DENSITY,
+  MIN_EMOJI_DENSITY,
   MarketingBannerIcon,
+  getBannerEffectColors,
   getReadableTextColor,
   safeHexColor,
 } from '@/features/global-banner'
 import { getCountdownParts } from '@/features/global-banner/countdown'
+import { cn } from '@/lib/utils'
 
 import {
   SettingsSwitchContent,
@@ -52,14 +67,18 @@ import {
 } from '../components/settings-form-layout'
 import type { NoticeFormValues } from './notice-section'
 
-const hexColorPattern = /^#[0-9a-fA-F]{6}$/
-
 type BannerFieldNames = {
   enabled: FieldPath<NoticeFormValues>
   content: FieldPath<NoticeFormValues>
   backgroundColor: FieldPath<NoticeFormValues>
   textColor: FieldPath<NoticeFormValues>
   icon: FieldPath<NoticeFormValues>
+  effectEnabled: FieldPath<NoticeFormValues>
+  effectPreset: FieldPath<NoticeFormValues>
+  effectEmojiTheme: FieldPath<NoticeFormValues>
+  effectEmojiDensity: FieldPath<NoticeFormValues>
+  effectColor: FieldPath<NoticeFormValues>
+  effectHighlightColor: FieldPath<NoticeFormValues>
   countdownEnabled: FieldPath<NoticeFormValues>
   countdownEndAt: FieldPath<NoticeFormValues>
   linkURL: FieldPath<NoticeFormValues>
@@ -73,6 +92,12 @@ const globalBannerFields = {
   backgroundColor: 'GlobalBannerBackgroundColor',
   textColor: 'GlobalBannerTextColor',
   icon: 'GlobalBannerIcon',
+  effectEnabled: 'GlobalBannerEffectEnabled',
+  effectPreset: 'GlobalBannerEffectPreset',
+  effectEmojiTheme: 'GlobalBannerEffectEmojiTheme',
+  effectEmojiDensity: 'GlobalBannerEffectEmojiDensity',
+  effectColor: 'GlobalBannerEffectColor',
+  effectHighlightColor: 'GlobalBannerEffectHighlightColor',
   countdownEnabled: 'GlobalBannerCountdownEnabled',
   countdownEndAt: 'GlobalBannerCountdownEndAt',
   linkURL: 'GlobalBannerLinkURL',
@@ -86,6 +111,12 @@ const marketingBannerFields = {
   backgroundColor: 'MarketingBannerBackgroundColor',
   textColor: 'MarketingBannerTextColor',
   icon: 'MarketingBannerIcon',
+  effectEnabled: 'MarketingBannerEffectEnabled',
+  effectPreset: 'MarketingBannerEffectPreset',
+  effectEmojiTheme: 'MarketingBannerEffectEmojiTheme',
+  effectEmojiDensity: 'MarketingBannerEffectEmojiDensity',
+  effectColor: 'MarketingBannerEffectColor',
+  effectHighlightColor: 'MarketingBannerEffectHighlightColor',
   countdownEnabled: 'MarketingBannerCountdownEnabled',
   countdownEndAt: 'MarketingBannerCountdownEndAt',
   linkURL: 'MarketingBannerLinkURL',
@@ -106,6 +137,130 @@ function parseDateTimeLocal(value: string): number {
   return Number.isFinite(timestamp) ? Math.floor(timestamp / 1000) : 0
 }
 
+type BannerColorFieldProps = {
+  control: UseFormReturn<NoticeFormValues>['control']
+  name: FieldPathByValue<NoticeFormValues, string>
+  label: string
+  fallback: string
+  optional?: boolean
+}
+
+function BannerColorField(props: BannerColorFieldProps) {
+  return (
+    <FormField
+      control={props.control}
+      name={props.name}
+      render={({ field }) => (
+        <FormItem>
+          <FormLabel>{props.label}</FormLabel>
+          <div className='flex min-w-0 items-center gap-2'>
+            <input
+              type='color'
+              value={safeHexColor(field.value, props.fallback)}
+              onChange={(event) => field.onChange(event.target.value)}
+              className='border-input h-8 w-10 shrink-0 cursor-pointer rounded-md border bg-transparent p-0.5'
+              aria-label={props.label}
+            />
+            <FormControl>
+              <Input
+                {...field}
+                placeholder={props.optional ? props.fallback : undefined}
+                maxLength={7}
+              />
+            </FormControl>
+          </div>
+          <FormMessage />
+        </FormItem>
+      )}
+    />
+  )
+}
+
+type BannerEmojiFieldsProps = {
+  control: UseFormReturn<NoticeFormValues>['control']
+  fields: typeof globalBannerFields | typeof marketingBannerFields
+}
+
+function BannerEmojiFields(props: BannerEmojiFieldsProps) {
+  const { t } = useTranslation()
+  const emojiDensityLabelId = useId()
+  const themes = {
+    funny: { icon: '🤪', label: t('Funny faces') },
+    pets: { icon: '🐱', label: t('Pets') },
+    robots: { icon: '🤖', label: t('Robots') },
+    fruit: { icon: '🍓', label: t('Fruit') },
+    snacks: { icon: '🍩', label: t('Snacks') },
+    space: { icon: '🚀', label: t('Outer space') },
+    mixed: { icon: '🎲', label: t('Random mix') },
+  }
+
+  return (
+    <>
+      <FormField
+        control={props.control}
+        name={props.fields.effectEmojiTheme}
+        render={({ field }) => (
+          <FormItem>
+            <FormLabel>{t('Emoji theme')}</FormLabel>
+            <FormControl>
+              <ToggleGroup
+                value={[field.value]}
+                onValueChange={(values) => {
+                  if (values.length) field.onChange(values[0])
+                }}
+                variant='outline'
+                size='sm'
+                spacing={2}
+                className='flex-wrap justify-start'
+                aria-label={t('Emoji theme')}
+              >
+                {BANNER_EMOJI_THEMES.map((theme) => (
+                  <ToggleGroupItem key={theme} value={theme}>
+                    <span aria-hidden='true'>{themes[theme].icon}</span>
+                    {themes[theme].label}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            </FormControl>
+            <FormMessage />
+          </FormItem>
+        )}
+      />
+      <FormField
+        control={props.control}
+        name={props.fields.effectEmojiDensity}
+        render={({ field }) => (
+          <FormItem>
+            <div className='flex items-center justify-between gap-2'>
+              <FormLabel id={emojiDensityLabelId}>
+                {t('Emoji density')}
+              </FormLabel>
+              <output className='text-muted-foreground text-sm tabular-nums'>
+                {field.value}
+              </output>
+            </div>
+            <FormControl>
+              <Slider
+                aria-labelledby={emojiDensityLabelId}
+                className='py-1.5'
+                name={field.name}
+                min={MIN_EMOJI_DENSITY}
+                max={MAX_EMOJI_DENSITY}
+                step={1}
+                value={[field.value]}
+                onValueChange={(value) =>
+                  field.onChange(typeof value === 'number' ? value : value[0])
+                }
+              />
+            </FormControl>
+            <FormMessage />
+          </FormItem>
+        )}
+      />
+    </>
+  )
+}
+
 type BannerFieldsProps = {
   form: UseFormReturn<NoticeFormValues>
   kind: 'global' | 'free-model'
@@ -115,7 +270,25 @@ export function BannerFields(props: BannerFieldsProps) {
   const { t } = useTranslation()
   const isGlobal = props.kind === 'global'
   const fields = isGlobal ? globalBannerFields : marketingBannerFields
-  const watchedValues = useWatch({
+  const effectColorFields = [fields.effectColor, fields.effectHighlightColor]
+  const [
+    enabled,
+    content,
+    backgroundColor,
+    textColor,
+    rawIcon,
+    buttonText,
+    buttonColor,
+    countdownEnabled,
+    countdownEndAt,
+    linkURL,
+    effectEnabled,
+    effectPreset,
+    effectEmojiTheme,
+    effectEmojiDensity,
+    effectColor,
+    effectHighlightColor,
+  ] = useWatch({
     control: props.form.control,
     name: [
       fields.enabled,
@@ -128,33 +301,40 @@ export function BannerFields(props: BannerFieldsProps) {
       fields.countdownEnabled,
       fields.countdownEndAt,
       fields.linkURL,
+      fields.effectEnabled,
+      fields.effectPreset,
+      fields.effectEmojiTheme,
+      fields.effectEmojiDensity,
+      fields.effectColor,
+      fields.effectHighlightColor,
     ],
   })
-  const enabled = Boolean(watchedValues[0])
-  const content = String(watchedValues[1] ?? '')
-  const backgroundColor = String(watchedValues[2] ?? '')
-  const textColor = String(watchedValues[3] ?? '')
-  const rawIcon = String(watchedValues[4] ?? '')
   const matchedIcon = MARKETING_BANNER_ICON_NAMES.find(
     (iconName) => iconName === rawIcon
   )
   const customIcon = matchedIcon ? '' : rawIcon
   const customIconLength = [...customIcon].length
-  const buttonText = String(watchedValues[5] ?? '')
-  const buttonColor = String(watchedValues[6] ?? '')
-  const countdownEnabled = Boolean(watchedValues[7])
-  const countdownEndAt = Number(watchedValues[8]) || 0
-  const linkURL = String(watchedValues[9] ?? '')
+  const presetLabels = {
+    'glyph-ember': t('Glyph embers'),
+    aurora: t('Aurora'),
+    meteors: t('Meteor shower'),
+    'rising-lines': t('Rising lines'),
+    'emoji-pop': t('Emoji pop'),
+  }
   const fallbackBackgroundColor = isGlobal ? '#0EA5E9' : '#A3E635'
   const fallbackTextColor = isGlobal ? '#082F49' : '#1A2E05'
   const fallbackButtonColor = '#FFFFFF'
-  const previewBackgroundColor = hexColorPattern.test(backgroundColor)
-    ? backgroundColor
-    : fallbackBackgroundColor
-  const previewTextColor = hexColorPattern.test(textColor)
-    ? textColor
-    : fallbackTextColor
+  const previewBackgroundColor = safeHexColor(
+    backgroundColor,
+    fallbackBackgroundColor
+  )
+  const previewTextColor = safeHexColor(textColor, fallbackTextColor)
   const previewButtonColor = safeHexColor(buttonColor, fallbackButtonColor)
+  const emojiEnabled = effectEnabled && effectPreset === 'emoji-pop'
+  const presetColors = getBannerEffectColors(
+    effectPreset,
+    previewBackgroundColor
+  )
   const remainingSeconds = Math.max(
     0,
     Math.ceil(countdownEndAt - Date.now() / 1000)
@@ -175,6 +355,16 @@ export function BannerFields(props: BannerFieldsProps) {
         model: 'Model A',
         percent: '20',
       })
+
+  // Keep valid overrides when hiding the color fields, but discard unfinished input.
+  function discardIncompleteColors() {
+    for (const name of effectColorFields) {
+      const value = props.form.getValues(name)
+      if (value && !safeHexColor(value, '')) {
+        props.form.resetField(name)
+      }
+    }
+  }
 
   return (
     <section className={isGlobal ? 'space-y-6' : 'space-y-6 border-t pt-6'}>
@@ -399,118 +589,133 @@ export function BannerFields(props: BannerFieldsProps) {
           )}
         />
 
-        <FormField
+        <BannerColorField
           control={props.form.control}
           name={fields.buttonColor}
-          render={({ field }) => {
-            const value = String(field.value ?? '')
-            return (
-              <FormItem>
-                <FormLabel>{t('Button color')}</FormLabel>
-                <div className='flex items-center gap-2'>
-                  <input
-                    type='color'
-                    value={safeHexColor(value, fallbackButtonColor)}
-                    onChange={(event) => field.onChange(event.target.value)}
-                    className='border-input h-8 w-10 shrink-0 cursor-pointer rounded-md border bg-transparent p-0.5'
-                    aria-label={t('Button color')}
-                  />
-                  <FormControl>
-                    <Input
-                      name={field.name}
-                      ref={field.ref}
-                      onBlur={field.onBlur}
-                      onChange={field.onChange}
-                      value={value}
-                      maxLength={7}
-                    />
-                  </FormControl>
-                </div>
-                <FormMessage />
-              </FormItem>
-            )
-          }}
+          label={t('Button color')}
+          fallback={fallbackButtonColor}
         />
       </div>
 
       <div className='grid gap-4 sm:grid-cols-2'>
-        <FormField
+        <BannerColorField
           control={props.form.control}
           name={fields.backgroundColor}
-          render={({ field }) => {
-            const value = String(field.value ?? '')
-            return (
-              <FormItem>
-                <FormLabel>{t('Background color')}</FormLabel>
-                <div className='flex items-center gap-2'>
-                  <input
-                    type='color'
-                    value={
-                      hexColorPattern.test(value)
-                        ? value
-                        : fallbackBackgroundColor
-                    }
-                    onChange={(event) => field.onChange(event.target.value)}
-                    className='border-input h-8 w-10 shrink-0 cursor-pointer rounded-md border bg-transparent p-0.5'
-                    aria-label={t('Background color')}
-                  />
-                  <FormControl>
-                    <Input
-                      name={field.name}
-                      ref={field.ref}
-                      onBlur={field.onBlur}
-                      onChange={field.onChange}
-                      value={value}
-                      maxLength={7}
-                    />
-                  </FormControl>
-                </div>
-                <FormMessage />
-              </FormItem>
-            )
-          }}
+          label={t('Background color')}
+          fallback={fallbackBackgroundColor}
         />
-
-        <FormField
+        <BannerColorField
           control={props.form.control}
           name={fields.textColor}
-          render={({ field }) => {
-            const value = String(field.value ?? '')
-            return (
-              <FormItem>
-                <FormLabel>{t('Text color')}</FormLabel>
-                <div className='flex items-center gap-2'>
-                  <input
-                    type='color'
-                    value={
-                      hexColorPattern.test(value) ? value : fallbackTextColor
-                    }
-                    onChange={(event) => field.onChange(event.target.value)}
-                    className='border-input h-8 w-10 shrink-0 cursor-pointer rounded-md border bg-transparent p-0.5'
-                    aria-label={t('Text color')}
-                  />
-                  <FormControl>
-                    <Input
-                      name={field.name}
-                      ref={field.ref}
-                      onBlur={field.onBlur}
-                      onChange={field.onChange}
-                      value={value}
-                      maxLength={7}
-                    />
-                  </FormControl>
-                </div>
-                <FormMessage />
-              </FormItem>
-            )
-          }}
+          label={t('Text color')}
+          fallback={fallbackTextColor}
         />
       </div>
+
+      <FormField
+        control={props.form.control}
+        name={fields.effectEnabled}
+        render={({ field }) => (
+          <SettingsSwitchItem>
+            <SettingsSwitchContent>
+              <FormLabel>{t('Enable banner effects')}</FormLabel>
+            </SettingsSwitchContent>
+            <FormControl>
+              <Switch
+                aria-label={t('Enable banner effects')}
+                checked={field.value}
+                onCheckedChange={(checked) => {
+                  if (!checked) discardIncompleteColors()
+                  field.onChange(checked)
+                }}
+              />
+            </FormControl>
+          </SettingsSwitchItem>
+        )}
+      />
+
+      {effectEnabled && (
+        <div className='space-y-4'>
+          <FormField
+            control={props.form.control}
+            name={fields.effectPreset}
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Effect preset')}</FormLabel>
+                <FormControl>
+                  <ToggleGroup
+                    value={[field.value]}
+                    onValueChange={(values) => {
+                      const nextPreset = values[0]
+                      if (!nextPreset) return
+                      if (nextPreset === 'emoji-pop') discardIncompleteColors()
+                      field.onChange(nextPreset)
+                    }}
+                    variant='outline'
+                    spacing={2}
+                    className='flex-wrap justify-start'
+                    aria-label={t('Effect preset')}
+                  >
+                    {BANNER_EFFECT_PRESETS.map((preset) => (
+                      <ToggleGroupItem key={preset} value={preset}>
+                        {presetLabels[preset]}
+                      </ToggleGroupItem>
+                    ))}
+                  </ToggleGroup>
+                </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          {emojiEnabled ? (
+            <BannerEmojiFields control={props.form.control} fields={fields} />
+          ) : (
+            <>
+              <div className='grid gap-4 sm:grid-cols-2'>
+                <BannerColorField
+                  control={props.form.control}
+                  name={fields.effectColor}
+                  label={t('Effect color')}
+                  fallback={presetColors.color}
+                  optional
+                />
+                <BannerColorField
+                  control={props.form.control}
+                  name={fields.effectHighlightColor}
+                  label={t('Highlight color')}
+                  fallback={presetColors.highlightColor}
+                  optional
+                />
+              </div>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                disabled={!effectColor && !effectHighlightColor}
+                onClick={() => {
+                  for (const name of effectColorFields) {
+                    props.form.setValue(name, '', {
+                      shouldDirty: true,
+                      shouldValidate: true,
+                    })
+                  }
+                }}
+              >
+                <RotateCcw data-icon='inline-start' />
+                {t('Reset effect colors')}
+              </Button>
+            </>
+          )}
+        </div>
+      )}
 
       <div className='flex flex-col gap-2'>
         <FormLabel>{t('Banner preview')}</FormLabel>
         <div
-          className='flex h-10 min-w-0 items-center justify-center gap-2 overflow-hidden px-3'
+          className={cn(
+            'relative isolate flex h-10 min-w-0 items-center justify-center overflow-hidden',
+            emojiEnabled ? 'px-4 sm:px-5' : 'px-3'
+          )}
           style={{
             backgroundColor: previewBackgroundColor,
             color: previewTextColor,
@@ -518,30 +723,48 @@ export function BannerFields(props: BannerFieldsProps) {
           }}
           aria-label={t('Banner preview')}
         >
-          <MarketingBannerIcon name={rawIcon} className='size-4 shrink-0' />
-          <span className='truncate text-xs font-semibold'>
-            {previewContent}
-          </span>
-          {(isGlobal ? countdownEnabled : true) && (
-            <span className='shrink-0 rounded bg-white/90 px-2 py-1 font-mono text-xs font-semibold text-black/80 tabular-nums'>
-              {isGlobal ? countdownText : '00:01:23:45'}
+          {effectEnabled && (
+            <BannerEffect
+              preset={effectPreset}
+              emojiTheme={effectEmojiTheme}
+              emojiDensity={effectEmojiDensity}
+              backgroundColor={previewBackgroundColor}
+              color={effectColor}
+              highlightColor={effectHighlightColor}
+            />
+          )}
+          <div
+            data-banner-content
+            className={cn(
+              'flex min-w-0 items-center justify-center',
+              emojiEnabled ? 'gap-1 sm:gap-2' : 'gap-2'
+            )}
+          >
+            <MarketingBannerIcon name={rawIcon} className='size-4 shrink-0' />
+            <span className='truncate text-xs font-semibold'>
+              {previewContent}
             </span>
-          )}
-          {(!isGlobal || linkURL.trim()) && (
-            <Button
-              type='button'
-              size='xs'
-              className='max-w-20 px-2 sm:max-w-36'
-              style={{
-                backgroundColor: previewButtonColor,
-                color: getReadableTextColor(previewButtonColor),
-              }}
-            >
-              <span className='truncate'>
-                {buttonText.trim() || t('Click to view')}
+            {(isGlobal ? countdownEnabled : true) && (
+              <span className='shrink-0 rounded bg-white/90 px-2 py-1 font-mono text-xs font-semibold text-black/80 tabular-nums'>
+                {isGlobal ? countdownText : '00:01:23:45'}
               </span>
-            </Button>
-          )}
+            )}
+            {(!isGlobal || linkURL.trim()) && (
+              <Button
+                type='button'
+                size='xs'
+                className='max-w-20 px-2 sm:max-w-36'
+                style={{
+                  backgroundColor: previewButtonColor,
+                  color: getReadableTextColor(previewButtonColor),
+                }}
+              >
+                <span className='truncate'>
+                  {buttonText.trim() || t('Click to view')}
+                </span>
+              </Button>
+            )}
+          </div>
         </div>
       </div>
     </section>

@@ -35,8 +35,8 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/submodel"
 	taskali "github.com/QuantumNous/new-api/relay/channel/task/ali"
 	taskdoubao "github.com/QuantumNous/new-api/relay/channel/task/doubao"
+	"github.com/QuantumNous/new-api/relay/channel/task/fluxport"
 	taskGemini "github.com/QuantumNous/new-api/relay/channel/task/gemini"
-	taskgrsai "github.com/QuantumNous/new-api/relay/channel/task/grsai"
 	"github.com/QuantumNous/new-api/relay/channel/task/hailuo"
 	taskjimeng "github.com/QuantumNous/new-api/relay/channel/task/jimeng"
 	"github.com/QuantumNous/new-api/relay/channel/task/kling"
@@ -149,8 +149,10 @@ func GetTaskAdaptor(platform constant.TaskPlatform) channel.TaskAdaptor {
 	//	return &aiproxy.Adaptor{}
 	case constant.TaskPlatformSuno:
 		return &suno.TaskAdaptor{}
-	case constant.TaskPlatformGrsai:
-		return &taskgrsai.TaskAdaptor{}
+	case constant.TaskPlatformFluxPort:
+		return &fluxport.TaskAdaptor{}
+	case constant.TaskPlatformTripo3D:
+		return &fluxport.TripoAdaptor{}
 	case constant.TaskPlatformAsyncImageAli:
 		return &taskali.TaskAdaptor{}
 	case constant.TaskPlatformAsyncImageNewAPI:

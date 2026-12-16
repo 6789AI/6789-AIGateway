@@ -17,9 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { after, describe, test } from 'node:test'
+import { after, describe, test, type TestContext } from 'node:test'
 
 import { Window } from 'happy-dom'
+
+import type { UpdateOptionRequest } from '../../types'
+import type { NoticeFormValues } from '../notice-section'
 
 const domWindow = new Window()
 const domGlobals = [
@@ -32,6 +35,7 @@ const domGlobals = [
   'Node',
   'Element',
   'Event',
+  'KeyboardEvent',
   'CustomEvent',
   'MutationObserver',
   'requestAnimationFrame',
@@ -39,10 +43,12 @@ const domGlobals = [
   'getComputedStyle',
 ] as const
 
-for (const key of domGlobals) {
+const originalGlobals = new Map<string, PropertyDescriptor | undefined>()
+for (const key of [...domGlobals, 'IS_REACT_ACT_ENVIRONMENT'] as const) {
+  originalGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
   Object.defineProperty(globalThis, key, {
     configurable: true,
-    value: domWindow[key],
+    value: key === 'IS_REACT_ACT_ENVIRONMENT' ? true : domWindow[key],
   })
 }
 
@@ -52,6 +58,7 @@ const { QueryClient, QueryClientProvider } =
   await import('@tanstack/react-query')
 const { createInstance } = await import('i18next')
 const { I18nextProvider, initReactI18next } = await import('react-i18next')
+const { api } = await import('@/lib/api')
 const { SettingsPageProvider } =
   await import('../../components/settings-page-context')
 const { NoticeSection } = await import('../notice-section')
@@ -61,11 +68,6 @@ await i18n.use(initReactI18next).init({
   lng: 'en',
   resources: { en: { translation: {} } },
 })
-
-const reactTestGlobals = globalThis as typeof globalThis & {
-  IS_REACT_ACT_ENVIRONMENT?: boolean
-}
-reactTestGlobals.IS_REACT_ACT_ENVIRONMENT = true
 
 function changeInputValue(input: HTMLInputElement, value: string) {
   const valueSetter = Object.getOwnPropertyDescriptor(
@@ -82,15 +84,36 @@ function changeInputValue(input: HTMLInputElement, value: string) {
 describe('global and free-model banner settings', () => {
   after(() => {
     domWindow.close()
+    for (const [key, descriptor] of originalGlobals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else Reflect.deleteProperty(globalThis, key)
+    }
   })
 
-  test('shows only style controls for automatic free-model promotions', async () => {
+  async function renderEditor(
+    context: TestContext,
+    overrides: Partial<NoticeFormValues> = {}
+  ) {
     const container = document.createElement('div')
     const actionsContainer = document.createElement('div')
     document.body.append(container, actionsContainer)
     const root = createRoot(container)
     const queryClient = new QueryClient({
       defaultOptions: { mutations: { retry: false } },
+    })
+    const requests: UpdateOptionRequest[] = []
+    const originalPut = api.put
+    api.put = (async (_url: string, body: UpdateOptionRequest) => {
+      requests.push(body)
+      return { data: { success: true } }
+    }) as typeof api.put
+
+    context.after(async () => {
+      api.put = originalPut
+      await act(async () => root.unmount())
+      container.remove()
+      actionsContainer.remove()
+      queryClient.clear()
     })
 
     await act(async () => {
@@ -106,6 +129,12 @@ describe('global and free-model banner settings', () => {
                   GlobalBannerBackgroundColor: '#0EA5E9',
                   GlobalBannerTextColor: '#082F49',
                   GlobalBannerIcon: 'gift',
+                  GlobalBannerEffectEnabled: false,
+                  GlobalBannerEffectPreset: 'glyph-ember',
+                  GlobalBannerEffectEmojiTheme: 'funny',
+                  GlobalBannerEffectEmojiDensity: 5,
+                  GlobalBannerEffectColor: '',
+                  GlobalBannerEffectHighlightColor: '',
                   GlobalBannerCountdownEnabled: false,
                   GlobalBannerCountdownEndAt: 0,
                   GlobalBannerLinkURL: '',
@@ -116,11 +145,18 @@ describe('global and free-model banner settings', () => {
                   MarketingBannerBackgroundColor: '#A3E635',
                   MarketingBannerTextColor: '#1A2E05',
                   MarketingBannerIcon: 'megaphone',
+                  MarketingBannerEffectEnabled: false,
+                  MarketingBannerEffectPreset: 'glyph-ember',
+                  MarketingBannerEffectEmojiTheme: 'funny',
+                  MarketingBannerEffectEmojiDensity: 5,
+                  MarketingBannerEffectColor: '',
+                  MarketingBannerEffectHighlightColor: '',
                   MarketingBannerCountdownEnabled: false,
                   MarketingBannerCountdownEndAt: 0,
                   MarketingBannerLinkURL: '',
                   MarketingBannerButtonText: '',
                   MarketingBannerButtonColor: '#FFFFFF',
+                  ...overrides,
                 }}
               />
             </SettingsPageProvider>
@@ -128,6 +164,13 @@ describe('global and free-model banner settings', () => {
         </QueryClientProvider>
       )
     })
+    const save = actionsContainer.querySelector('button')
+    assert.ok(save)
+    return { container, save, requests }
+  }
+
+  test('shows only style controls for automatic free-model promotions', async (context) => {
+    const { container } = await renderEditor(context)
     assert.match(container.textContent ?? '', /Global announcement banner/)
     assert.match(container.textContent ?? '', /Limited-time model offer/)
     assert.equal(
@@ -182,7 +225,12 @@ describe('global and free-model banner settings', () => {
       freeModelSection.querySelector('input[name="MarketingBannerContent"]'),
       null
     )
-    assert.equal(freeModelSection.querySelector('[role="switch"]'), null)
+    const switches = freeModelSection.querySelectorAll('[role="switch"]')
+    assert.equal(switches.length, 1)
+    assert.equal(
+      switches[0]?.getAttribute('aria-label'),
+      'Enable banner effects'
+    )
     assert.equal(
       freeModelSection.querySelector('input[type="datetime-local"]'),
       null
@@ -245,14 +293,360 @@ describe('global and free-model banner settings', () => {
       '📣 公告'
     )
 
-    assert.equal(
-      container.querySelectorAll<HTMLElement>('[role="switch"]').length,
-      2
+    assert.equal(container.querySelector('[aria-label="Effect preset"]'), null)
+    assert.equal(container.querySelector('[data-banner-effect]'), null)
+  })
+
+  test('restores the selected preset when effects are re-enabled by keyboard', async (context) => {
+    const { container } = await renderEditor(context, {
+      GlobalBannerEffectEnabled: true,
+      GlobalBannerEffectPreset: 'meteors',
+    })
+    const effectSwitch = container.querySelector<HTMLElement>(
+      '[role="switch"][aria-label="Enable banner effects"]'
+    )
+    assert.ok(effectSwitch)
+    await act(async () => effectSwitch.click())
+    assert.equal(effectSwitch.getAttribute('aria-checked'), 'false')
+    assert.equal(container.querySelector('[aria-label="Effect preset"]'), null)
+    assert.equal(container.querySelector('[data-banner-effect]'), null)
+
+    await act(async () => {
+      effectSwitch.focus()
+      for (const type of ['keydown', 'keyup']) {
+        effectSwitch.dispatchEvent(
+          new KeyboardEvent(type, { key: ' ', bubbles: true })
+        )
+      }
+    })
+    assert.equal(effectSwitch.getAttribute('aria-checked'), 'true')
+    const selected = container.querySelector(
+      '[aria-label="Effect preset"] [aria-pressed="true"]'
+    )
+    assert.equal(selected?.textContent, 'Meteor shower')
+    assert.ok(container.querySelector('[data-banner-effect="meteors"]'))
+  })
+
+  test('previews and saves independent effects for both banners', async (context) => {
+    const { container, save, requests } = await renderEditor(context, {
+      MarketingBannerEffectEnabled: true,
+      MarketingBannerEffectPreset: 'aurora',
+    })
+
+    const [globalSwitch, offerSwitch] = container.querySelectorAll<HTMLElement>(
+      '[role="switch"][aria-label="Enable banner effects"]'
+    )
+    const [globalPreview, offerPreview] = container.querySelectorAll(
+      '[aria-label="Banner preview"]'
+    )
+    assert.equal(globalSwitch.getAttribute('aria-checked'), 'false')
+    assert.equal(offerSwitch.getAttribute('aria-checked'), 'true')
+    assert.equal(globalPreview.querySelector('[data-banner-effect]'), null)
+    assert.ok(offerPreview.querySelector('[data-banner-effect="aurora"]'))
+
+    await act(async () => globalSwitch.click())
+    assert.ok(globalPreview.querySelector('[data-banner-effect="glyph-ember"]'))
+    const [globalPresets, offerPresets] = container.querySelectorAll(
+      '[aria-label="Effect preset"]'
+    )
+    const risingLines = [...globalPresets.querySelectorAll('button')].find(
+      (item) => item.textContent === 'Rising lines'
+    )
+    const meteors = [...offerPresets.querySelectorAll('button')].find(
+      (item) => item.textContent === 'Meteor shower'
+    )
+    assert.ok(risingLines)
+    assert.ok(meteors)
+    await act(async () => {
+      risingLines.click()
+      meteors.click()
+    })
+    assert.ok(
+      globalPreview.querySelector('[data-banner-effect="rising-lines"]')
+    )
+    assert.ok(offerPreview.querySelector('[data-banner-effect="meteors"]'))
+    await act(async () => offerSwitch.click())
+    assert.equal(offerPreview.querySelector('[data-banner-effect]'), null)
+    assert.ok(
+      globalPreview.querySelector('[data-banner-effect="rising-lines"]')
     )
 
-    await act(async () => root.unmount())
-    container.remove()
-    actionsContainer.remove()
-    queryClient.clear()
+    await act(async () => save.click())
+    assert.deepEqual(requests, [
+      { key: 'global_banner.effect_preset', value: 'rising-lines' },
+      { key: 'global_banner.effect_enabled', value: true },
+      { key: 'marketing_banner.effect_preset', value: 'meteors' },
+      { key: 'marketing_banner.effect_enabled', value: false },
+    ])
+  })
+
+  test('retains custom colors while unused colors follow the selected preset', async (context) => {
+    const { container, save, requests } = await renderEditor(context, {
+      GlobalBannerEffectEnabled: true,
+      MarketingBannerEffectEnabled: true,
+    })
+    const [main, offerMain] = container.querySelectorAll<HTMLInputElement>(
+      'input[type="color"][aria-label="Effect color"]'
+    )
+    const [highlight, offerHighlight] =
+      container.querySelectorAll<HTMLInputElement>(
+        'input[type="color"][aria-label="Highlight color"]'
+      )
+    const highlightInput = container.querySelector<HTMLInputElement>(
+      'input[name="MarketingBannerEffectHighlightColor"]'
+    )
+    const aurora = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Aurora'
+    )
+    assert.ok(highlightInput)
+    assert.ok(aurora)
+    const originalHighlight = highlight.value
+    const originalOfferMain = offerMain.value
+    await act(async () => {
+      changeInputValue(main, '#1122aa')
+      changeInputValue(highlightInput, '#bbaa33')
+      aurora.click()
+    })
+    assert.equal(main.value, '#1122aa')
+    assert.notEqual(highlight.value, originalHighlight)
+    assert.equal(offerMain.value, originalOfferMain)
+    assert.equal(offerHighlight.value, '#bbaa33')
+
+    await act(async () => save.click())
+    assert.deepEqual(requests, [
+      { key: 'global_banner.effect_preset', value: 'aurora' },
+      { key: 'global_banner.effect_color', value: '#1122AA' },
+      { key: 'marketing_banner.effect_highlight_color', value: '#BBAA33' },
+    ])
+  })
+
+  test('reset clears both saved effect colors for only the selected banner', async (context) => {
+    const { container, save, requests } = await renderEditor(context, {
+      GlobalBannerEffectEnabled: true,
+      GlobalBannerEffectColor: '#AA2211',
+      GlobalBannerEffectHighlightColor: '#222222',
+      MarketingBannerEffectEnabled: true,
+      MarketingBannerEffectColor: '#AABBCC',
+    })
+    const [reset, offerReset] = [
+      ...container.querySelectorAll('button'),
+    ].filter((button) => button.textContent === 'Reset effect colors')
+    assert.equal(reset.disabled, false)
+    await act(async () => reset.click())
+    assert.equal(reset.disabled, true)
+    assert.equal(offerReset.disabled, false)
+    for (const name of [
+      'GlobalBannerEffectColor',
+      'GlobalBannerEffectHighlightColor',
+    ]) {
+      const input = container.querySelector<HTMLInputElement>(
+        `input[name="${name}"]`
+      )
+      assert.ok(input)
+      assert.equal(input.value, '')
+      assert.match(input.placeholder, /^#[0-9A-F]{6}$/i)
+    }
+    await act(async () => save.click())
+    assert.deepEqual(requests, [
+      { key: 'global_banner.effect_color', value: '' },
+      { key: 'global_banner.effect_highlight_color', value: '' },
+    ])
+  })
+
+  test('rejects malformed color input without blocking a later switch off', async (context) => {
+    const { container, save, requests } = await renderEditor(context, {
+      GlobalBannerEffectEnabled: true,
+      GlobalBannerEffectColor: '#AA2211',
+    })
+    const input = container.querySelector<HTMLInputElement>(
+      'input[name="GlobalBannerEffectColor"]'
+    )
+    const effectSwitch = container.querySelector<HTMLElement>(
+      '[role="switch"][aria-label="Enable banner effects"]'
+    )
+    assert.ok(input)
+    assert.ok(effectSwitch)
+    await act(async () => changeInputValue(input, '#12'))
+    await act(async () => save.click())
+    assert.equal(input.getAttribute('aria-invalid'), 'true')
+    assert.deepEqual(requests, [])
+    await act(async () => effectSwitch.click())
+    await act(async () => save.click())
+    assert.deepEqual(requests, [
+      { key: 'global_banner.effect_enabled', value: false },
+    ])
+  })
+
+  test('emoji theme selections stay independent and save one theme per banner', async (context) => {
+    const { container, save, requests } = await renderEditor(context, {
+      GlobalBannerEffectEnabled: true,
+      GlobalBannerEffectPreset: 'emoji-pop',
+      MarketingBannerEffectEnabled: true,
+      MarketingBannerEffectPreset: 'emoji-pop',
+      MarketingBannerEffectEmojiTheme: 'space',
+    })
+    const [globalThemes, offerThemes] = container.querySelectorAll(
+      '[aria-label="Emoji theme"]'
+    )
+    const selected = '[aria-pressed="true"]'
+    assert.match(
+      globalThemes.querySelector(selected)?.textContent ?? '',
+      /Funny faces/
+    )
+    assert.match(
+      offerThemes.querySelector(selected)?.textContent ?? '',
+      /Outer space/
+    )
+
+    const pets = [...globalThemes.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Pets')
+    )
+    const mixed = [...offerThemes.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Random mix')
+    )
+    assert.ok(pets)
+    assert.ok(mixed)
+    await act(async () => pets.click())
+    assert.equal(pets.getAttribute('aria-pressed'), 'true')
+    assert.match(
+      offerThemes.querySelector(selected)?.textContent ?? '',
+      /Outer space/
+    )
+    await act(async () => {
+      pets.click()
+      mixed.click()
+    })
+    assert.equal(globalThemes.querySelectorAll(selected).length, 1)
+    assert.equal(pets.getAttribute('aria-pressed'), 'true')
+    assert.equal(offerThemes.querySelectorAll(selected).length, 1)
+    assert.equal(mixed.getAttribute('aria-pressed'), 'true')
+
+    await act(async () => save.click())
+    assert.deepEqual(requests, [
+      { key: 'global_banner.effect_emoji_theme', value: 'pets' },
+      { key: 'marketing_banner.effect_emoji_theme', value: 'mixed' },
+    ])
+  })
+
+  test('emoji density replaces color controls and saves independent keyboard changes at both limits', async (context) => {
+    const { container, save, requests } = await renderEditor(context, {
+      GlobalBannerEffectEnabled: true,
+      GlobalBannerEffectPreset: 'emoji-pop',
+      MarketingBannerEffectEnabled: true,
+      MarketingBannerEffectPreset: 'emoji-pop',
+      MarketingBannerEffectEmojiDensity: 8,
+    })
+    const [globalDensity, offerDensity] =
+      container.querySelectorAll<HTMLInputElement>('input[type="range"]')
+    assert.equal(globalDensity.value, '5')
+    assert.equal(offerDensity.value, '8')
+    assert.equal(globalDensity.min, '1')
+    assert.equal(globalDensity.max, '10')
+    const labelId = globalDensity.getAttribute('aria-labelledby')
+    assert.ok(labelId)
+    assert.equal(
+      container.querySelector(`[id="${labelId}"]`)?.textContent,
+      'Emoji density'
+    )
+    assert.equal(
+      container.querySelector('input[aria-label="Effect color"]'),
+      null
+    )
+    assert.equal(
+      container.querySelector('input[aria-label="Highlight color"]'),
+      null
+    )
+    assert.doesNotMatch(container.textContent ?? '', /Reset effect colors/)
+    const previews = container.querySelectorAll('[aria-label="Banner preview"]')
+    assert.equal(previews.length, 2)
+    for (const preview of previews) {
+      assert.ok(preview.querySelector('[data-banner-effect="emoji-pop"]'))
+      assert.ok(preview.querySelector('[data-banner-content]')?.textContent)
+    }
+
+    await act(async () => {
+      globalDensity.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'End', bubbles: true })
+      )
+      offerDensity.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Home', bubbles: true })
+      )
+    })
+    assert.equal(globalDensity.getAttribute('aria-valuenow'), '10')
+    assert.equal(offerDensity.getAttribute('aria-valuenow'), '1')
+    const [globalReadout, offerReadout] = container.querySelectorAll('output')
+    assert.equal(globalReadout.textContent, '10')
+    assert.equal(offerReadout.textContent, '1')
+    await act(async () => save.click())
+    assert.deepEqual(requests, [
+      { key: 'global_banner.effect_emoji_density', value: 10 },
+      { key: 'marketing_banner.effect_emoji_density', value: 1 },
+    ])
+  })
+
+  test('switching to emoji drops unfinished colors and keeps valid colors and density across toggles', async (context) => {
+    const { container, save, requests } = await renderEditor(context, {
+      GlobalBannerEffectEnabled: true,
+      GlobalBannerEffectColor: '#112233',
+    })
+    const main = container.querySelector<HTMLInputElement>(
+      'input[name="GlobalBannerEffectColor"]'
+    )
+    const highlight = container.querySelector<HTMLInputElement>(
+      'input[name="GlobalBannerEffectHighlightColor"]'
+    )
+    const effectSwitch = container.querySelector<HTMLElement>(
+      '[role="switch"][aria-label="Enable banner effects"]'
+    )
+    const emoji = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Emoji pop'
+    )
+    const aurora = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Aurora'
+    )
+    assert.ok(main)
+    assert.ok(highlight)
+    assert.ok(emoji)
+    assert.ok(aurora)
+    assert.ok(effectSwitch)
+    await act(async () => {
+      changeInputValue(main, '#12')
+      changeInputValue(highlight, '#ABCDEF')
+    })
+    await act(async () => emoji.click())
+    const density = container.querySelector<HTMLInputElement>(
+      'input[type="range"]'
+    )
+    assert.ok(density)
+    await act(async () => changeInputValue(density, '7'))
+    await act(async () => aurora.click())
+    assert.equal(container.querySelector('input[type="range"]'), null)
+    assert.equal(container.querySelector('[aria-label="Emoji theme"]'), null)
+    assert.equal(
+      container.querySelector<HTMLInputElement>(
+        'input[name="GlobalBannerEffectColor"]'
+      )?.value,
+      '#112233'
+    )
+    assert.equal(
+      container.querySelector<HTMLInputElement>(
+        'input[name="GlobalBannerEffectHighlightColor"]'
+      )?.value,
+      '#ABCDEF'
+    )
+    await act(async () => emoji.click())
+    await act(async () => effectSwitch.click())
+    assert.equal(container.querySelector('input[type="range"]'), null)
+    await act(async () => effectSwitch.click())
+    assert.equal(
+      container.querySelector<HTMLInputElement>('input[type="range"]')?.value,
+      '7'
+    )
+    await act(async () => save.click())
+    assert.deepEqual(requests, [
+      { key: 'global_banner.effect_emoji_density', value: 7 },
+      { key: 'global_banner.effect_preset', value: 'emoji-pop' },
+      { key: 'global_banner.effect_highlight_color', value: '#ABCDEF' },
+    ])
   })
 })

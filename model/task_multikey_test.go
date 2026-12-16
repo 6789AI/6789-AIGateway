@@ -26,7 +26,7 @@ func TestInitTaskPreservesSelectedMultiKeyForPolling(t *testing.T) {
 	assert.Equal(t, "task_public", task.TaskID)
 }
 
-func TestInitTaskPreservesGrsaiKeyForPolling(t *testing.T) {
+func TestInitTaskPreservesFluxPortKeyForPolling(t *testing.T) {
 	info := &relaycommon.RelayInfo{
 		UserId:        7,
 		TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "task_public"},
@@ -37,7 +37,7 @@ func TestInitTaskPreservesGrsaiKeyForPolling(t *testing.T) {
 		},
 	}
 
-	task := InitTask(constant.TaskPlatformGrsai, info)
+	task := InitTask(constant.TaskPlatformFluxPort, info)
 
 	assert.Equal(t, "selected-key", task.PrivateData.Key)
 }

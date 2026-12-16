@@ -16,7 +16,50 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { BannerEffectPreset } from './types'
+
 const hexColorPattern = /^#[0-9a-fA-F]{6}$/
+
+export type BannerEffectColors = {
+  color: string
+  highlightColor: string
+}
+
+const effectPalettes = {
+  'glyph-ember': {
+    dark: ['#7b3dff', '#ff7ad9'],
+    light: ['#56249e', '#8e2383'],
+  },
+  aurora: {
+    dark: ['#27ffe2', '#c779ff'],
+    light: ['#4338ca', '#fff7d1'],
+  },
+  meteors: {
+    dark: ['#81dcff', '#ffffff'],
+    light: ['#4355d6', '#332288'],
+  },
+  'rising-lines': {
+    dark: ['#8b5cf6', '#ff9ffc'],
+    light: ['#5024af', '#a1198a'],
+  },
+} as const
+
+export function getBannerEffectColors(
+  preset: BannerEffectPreset,
+  backgroundColor: string,
+  color = '',
+  highlightColor = ''
+): BannerEffectColors {
+  // Emoji use their native colors, independent of the saved palette.
+  if (preset === 'emoji-pop') return { color: '', highlightColor: '' }
+  const mode =
+    getReadableTextColor(backgroundColor) === '#000000' ? 'light' : 'dark'
+  const [base, highlight] = effectPalettes[preset][mode]
+  return {
+    color: safeHexColor(color, base),
+    highlightColor: safeHexColor(highlightColor, highlight),
+  }
+}
 
 export function safeHexColor(value: string, fallback: string): string {
   return hexColorPattern.test(value) ? value : fallback

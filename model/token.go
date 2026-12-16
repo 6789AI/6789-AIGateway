@@ -217,15 +217,23 @@ func SearchUserTokens(userId int, keyword string, token string, offset int, limi
 	return tokens, total, nil
 }
 
-func ValidateUserToken(key string) (token *Token, err error) {
+func ValidateUserToken(key string) (*Token, error) {
+	return validateUserToken(key, false)
+}
+
+// ValidateTaskQueryToken permits the original token to read an existing task
+// after its reservation consumed the last of the token's quota.
+func ValidateTaskQueryToken(key string) (*Token, error) {
+	return validateUserToken(key, true)
+}
+
+func validateUserToken(key string, allowExhausted bool) (token *Token, err error) {
 	if key == "" {
 		return nil, ErrTokenNotProvided
 	}
 	token, err = GetTokenByKey(key, false)
 	if err == nil {
-		if token.Status == common.TokenStatusExhausted ||
-			token.Status == common.TokenStatusExpired ||
-			token.Status != common.TokenStatusEnabled {
+		if token.Status != common.TokenStatusEnabled && !(allowExhausted && token.Status == common.TokenStatusExhausted) {
 			return token, ErrTokenInvalid
 		}
 		if token.ExpiredTime != -1 && token.ExpiredTime < common.GetTimestamp() {
@@ -238,7 +246,7 @@ func ValidateUserToken(key string) (token *Token, err error) {
 			}
 			return token, ErrTokenInvalid
 		}
-		if !token.UnlimitedQuota && token.RemainQuota <= 0 {
+		if !allowExhausted && !token.UnlimitedQuota && token.RemainQuota <= 0 {
 			if !common.RedisEnabled {
 				token.Status = common.TokenStatusExhausted
 				err := token.SelectUpdate()

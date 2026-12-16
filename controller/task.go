@@ -81,7 +81,7 @@ func tasksToDto(tasks []*model.Task, isAdmin bool) []*dto.TaskDto {
 				task.Username = user.Username
 			}
 		}
-		taskDto := relay.TaskModel2Dto(task)
+		taskDto := relay.TaskModel2Dto(task, isAdmin)
 		if !isAdmin {
 			taskDto.Platform = ""
 		}

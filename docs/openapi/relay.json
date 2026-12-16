@@ -25,6 +25,10 @@
       "name": "图片生成/Qwen千问"
     },
     {
+      "name": "Tripo3D",
+      "description": "使用启用 FluxPort 协议的渠道。生成与网格处理均为异步任务，每个成功任务按对应模型计费一次。上传和查询不单独计费。"
+    },
+    {
       "name": "视频生成"
     },
     {
@@ -329,12 +333,19 @@
       "post": {
         "summary": "生成图像",
         "deprecated": false,
-        "description": "图片生成。Gemini 与 Vertex AI 渠道的正式 Nano Banana 模型支持 OpenAI 格式的同步请求，参数按型号校验。请求体设置 `async: true` 或发送 `Prefer: respond-async` 可请求异步处理。异步模式支持阿里原生异步图片模型和 Grsai 的 nano-banana / gpt-image-2 图片模型。Grsai 可通过官方 Base URL 或渠道设置 `async_image_provider: grsai` 启用，目前仅支持 `n=1`。异步请求要求 `response_format` 为 `url`，`stream` 不为 `true`。`tiered_expr` 计费模型发起异步请求会返回 HTTP 400。",
+        "description": "图片生成。Gemini 与 Vertex AI 渠道的正式 Nano Banana 模型支持 OpenAI 格式的同步请求，参数按型号校验。请求体设置 `async: true` 或发送 `Prefer: respond-async` 可请求异步处理。异步协议支持 Ali、New API 和 FluxPort。FluxPort 对映射后的 midjourney-v8.2 自动使用异步任务，仅支持 fast 和 n=1，每个操作按次计费。异步请求要求 `response_format` 为 `url`，`stream` 不为 `true`。`tiered_expr` 计费模型发起异步请求会返回 HTTP 400。",
         "operationId": "createImage",
         "tags": [
           "图片生成/Qwen千问"
         ],
         "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "FluxPort 每个操作使用独立请求标识，重试时复用原标识和请求体。",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 200 }
+          },
           {
             "name": "Prefer",
             "in": "header",
@@ -357,9 +368,20 @@
                   },
                   "async": {
                     "type": "boolean",
-                    "description": "是否异步处理。设为 `true` 时成功提交返回 HTTP 202 和图片任务对象；默认仍按同步方式处理。支持阿里原生异步图片模型和 Grsai nano-banana / gpt-image-2 图片模型；Grsai 当前仅支持 `n=1`。`tiered_expr` 计费模型当前不支持异步处理并返回 HTTP 400。",
+                    "description": "是否异步处理。设为 `true` 时成功提交返回 HTTP 202 和图片任务对象；除匹配 FluxPort 的模型外，默认按同步方式处理。支持 Ali、New API 和 FluxPort。FluxPort 的 midjourney-v8.2 仅支持异步请求和 `n=1`。`tiered_expr` 计费模型当前不支持异步处理并返回 HTTP 400。",
                     "default": false
                   },
+                  "prompt": { "type": "string" },
+                  "operation": { "type": "string", "description": "FluxPort 操作，默认 imagine。后续操作使用原任务实际返回的按钮。" },
+                  "speed": { "type": "string", "description": "FluxPort 仅支持 fast。" },
+                  "n": { "type": "integer", "minimum": 1, "description": "FluxPort 固定为 1。" },
+                  "aspect_ratio": { "type": "string" },
+                  "images": { "type": "array", "items": { "type": "object", "properties": { "image_url": { "type": "string" } } } },
+                  "dimensions": { "type": "string" },
+                  "parent_task_id": { "type": "string", "description": "上一步的本站公开任务 ID" },
+                  "action_id": { "type": "string" },
+                  "mask_base64": { "type": "string" },
+                  "zoom": { "type": "number", "minimum": 1, "maximum": 2 },
                   "input": {
                     "type": "object",
                     "properties": {
@@ -409,8 +431,7 @@
                   }
                 },
                 "required": [
-                  "model",
-                  "input"
+                  "model"
                 ]
               },
               "example": {
@@ -511,7 +532,7 @@
       "get": {
         "summary": "获取异步图片生成任务状态",
         "deprecated": false,
-        "description": "查询当前用户提交的异步图片生成任务。任务状态可能为 `queued`、`in_progress`、`completed` 或 `failed`；完成时 `data` 包含生成结果，失败时 `error` 包含错误信息。",
+        "description": "查询当前用户提交的异步图片生成任务。任务状态可能为 `queued`、`in_progress`、`completed` 或 `failed`；完成时 `data` 包含生成的图片。FluxPort 操作及文本结果见 `midjourney`，反推和编辑确认窗口可无图片，失败时 `error` 包含错误信息。",
         "operationId": "getImageGenerationTask",
         "tags": [
           "图片生成/Qwen千问"
@@ -557,6 +578,29 @@
             "BearerAuth": []
           }
         ]
+      }
+    },
+    "/v1/images/generations/{task_id}/assets/{index}": {
+      "get": {
+        "summary": "下载 FluxPort 图片任务原图",
+        "operationId": "getFluxPortImageAsset",
+        "parameters": [
+          { "name": "task_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "index", "in": "path", "required": true, "schema": { "type": "integer", "minimum": 0 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "当前用户已完成任务的原图",
+            "content": {
+              "image/png": { "schema": { "type": "string", "format": "binary" } },
+              "image/jpeg": { "schema": { "type": "string", "format": "binary" } },
+              "image/webp": { "schema": { "type": "string", "format": "binary" } }
+            }
+          },
+          "404": { "description": "任务或图片不存在" },
+          "409": { "description": "任务没有已完成的图片" }
+        },
+        "security": [{ "BearerAuth": [] }]
       }
     },
     "/v1/images/edits": {
@@ -659,6 +703,253 @@
             "BearerAuth": []
           }
         ]
+      }
+    },
+    "/v1/tripo3d/upload": {
+      "post": {
+        "summary": "上传 Tripo3D 素材",
+        "operationId": "uploadTripo3DFile",
+        "tags": ["Tripo3D"],
+        "description": "上传一个非空文件，最大 50 MiB，整个表单仍受站点请求大小限制。已有可访问的 HTTP(S) 地址时可跳过此步骤。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["file"],
+                "properties": {
+                  "file": { "type": "string", "format": "binary" },
+                  "model": { "$ref": "#/components/schemas/Tripo3DModel" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "将返回的临时地址用于后续生成或网格处理请求。请保留原文件。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["url"],
+                  "properties": { "url": { "$ref": "#/components/schemas/Tripo3DURL" } }
+                },
+                "example": { "url": "https://assets.example.com/front.png" }
+              }
+            }
+          },
+          "400": { "description": "文件或表单字段无效" },
+          "413": { "description": "文件或请求体过大" }
+        },
+        "security": [{ "BearerAuth": [] }]
+      }
+    },
+    "/v1/tripo3d/generate": {
+      "post": {
+        "summary": "生成 3D 模型",
+        "operationId": "generateTripo3DModel",
+        "tags": ["Tripo3D"],
+        "description": "文字、单图和多视角输入三选一。提交后使用响应中的 query 路径查询。仅 v3.1 支持 8K 贴图。",
+        "parameters": [{ "$ref": "#/components/parameters/Tripo3DIdempotencyKey" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/Tripo3DGenerateRequest" },
+              "examples": {
+                "text": {
+                  "summary": "文字生成带贴图的模型",
+                  "value": {
+                    "model": "tripo3d-v3.1-20260211",
+                    "prompt": "青瓷茶壶，竹节形壶把和莲花浮雕壶盖",
+                    "faceCount": 500000,
+                    "enableTexture": true,
+                    "textureOptions": { "texRes": "8K", "removeLighting": false }
+                  }
+                },
+                "image": {
+                  "summary": "单图生成无贴图模型",
+                  "value": { "model": "v3.0-20250812", "imageUrl": "https://assets.example.com/front.png", "enableTexture": false }
+                },
+                "multiView": {
+                  "summary": "同一物体的多个视角",
+                  "value": {
+                    "imageList": ["https://assets.example.com/front.png", "https://assets.example.com/side.png"],
+                    "imageTagList": ["frontView", "leftView"]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": { "$ref": "#/components/responses/Tripo3DGenerationAccepted" },
+          "400": { "description": "参数、幂等编号或模型定价不符合要求" },
+          "409": { "$ref": "#/components/responses/Tripo3DConflict" }
+        },
+        "security": [{ "BearerAuth": [] }]
+      }
+    },
+    "/v1/tripo3d/mesh/segment": {
+      "post": {
+        "summary": "拆分 GLB 模型部件",
+        "operationId": "segmentTripo3DMesh",
+        "tags": ["Tripo3D"],
+        "description": "按 tripo3d-segment 提交一个任务，拆分出的部件数量不影响计费。",
+        "parameters": [{ "$ref": "#/components/parameters/Tripo3DIdempotencyKey" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["glbUrl"],
+                "properties": {
+                  "glbUrl": { "$ref": "#/components/schemas/Tripo3DURL" },
+                  "model": { "type": "string", "enum": ["tripo3d-segment"] }
+                }
+              },
+              "example": { "glbUrl": "https://assets.example.com/teapot.glb" }
+            }
+          }
+        },
+        "responses": {
+          "202": { "$ref": "#/components/responses/Tripo3DMeshAccepted" },
+          "400": { "description": "参数、幂等编号或模型定价不符合要求" },
+          "409": { "$ref": "#/components/responses/Tripo3DConflict" }
+        },
+        "security": [{ "BearerAuth": [] }]
+      }
+    },
+    "/v1/tripo3d/mesh/decimate": {
+      "post": {
+        "summary": "对 FBX 模型重新拓扑",
+        "operationId": "decimateTripo3DMesh",
+        "tags": ["Tripo3D"],
+        "parameters": [{ "$ref": "#/components/parameters/Tripo3DIdempotencyKey" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["fbxUrl", "numOfFaces"],
+                "properties": {
+                  "fbxUrl": { "$ref": "#/components/schemas/Tripo3DURL" },
+                  "numOfFaces": { "$ref": "#/components/schemas/Tripo3DMeshFaceCount" },
+                  "polygonType": { "$ref": "#/components/schemas/Tripo3DPolygonType" },
+                  "modelVersion": { "type": "string", "enum": ["v3.0"] },
+                  "model": { "type": "string", "enum": ["tripo3d-decimate"] }
+                }
+              },
+              "example": { "fbxUrl": "https://assets.example.com/teapot.fbx", "numOfFaces": 12000, "polygonType": "quadrilateral" }
+            }
+          }
+        },
+        "responses": {
+          "202": { "$ref": "#/components/responses/Tripo3DMeshAccepted" },
+          "400": { "description": "参数、幂等编号或模型定价不符合要求" },
+          "409": { "$ref": "#/components/responses/Tripo3DConflict" }
+        },
+        "security": [{ "BearerAuth": [] }]
+      }
+    },
+    "/v1/tripo3d/mesh/image2decimate": {
+      "post": {
+        "summary": "从单张图片生成低面数模型",
+        "operationId": "imageToTripo3DMesh",
+        "tags": ["Tripo3D"],
+        "parameters": [{ "$ref": "#/components/parameters/Tripo3DIdempotencyKey" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["imageUrl", "numOfFaces"],
+                "properties": {
+                  "imageUrl": { "$ref": "#/components/schemas/Tripo3DURL" },
+                  "numOfFaces": { "$ref": "#/components/schemas/Tripo3DMeshFaceCount" },
+                  "polygonType": { "$ref": "#/components/schemas/Tripo3DPolygonType" },
+                  "modelVersion": { "type": "string", "enum": ["v3.0"] },
+                  "model": { "type": "string", "enum": ["tripo3d-image2decimate"] }
+                }
+              },
+              "example": { "imageUrl": "https://assets.example.com/front.png", "numOfFaces": 8000, "polygonType": "triangle", "modelVersion": "v3.0" }
+            }
+          }
+        },
+        "responses": {
+          "202": { "$ref": "#/components/responses/Tripo3DMeshAccepted" },
+          "400": { "description": "参数、幂等编号或模型定价不符合要求" },
+          "409": { "$ref": "#/components/responses/Tripo3DConflict" }
+        },
+        "security": [{ "BearerAuth": [] }]
+      }
+    },
+    "/v1/tripo3d/query/{task_id}": {
+      "get": {
+        "summary": "查询 3D 生成任务",
+        "operationId": "getTripo3DGeneration",
+        "tags": ["Tripo3D"],
+        "description": "使用提交任务时的同一用户和同一令牌查询 creationsId。成功后请及时下载 files 中实际提供的文件。",
+        "parameters": [{ "$ref": "#/components/parameters/Tripo3DTaskId" }],
+        "responses": {
+          "200": {
+            "description": "生成任务当前状态",
+            "headers": { "Retry-After": { "$ref": "#/components/headers/Tripo3DRetryAfter" } },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Tripo3DGenerationTask" },
+                "example": {
+                  "id": "task_abc123",
+                  "creationsId": "task_abc123",
+                  "query": "/v1/tripo3d/query/task_abc123",
+                  "status": "success",
+                  "files": { "glb": "https://assets.example.com/teapot.glb", "obj": "https://assets.example.com/teapot.obj" }
+                }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/Tripo3DNotFound" }
+        },
+        "security": [{ "BearerAuth": [] }]
+      }
+    },
+    "/v1/tripo3d/works/{task_id}": {
+      "get": {
+        "summary": "查询 3D 网格处理任务",
+        "operationId": "getTripo3DWork",
+        "tags": ["Tripo3D"],
+        "description": "使用提交任务时的同一用户和同一令牌查询 worksId。适用于组件拆分、模型拓扑和图片拓扑。",
+        "parameters": [{ "$ref": "#/components/parameters/Tripo3DTaskId" }],
+        "responses": {
+          "200": {
+            "description": "网格处理任务当前状态",
+            "headers": { "Retry-After": { "$ref": "#/components/headers/Tripo3DRetryAfter" } },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Tripo3DMeshTask" },
+                "example": {
+                  "id": "task_def456",
+                  "worksId": "task_def456",
+                  "query": "/v1/tripo3d/works/task_def456",
+                  "status": "success",
+                  "files": { "fbx": "https://assets.example.com/mesh.fbx" }
+                }
+              }
+            }
+          },
+          "404": { "$ref": "#/components/responses/Tripo3DNotFound" }
+        },
+        "security": [{ "BearerAuth": [] }]
       }
     },
     "/v1/videos": {
@@ -3842,7 +4133,7 @@
           },
           "async": {
             "type": "boolean",
-            "description": "是否异步处理。设为 `true` 时成功提交返回 HTTP 202 和图片任务对象；与 `Prefer: respond-async` 等效。支持阿里原生异步图片模型和 Grsai nano-banana / gpt-image-2 图片模型；Grsai 当前仅支持 `n=1`。`tiered_expr` 计费模型当前不支持异步处理并返回 HTTP 400。",
+            "description": "是否异步处理。设为 `true` 时成功提交返回 HTTP 202 和图片任务对象；与 `Prefer: respond-async` 等效。支持 Ali、New API 和 FluxPort。FluxPort 的 midjourney-v8.2 仅支持异步请求和 `n=1`。`tiered_expr` 计费模型当前不支持异步处理并返回 HTTP 400。",
             "default": false
           },
           "user": {
@@ -3993,7 +4284,7 @@
               "properties": {
                 "url": {
                   "type": "string",
-                  "format": "uri"
+                  "format": "uri-reference"
                 },
                 "b64_json": {
                   "type": "string"
@@ -4004,6 +4295,11 @@
               }
             }
           },
+          "assets": { "type": "array", "items": { "type": "object" } },
+          "midjourney": { "type": "object", "description": "FluxPort 返回的操作、按钮和文字结果" },
+          "requires_modal": { "type": "boolean" },
+          "poll_after_ms": { "type": "integer" },
+          "upstream_status": { "type": "string" },
           "error": {
             "$ref": "#/components/schemas/ImageTaskError"
           }
@@ -4432,6 +4728,130 @@
             }
           }
         }
+      },
+      "Tripo3DModel": {
+        "type": "string",
+        "default": "v3.1-20260211",
+        "description": "支持 v3.1-20260211 和 v3.0-20250812，也可使用完整模型 ID（tripo3d-v3.1-20260211、tripo3d-v3.0-20250812）或映射到上述版本的渠道别名。"
+      },
+      "Tripo3DURL": {
+        "type": "string",
+        "format": "uri",
+        "pattern": "^https?://",
+        "description": "可直接访问的 HTTP(S) 文件地址。请勿在地址中包含用户名或密码。"
+      },
+      "Tripo3DGenerateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "oneOf": [
+          { "required": ["prompt"] },
+          { "required": ["imageUrl"] },
+          { "required": ["imageList"] }
+        ],
+        "anyOf": [
+          { "required": ["imageList", "imageTagList"] },
+          { "not": { "anyOf": [{ "required": ["imageList"] }, { "required": ["imageTagList"] }] } }
+        ],
+        "not": {
+          "required": ["enableTexture", "textureOptions"],
+          "properties": { "enableTexture": { "enum": [false] } }
+        },
+        "properties": {
+          "model": { "$ref": "#/components/schemas/Tripo3DModel" },
+          "prompt": { "type": "string", "minLength": 1, "maxLength": 2000, "pattern": "\\S", "description": "描述主体的形状、材质和细节。" },
+          "imageUrl": { "$ref": "#/components/schemas/Tripo3DURL" },
+          "imageList": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 8,
+            "items": { "$ref": "#/components/schemas/Tripo3DURL" },
+            "description": "同一物体的多视角图片，数量和顺序与 imageTagList 一一对应。"
+          },
+          "imageTagList": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 8,
+            "uniqueItems": true,
+            "description": "必须包含 frontView，每个标签只能出现一次。",
+            "items": {
+              "type": "string",
+              "enum": ["frontView", "rearView", "leftView", "rightView", "topView", "bottomView", "frontLeftView", "frontRightView"]
+            }
+          },
+          "faceCount": { "type": "integer", "minimum": 1, "maximum": 2000000, "default": 2000000, "description": "目标面数，实际面数以导出文件为准。" },
+          "enableTexture": { "type": "boolean", "default": true, "description": "设为 false 时必须省略 textureOptions。" },
+          "textureOptions": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "texRes": { "type": "string", "enum": ["2K", "4K", "8K"], "default": "4K", "description": "按映射后的模型版本校验。8K 仅限 v3.1。" },
+              "removeLighting": { "type": "boolean", "default": true, "description": "是否去除参考图中的光影。" }
+            }
+          }
+        }
+      },
+      "Tripo3DMeshFaceCount": {
+        "type": "integer",
+        "minimum": 100,
+        "maximum": 60000,
+        "description": "拓扑处理后的目标面数。"
+      },
+      "Tripo3DPolygonType": {
+        "type": "string",
+        "enum": ["triangle", "quadrilateral"],
+        "default": "triangle"
+      },
+      "Tripo3DTask": {
+        "type": "object",
+        "description": "网关返回公开任务编号及本站查询路径。成功后按 files 中的可用格式下载，链接可能过期。",
+        "required": ["id", "query", "status"],
+        "properties": {
+          "id": { "type": "string", "description": "公开任务编号" },
+          "query": { "type": "string", "format": "uri-reference", "description": "本站任务查询路径" },
+          "status": {
+            "type": "string",
+            "enum": ["submitting", "queued", "running", "uncertain", "retryable", "success", "failed"],
+            "description": "success 和 failed 是终态。其余状态请遵循 Retry-After 继续查询原任务。"
+          },
+          "retry_same_request": { "type": "boolean", "description": "仅在明确为 true 时按提示重放原请求，沿用原编号、路径和请求体。" },
+          "files": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "glb": { "$ref": "#/components/schemas/Tripo3DURL" },
+              "fbx": { "$ref": "#/components/schemas/Tripo3DURL" },
+              "obj": { "$ref": "#/components/schemas/Tripo3DURL" }
+            }
+          },
+          "error": { "type": "string", "description": "任务失败时的错误提示" }
+        }
+      },
+      "Tripo3DGenerationTask": {
+        "allOf": [
+          { "$ref": "#/components/schemas/Tripo3DTask" },
+          {
+            "type": "object",
+            "required": ["creationsId"],
+            "properties": {
+              "creationsId": { "type": "string", "description": "与 id 相同的公开生成任务编号。" },
+              "query": { "type": "string", "pattern": "^/v1/tripo3d/query/" }
+            }
+          }
+        ]
+      },
+      "Tripo3DMeshTask": {
+        "allOf": [
+          { "$ref": "#/components/schemas/Tripo3DTask" },
+          {
+            "type": "object",
+            "required": ["worksId"],
+            "properties": {
+              "worksId": { "type": "string", "description": "与 id 相同的公开网格处理任务编号。" },
+              "query": { "type": "string", "pattern": "^/v1/tripo3d/works/" }
+            }
+          }
+        ]
       },
       "VideoRequest": {
         "type": "object",
@@ -4864,7 +5284,75 @@
         }
       }
     },
-    "responses": {},
+    "parameters": {
+      "Tripo3DIdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "建议每个新任务使用独立 UUID。省略时由网关生成并在同名响应头返回。重试必须使用同一令牌、UUID、路径、Content-Type 和原始请求体。已取得任务编号时优先查询。",
+        "required": false,
+        "schema": { "type": "string", "format": "uuid" },
+        "example": "54b46e5e-e6a1-478d-b667-10dfd62069ce"
+      },
+      "Tripo3DTaskId": {
+        "name": "task_id",
+        "in": "path",
+        "required": true,
+        "description": "提交时返回的公开任务编号 id。",
+        "schema": { "type": "string" }
+      }
+    },
+    "headers": {
+      "Tripo3DIdempotencyKey": {
+        "description": "本次请求使用的 UUID。重试时请原样复用。",
+        "schema": { "type": "string", "format": "uuid" }
+      },
+      "Tripo3DLocation": {
+        "description": "与响应体 query 一致的本站查询路径。",
+        "schema": { "type": "string", "format": "uri-reference" }
+      },
+      "Tripo3DRetryAfter": {
+        "description": "任务未结束时，建议再次查询前等待的秒数。",
+        "schema": { "type": "integer", "minimum": 5, "example": 5 }
+      }
+    },
+    "responses": {
+      "Tripo3DGenerationAccepted": {
+        "description": "已受理 3D 生成任务。请保存任务编号和幂等编号。",
+        "headers": {
+          "Idempotency-Key": { "$ref": "#/components/headers/Tripo3DIdempotencyKey" },
+          "Location": { "$ref": "#/components/headers/Tripo3DLocation" },
+          "Retry-After": { "$ref": "#/components/headers/Tripo3DRetryAfter" }
+        },
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Tripo3DGenerationTask" },
+            "example": { "id": "task_abc123", "creationsId": "task_abc123", "query": "/v1/tripo3d/query/task_abc123", "status": "submitting" }
+          }
+        }
+      },
+      "Tripo3DMeshAccepted": {
+        "description": "已受理网格处理任务。请保存任务编号和幂等编号。",
+        "headers": {
+          "Idempotency-Key": { "$ref": "#/components/headers/Tripo3DIdempotencyKey" },
+          "Location": { "$ref": "#/components/headers/Tripo3DLocation" },
+          "Retry-After": { "$ref": "#/components/headers/Tripo3DRetryAfter" }
+        },
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/Tripo3DMeshTask" },
+            "example": { "id": "task_def456", "worksId": "task_def456", "query": "/v1/tripo3d/works/task_def456", "status": "running" }
+          }
+        }
+      },
+      "Tripo3DConflict": {
+        "description": "同一 UUID 已绑定其他请求，或原提交仍在处理。",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TaskErrorResponse" } } }
+      },
+      "Tripo3DNotFound": {
+        "description": "任务不存在、查询路径不符或用户和令牌与提交时不一致。",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+      }
+    },
     "securitySchemes": {
       "BearerAuth": {
         "type": "http",

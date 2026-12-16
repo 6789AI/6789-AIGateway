@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -116,8 +117,34 @@ func assignDisplayLogIds(logs []*Log, startIdx int) {
 func formatUserLogs(logs []*Log, startIdx int) {
 	for i := range logs {
 		logs[i].ChannelName = ""
-		var otherMap map[string]interface{}
-		otherMap, _ = common.StrToMap(logs[i].Other)
+		otherMap, _ := common.StrToMap(logs[i].Other)
+		switch logs[i].Type {
+		case LogTypeError:
+			// 在用户查询时处理，兼容未记录标记的历史渠道错误，管理员仍可排查原文。
+			adminInfo, _ := otherMap["admin_info"].(map[string]any)
+			code, _ := otherMap["error_code"].(string)
+			local := otherMap["error_type"] == string(relaytypes.ErrorTypeNewAPIError)
+			if adminInfo["upstream_quota_error"] == true || (!local && common.IsQuotaError(code, logs[i].Content)) {
+				logs[i].Content = common.UpstreamQuotaErrorMessage
+				delete(otherMap, "error_code")
+				delete(otherMap, "error_type")
+			}
+		case LogTypeRefund:
+			if reason, ok := otherMap["reason"].(string); ok && common.IsQuotaError(reason) {
+				otherMap["reason"] = common.UpstreamQuotaErrorMessage
+			}
+		}
+		if stream, ok := otherMap["stream_status"].(map[string]any); ok {
+			if msg, ok := stream["end_error"].(string); ok && common.IsQuotaError(msg) {
+				stream["end_error"] = common.UpstreamQuotaErrorMessage
+			}
+			messages, _ := stream["errors"].([]any)
+			for j, value := range messages {
+				if msg, ok := value.(string); ok && common.IsQuotaError(msg) {
+					messages[j] = common.UpstreamQuotaErrorMessage
+				}
+			}
+		}
 		if otherMap != nil {
 			// Remove admin-only debug fields.
 			delete(otherMap, "admin_info")

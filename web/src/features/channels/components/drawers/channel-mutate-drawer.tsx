@@ -169,7 +169,6 @@ import {
   getDefaultAsyncImageProvider,
   supportsAsyncImageConfiguration,
   supportsVideoProtocolConfiguration,
-  type AsyncImageProvider,
   type VideoProtocol,
 } from '../../lib'
 import {
@@ -187,6 +186,7 @@ import {
 import { ParamOverrideEditorDialog } from '../dialogs/param-override-editor-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
 import { ModelMappingEditor } from '../model-mapping-editor'
+import { AsyncImageProtocolField } from './async-image-protocol-field'
 import {
   ChannelAdvancedSection,
   ChannelApiAccessSection,
@@ -786,14 +786,6 @@ export function ChannelMutateDrawer({
     supportsAsyncImageConfiguration(currentType)
   const videoProtocolConfigurationVisible =
     supportsVideoProtocolConfiguration(currentType)
-  const asyncImageProtocolItems = useMemo(
-    () => [
-      { value: 'ali', label: t('Ali native') },
-      { value: 'new_api', label: t('New API compatible') },
-      { value: 'grsai', label: t('Grsai') },
-    ],
-    [t]
-  )
   const videoProtocolItems = useMemo(
     () => [
       { value: 'openai', label: t('OpenAI Compatible') },
@@ -4227,7 +4219,7 @@ export function ChannelMutateDrawer({
                                           </FormLabel>
                                           <FormDescription>
                                             {t(
-                                              'Allow this channel to handle image requests that explicitly opt in to asynchronous processing'
+                                              'Use this channel for asynchronous image requests. Select FluxPort to enable Tripo3D tasks.'
                                             )}
                                           </FormDescription>
                                         </div>
@@ -4242,59 +4234,7 @@ export function ChannelMutateDrawer({
                                   />
 
                                   {currentAsyncImageEnabled && (
-                                    <FormField
-                                      control={form.control}
-                                      name='async_image_provider'
-                                      render={({ field }) => (
-                                        <FormItem className='px-4 py-3'>
-                                          <FormLabel>
-                                            {t('Asynchronous image protocol')}
-                                          </FormLabel>
-                                          <Select
-                                            items={asyncImageProtocolItems}
-                                            value={field.value || 'new_api'}
-                                            onValueChange={(value) => {
-                                              field.onChange(
-                                                value as AsyncImageProvider
-                                              )
-                                              form.setValue(
-                                                'async_image_provider_explicit',
-                                                true,
-                                                { shouldDirty: true }
-                                              )
-                                            }}
-                                          >
-                                            <FormControl>
-                                              <SelectTrigger>
-                                                <SelectValue />
-                                              </SelectTrigger>
-                                            </FormControl>
-                                            <SelectContent
-                                              alignItemWithTrigger={false}
-                                            >
-                                              <SelectGroup>
-                                                {asyncImageProtocolItems.map(
-                                                  (item) => (
-                                                    <SelectItem
-                                                      key={item.value}
-                                                      value={item.value}
-                                                    >
-                                                      {item.label}
-                                                    </SelectItem>
-                                                  )
-                                                )}
-                                              </SelectGroup>
-                                            </SelectContent>
-                                          </Select>
-                                          <FormDescription>
-                                            {t(
-                                              'Choose the upstream submission and polling protocol used by this channel'
-                                            )}
-                                          </FormDescription>
-                                          <FormMessage />
-                                        </FormItem>
-                                      )}
-                                    />
+                                    <AsyncImageProtocolField />
                                   )}
                                 </>
                               )}

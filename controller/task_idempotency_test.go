@@ -56,14 +56,14 @@ func TestPrepareVintedTaskSubmissionIsolatesUsersAndBlocksConcurrentDuplicates(t
 	c1, _ := newVintedIdempotencyContext(t, 10, 20, body)
 	info1 := &relaycommon.RelayInfo{UserId: 10, TokenId: 20, RequestId: "request-1", TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
 
-	handled, taskErr := prepareVintedTaskSubmission(c1, info1)
+	handled, taskErr := prepareTaskSubmission(c1, info1)
 	assert.False(t, handled)
 	require.Nil(t, taskErr)
 	assert.NotEmpty(t, info1.TaskSubmissionScope)
 
 	cDuplicate, _ := newVintedIdempotencyContext(t, 10, 20, body)
 	duplicateInfo := &relaycommon.RelayInfo{UserId: 10, TokenId: 20, RequestId: "request-2", TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
-	handled, taskErr = prepareVintedTaskSubmission(cDuplicate, duplicateInfo)
+	handled, taskErr = prepareTaskSubmission(cDuplicate, duplicateInfo)
 	assert.False(t, handled)
 	require.NotNil(t, taskErr)
 	assert.Equal(t, http.StatusConflict, taskErr.StatusCode)
@@ -71,7 +71,7 @@ func TestPrepareVintedTaskSubmissionIsolatesUsersAndBlocksConcurrentDuplicates(t
 
 	cOtherUser, _ := newVintedIdempotencyContext(t, 11, 21, body)
 	otherInfo := &relaycommon.RelayInfo{UserId: 11, TokenId: 21, RequestId: "request-3", TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
-	handled, taskErr = prepareVintedTaskSubmission(cOtherUser, otherInfo)
+	handled, taskErr = prepareTaskSubmission(cOtherUser, otherInfo)
 	assert.False(t, handled)
 	require.Nil(t, taskErr)
 	assert.NotEqual(t, info1.TaskSubmissionScope, otherInfo.TaskSubmissionScope)
@@ -84,7 +84,7 @@ func TestPrepareVintedTaskSubmissionReplaysCompletedPublicTask(t *testing.T) {
 	c, _ := newVintedIdempotencyContext(t, 10, 20, body)
 	info := &relaycommon.RelayInfo{UserId: 10, TokenId: 20, RequestId: "request-1", TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
 
-	handled, taskErr := prepareVintedTaskSubmission(c, info)
+	handled, taskErr := prepareTaskSubmission(c, info)
 	assert.False(t, handled)
 	require.Nil(t, taskErr)
 	task := &model.Task{TaskID: info.PublicTaskID, UserId: 10, Status: model.TaskStatusQueued}
@@ -92,7 +92,7 @@ func TestPrepareVintedTaskSubmissionReplaysCompletedPublicTask(t *testing.T) {
 
 	replayContext, recorder := newVintedIdempotencyContext(t, 10, 20, body)
 	replayInfo := &relaycommon.RelayInfo{UserId: 10, TokenId: 20, RequestId: "request-2", TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
-	handled, taskErr = prepareVintedTaskSubmission(replayContext, replayInfo)
+	handled, taskErr = prepareTaskSubmission(replayContext, replayInfo)
 
 	assert.True(t, handled)
 	require.Nil(t, taskErr)
@@ -119,7 +119,7 @@ func TestPrepareVintedTaskSubmissionRestoresBoundChannelMetadataAndKey(t *testin
 	body := `{"model":"seedance2.0","prompt":"test","duration":5}`
 	firstContext, _ := newVintedIdempotencyContext(t, 10, 20, body)
 	firstInfo := &relaycommon.RelayInfo{UserId: 10, TokenId: 20, RequestId: "request-1", TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
-	handled, taskErr := prepareVintedTaskSubmission(firstContext, firstInfo)
+	handled, taskErr := prepareTaskSubmission(firstContext, firstInfo)
 	assert.False(t, handled)
 	require.Nil(t, taskErr)
 	_, err := model.BindTaskSubmissionChannel(
@@ -128,6 +128,7 @@ func TestPrepareVintedTaskSubmissionRestoresBoundChannelMetadataAndKey(t *testin
 		firstInfo.TaskSubmissionLeaseToken,
 		channel.Id,
 		1,
+		"",
 	)
 	require.NoError(t, err)
 	require.NoError(t, model.FailTaskSubmission(
@@ -138,7 +139,7 @@ func TestPrepareVintedTaskSubmissionRestoresBoundChannelMetadataAndKey(t *testin
 
 	retryContext, _ := newVintedIdempotencyContext(t, 10, 20, body)
 	retryInfo := &relaycommon.RelayInfo{UserId: 10, TokenId: 20, RequestId: "request-2", OriginModelName: "seedance2.0", TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
-	handled, taskErr = prepareVintedTaskSubmission(retryContext, retryInfo)
+	handled, taskErr = prepareTaskSubmission(retryContext, retryInfo)
 
 	assert.False(t, handled)
 	require.Nil(t, taskErr)

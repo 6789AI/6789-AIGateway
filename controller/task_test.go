@@ -26,8 +26,8 @@ func TestGetUserTaskReturnsChannelIDWithoutProviderPlatform(t *testing.T) {
 
 	require.NoError(t, db.Create([]*model.Task{
 		{
-			TaskID:    "task_grsai",
-			Platform:  constant.TaskPlatformGrsai,
+			TaskID:    "task_fluxport",
+			Platform:  constant.TaskPlatformFluxPort,
 			UserId:    42,
 			ChannelId: 90,
 			Status:    model.TaskStatusSuccess,
@@ -46,7 +46,7 @@ func TestGetUserTaskReturnsChannelIDWithoutProviderPlatform(t *testing.T) {
 	context, _ := gin.CreateTestContext(recorder)
 	context.Request = httptest.NewRequest(
 		http.MethodGet,
-		"/api/task/self?p=1&page_size=20&platform=grsai",
+		"/api/task/self?p=1&page_size=20&platform=fluxport",
 		nil,
 	)
 	context.Set("id", 42)

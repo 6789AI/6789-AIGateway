@@ -40,7 +40,7 @@ func insertPricingEndpointChannel(t *testing.T, channelID int, channelType int, 
 		Status: common.ChannelStatusEnabled,
 		Name:   fmt.Sprintf("channel-%d", channelID),
 	}
-	if settings.AdvancedCustom != nil {
+	if settings.AdvancedCustom != nil || settings.AsyncImageProvider != "" {
 		channel.SetOtherSettings(settings)
 	}
 	require.NoError(t, DB.Create(channel).Error)
@@ -188,6 +188,80 @@ func TestPricingNativeChannelEndpointTypesUnchanged(t *testing.T) {
 	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, byModel["gpt-4o"])
 	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeGemini, constant.EndpointTypeOpenAI}, byModel["gemini-2.5-flash"])
 	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeAnthropic, constant.EndpointTypeOpenAI}, byModel["claude-3-5-sonnet"])
+}
+
+func TestPricingFluxPortTripo3DEndpoints(t *testing.T) {
+	for _, cache := range []bool{true, false} {
+		t.Run(fmt.Sprintf("cache=%t", cache), func(t *testing.T) {
+			resetPricingEndpointTestTables(t)
+			common.MemoryCacheEnabled = cache
+			insertPricingEndpointChannel(t, 211, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{
+				AsyncImageEnabled: true, AsyncImageProvider: dto.AsyncImageProviderFluxPort,
+			})
+			require.NoError(t, DB.Model(&Channel{}).Where("id = ?", 211).Update("model_mapping",
+				`{"alias":"version","version":"v3.0-20250812","bad":"cycle","cycle":"bad","mesh-alias":"tripo3d-segment"}`).Error)
+			paths := map[string]string{
+				"tripo3d-v3.1-20260211":  "/v1/tripo3d/generate",
+				"tripo3d-v3.0-20250812":  "/v1/tripo3d/generate",
+				"alias":                  "/v1/tripo3d/generate",
+				"tripo3d-segment":        "/v1/tripo3d/mesh/segment",
+				"tripo3d-decimate":       "/v1/tripo3d/mesh/decimate",
+				"tripo3d-image2decimate": "/v1/tripo3d/mesh/image2decimate",
+				"gpt-4o":                 "/v1/chat/completions",
+				"bad":                    "/v1/chat/completions",
+				"mesh-alias":             "/v1/chat/completions",
+			}
+			for modelName := range paths {
+				insertPricingEndpointAbility(t, 211, modelName)
+			}
+
+			byModel := pricingEndpointTypesByModel(t)
+			endpoints := GetSupportedEndpointMap()
+			for modelName, path := range paths {
+				require.Len(t, byModel[modelName], 1, modelName)
+				assert.Equal(t, common.EndpointInfo{Path: path, Method: "POST"}, endpoints[string(byModel[modelName][0])], modelName)
+			}
+		})
+	}
+}
+
+func TestPricingTripo3DRequiresEnabledFluxPort(t *testing.T) {
+	resetPricingEndpointTestTables(t)
+	insertPricingEndpointChannel(t, 212, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{
+		AsyncImageProvider: dto.AsyncImageProviderFluxPort,
+	})
+	insertPricingEndpointChannel(t, 213, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{
+		AsyncImageEnabled: true, AsyncImageProvider: dto.AsyncImageProviderNewAPI,
+	})
+	insertPricingEndpointAbility(t, 212, constant.Tripo3DV31)
+	insertPricingEndpointAbility(t, 213, "tripo3d-segment")
+	byModel := pricingEndpointTypesByModel(t)
+	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, byModel[constant.Tripo3DV31])
+	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, byModel["tripo3d-segment"])
+}
+
+func TestPricingTripo3DIncludesConfiguredAndManualEndpoints(t *testing.T) {
+	resetPricingEndpointTestTables(t)
+	settings := pricingEndpointAdvancedCustomConfig(dto.AdvancedCustomRoute{
+		IncomingPath: "/v1/responses",
+		UpstreamPath: "/v1/responses",
+	})
+	settings.AsyncImageEnabled = true
+	settings.AsyncImageProvider = dto.AsyncImageProviderFluxPort
+	insertPricingEndpointChannel(t, 214, constant.ChannelTypeAdvancedCustom, settings)
+	insertPricingEndpointAbility(t, 214, constant.Tripo3DV31)
+	require.NoError(t, DB.Create(&Model{
+		ModelName: constant.Tripo3DV31,
+		Endpoints: `{"custom":"/extra"}`,
+		Status:    1,
+		NameRule:  NameRuleExact,
+	}).Error)
+
+	byModel := pricingEndpointTypesByModel(t)
+	assert.Equal(t, []constant.EndpointType{
+		constant.EndpointTypeTripo3DGenerate, constant.EndpointTypeOpenAIResponse, "custom",
+	}, byModel[constant.Tripo3DV31])
+	assert.Equal(t, common.EndpointInfo{Path: "/extra", Method: "POST"}, GetSupportedEndpointMap()["custom"])
 }
 
 func TestInitChannelCacheInvalidatesPricingCache(t *testing.T) {

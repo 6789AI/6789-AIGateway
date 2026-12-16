@@ -104,13 +104,13 @@ func TestChannelSupportsAsyncImageSelectionForConfiguredProtocols(t *testing.T) 
 		relayconstant.AsyncImageGenerationSelectionPath,
 		"wanx-v1",
 	))
-	grsaiBaseURL := "https://grsaiapi.com"
-	grsaiChannel := &model.Channel{Type: constant.ChannelTypeGemini, BaseURL: &grsaiBaseURL}
-	grsaiChannel.SetOtherSettings(dto.ChannelOtherSettings{AsyncImageEnabled: true, AsyncImageProvider: dto.AsyncImageProviderGrsai})
+	fluxPortBaseURL := "https://api.ai-media.vip"
+	fluxPortChannel := &model.Channel{Type: constant.ChannelTypeOpenAI, BaseURL: &fluxPortBaseURL}
+	fluxPortChannel.SetOtherSettings(dto.ChannelOtherSettings{AsyncImageEnabled: true, AsyncImageProvider: dto.AsyncImageProviderFluxPort})
 	assert.True(t, channelSupportsRequestPath(
-		grsaiChannel,
+		fluxPortChannel,
 		relayconstant.AsyncImageGenerationSelectionPath,
-		"nano-banana-2",
+		"midjourney-v8.2",
 	))
 	newAPIChannel := &model.Channel{Type: constant.ChannelTypeOpenAI}
 	newAPIChannel.SetOtherSettings(dto.ChannelOtherSettings{AsyncImageEnabled: true, AsyncImageProvider: dto.AsyncImageProviderNewAPI})

@@ -29,11 +29,40 @@ import * as LobeIcons from '@lobehub/icons'
 import type React from 'react'
 
 import { IconMuse } from '@/assets/custom/icon-muse'
+import { IconSandAI } from '@/assets/custom/icon-sandai'
 import { IconSub2api } from '@/assets/custom/icon-sub2api'
 
-const CUSTOM_ICONS: Record<string, React.ComponentType<{ size?: number }>> = {
+const CUSTOM_ICONS = {
   Muse: IconMuse,
+  SandAI: IconSandAI,
   Sub2API: IconSub2api,
+  Tripo3D: LobeIcons.Tripo.Color,
+}
+
+export const builtInIconKeys = Object.keys(CUSTOM_ICONS)
+
+// Match the model boundaries used by the pricing vendor mapping.
+export const magi2ModelPattern = /(?:^|[/.:_-])magi[-_ ]?2(?:$|[-_./: ])/i
+export const tripoModelPattern =
+  /(?:^|[/.:_-])tripo(?:[ _-]?3d)?(?:$|[-_./: ])/i
+
+// Resolve dotted brand names before parsing Lobe icon variants.
+const sandAIIcon =
+  /^(?:三呆(?:科技)?|sand[. -]?ai)(?:$|\.(?:Color|Avatar)(?:\.|$))/i
+
+export function getBuiltInIconKey(
+  name?: string
+): keyof typeof CUSTOM_ICONS | undefined {
+  const value = name?.trim()
+  if (!value) return
+  if (sandAIIcon.test(value) || magi2ModelPattern.test(value)) {
+    return 'SandAI'
+  }
+  if (tripoModelPattern.test(value)) return 'Tripo3D'
+  const base = value.split('.')[0]
+  if (Object.hasOwn(CUSTOM_ICONS, base)) {
+    return base as keyof typeof CUSTOM_ICONS
+  }
 }
 
 /**
@@ -108,13 +137,18 @@ export function getLobeIcon(
     )
   }
 
-  // Parse component path and chained properties
+  // Keep native variants such as Tripo.Avatar and their chained properties.
   const segments = trimmedName.split('.')
   const baseKey = segments[0]
-  const CustomIcon = CUSTOM_ICONS[baseKey]
-  if (CustomIcon) {
+  const builtInKey = Object.hasOwn(LobeIcons, baseKey)
+    ? undefined
+    : getBuiltInIconKey(trimmedName)
+  if (builtInKey) {
+    const CustomIcon = CUSTOM_ICONS[builtInKey]
     return <CustomIcon size={size} />
   }
+
+  // Parse component path and chained properties
   const BaseIcon = (LobeIcons as Record<string, unknown>)[baseKey] as
     | Record<string, unknown>
     | undefined

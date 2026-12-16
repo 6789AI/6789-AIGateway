@@ -31,9 +31,27 @@ export {
   MARKETING_BANNER_ICON_OPTIONS,
 } from './marketing-banner-icons'
 export { MarketingBannerIcon } from './marketing-banner-icon'
-export { getReadableTextColor, safeHexColor } from './banner-colors'
+export { BannerEffect } from './banner-effect'
+export {
+  BANNER_EFFECT_PRESETS,
+  BANNER_EMOJI_THEMES,
+  DEFAULT_EMOJI_DENSITY,
+  DEFAULT_EMOJI_THEME,
+  MAX_EMOJI_DENSITY,
+  MIN_EMOJI_DENSITY,
+  resolveBannerEffectPreset,
+  resolveBannerEmojiTheme,
+  resolveEmojiDensity,
+} from './types'
+export {
+  getBannerEffectColors,
+  getReadableTextColor,
+  safeHexColor,
+} from './banner-colors'
 export type {
   BannerConfig,
+  BannerEffectPreset,
+  BannerEmojiTheme,
   FreeModelBannerStyle,
   GlobalBannerData,
   GlobalBannerView,

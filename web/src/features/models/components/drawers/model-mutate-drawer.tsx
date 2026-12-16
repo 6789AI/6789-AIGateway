@@ -85,6 +85,7 @@ import { createModel, updateModel, getModel, getVendors } from '../../api'
 import { getNameRuleOptions, ENDPOINT_TEMPLATES } from '../../constants'
 import { modelsQueryKeys, vendorsQueryKeys, parseModelTags } from '../../lib'
 import type { Model } from '../../types'
+import { BuiltInIconOptions } from '../built-in-icon-options'
 
 // Extended schema for ratio configuration (internal form state only)
 const extendedModelFormSchema = z.object({
@@ -812,6 +813,10 @@ export function ModelMutateDrawer({
                     <FormDescription className='text-xs'>
                       {t('@lobehub/icons key')}
                     </FormDescription>
+                    <BuiltInIconOptions
+                      value={field.value}
+                      onChange={field.onChange}
+                    />
                     <FormMessage />
                   </FormItem>
                 )}

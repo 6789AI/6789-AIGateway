@@ -65,6 +65,7 @@ import { ChatPresetsItem } from './chat-presets-item'
  */
 export function NavGroup({
   title,
+  hasCustomTitle,
   items,
   colors = {},
 }: NavGroupProps & { colors?: SidebarNavColors }) {
@@ -73,8 +74,13 @@ export function NavGroup({
 
   return (
     <SidebarGroup className='px-2 py-1'>
-      <SidebarGroupLabel className='text-muted-foreground/70 px-2 text-[11px] font-medium tracking-wider uppercase'>
-        {title}
+      <SidebarGroupLabel className='text-muted-foreground/70 px-2 text-[11px] font-medium tracking-wider'>
+        <span
+          className={cn('truncate', !hasCustomTitle && 'uppercase')}
+          title={title}
+        >
+          {title}
+        </span>
       </SidebarGroupLabel>
       <SidebarMenu>
         {items.map((item) => {
@@ -95,10 +101,10 @@ export function NavGroup({
           if (!item.items) {
             return (
               <SidebarMenuLink
-                key={key}
-                item={item as NavLink}
+                key={item.customLinkKey ?? key}
+                item={item}
                 href={href}
-                color={colors[(item as NavLink).url ?? '']}
+                color={colors[item.url ?? '']}
               />
             )
           }
@@ -160,11 +166,11 @@ function SidebarMenuLink({
         )}
         style={color ? { color } : undefined}
         render={
-          item.externalUrl ? (
+          item.externalUrl || item.customLinkKey ? (
             <a
-              href={item.externalUrl}
-              target='_blank'
-              rel='noopener noreferrer'
+              href={item.externalUrl ?? item.url}
+              target={item.externalUrl ? '_blank' : undefined}
+              rel={item.externalUrl ? 'noopener noreferrer' : undefined}
               onClick={() => setOpenMobile(false)}
             />
           ) : (

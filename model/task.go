@@ -62,6 +62,7 @@ type Task struct {
 	SubmitTime int64                 `json:"submit_time" gorm:"index"`
 	StartTime  int64                 `json:"start_time" gorm:"index"`
 	FinishTime int64                 `json:"finish_time" gorm:"index"`
+	NextPollAt int64                 `json:"-"`
 	Progress   string                `json:"progress" gorm:"type:varchar(20);index"`
 	Properties Properties            `json:"properties" gorm:"type:json"`
 	Username   string                `json:"username,omitempty" gorm:"-"`
@@ -201,7 +202,7 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 	}
 	if relayInfo != nil && relayInfo.ChannelMeta != nil {
 		if relayInfo.ChannelMeta.ChannelIsMultiKey ||
-			platform == constant.TaskPlatformGrsai ||
+			platform.IsFluxPort() ||
 			platform == constant.TaskPlatformAsyncImageAli ||
 			platform == constant.TaskPlatformAsyncImageNewAPI ||
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeGemini ||
@@ -334,11 +335,41 @@ func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	return tasks
 }
 
+// Tripo3DReplayAllowed is checked only on explicit, identical client retries.
+// A timeout or an uncertain status alone never authorizes a second submission.
+func (t *Task) Tripo3DReplayAllowed() bool {
+	if t.Platform != constant.TaskPlatformTripo3D || t.Status == TaskStatusSuccess || t.Status == TaskStatusFailure {
+		return false
+	}
+	var receipt struct {
+		Retry bool `json:"retry_same_request"`
+	}
+	return common.Unmarshal(t.Data, &receipt) == nil && receipt.Retry
+}
+
+// ClaimTripo3DReplay consumes the retry instruction before sending anything.
+// A new instruction must come from a subsequent poll, even on a network error.
+func (t *Task) ClaimTripo3DReplay() (bool, error) {
+	if !t.Tripo3DReplayAllowed() {
+		return false, nil
+	}
+	next := max(t.NextPollAt+1, time.Now().Unix()+5)
+	receipt := json.RawMessage(`{"status":"submitting"}`)
+	result := DB.Model(&Task{}).Where("id = ? AND status = ? AND next_poll_at = ?", t.ID, t.Status, t.NextPollAt).
+		Updates(map[string]any{"next_poll_at": next, "data": receipt})
+	if result.Error != nil || result.RowsAffected != 1 {
+		return false, result.Error
+	}
+	t.NextPollAt, t.Data = next, receipt
+	return true, nil
+}
+
 func GetAllUnFinishSyncTasks(limit int) []*Task {
 	var tasks []*Task
 	var err error
 	// get all tasks progress is not 100%
-	err = DB.Where("progress != ?", "100%").Where("status != ?", TaskStatusFailure).Where("status != ?", TaskStatusSuccess).Limit(limit).Order("id").Find(&tasks).Error
+	err = DB.Where("progress != ?", "100%").Where("status != ?", TaskStatusFailure).Where("status != ?", TaskStatusSuccess).
+		Where("next_poll_at IS NULL OR next_poll_at <= ?", time.Now().Unix()).Limit(limit).Order("id").Find(&tasks).Error
 	if err != nil {
 		return nil
 	}
@@ -414,6 +445,7 @@ type taskSnapshot struct {
 	Progress   string
 	StartTime  int64
 	FinishTime int64
+	NextPollAt int64
 	FailReason string
 	ResultURL  string
 	Data       json.RawMessage
@@ -424,6 +456,7 @@ func (s taskSnapshot) Equal(other taskSnapshot) bool {
 		s.Progress == other.Progress &&
 		s.StartTime == other.StartTime &&
 		s.FinishTime == other.FinishTime &&
+		s.NextPollAt == other.NextPollAt &&
 		s.FailReason == other.FailReason &&
 		s.ResultURL == other.ResultURL &&
 		bytes.Equal(s.Data, other.Data)
@@ -435,6 +468,7 @@ func (t *Task) Snapshot() taskSnapshot {
 		Progress:   t.Progress,
 		StartTime:  t.StartTime,
 		FinishTime: t.FinishTime,
+		NextPollAt: t.NextPollAt,
 		FailReason: t.FailReason,
 		ResultURL:  t.PrivateData.ResultURL,
 		Data:       t.Data,
@@ -471,7 +505,21 @@ func (t *Task) UpdateQuota() error {
 // falls back to INSERT ON CONFLICT when the WHERE-guarded UPDATE matches
 // zero rows, which silently bypasses the CAS guard.
 func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
-	result := DB.Model(t).Where("status = ?", fromStatus).Select("*").Updates(t)
+	return t.UpdateFromSnapshot(taskSnapshot{Status: fromStatus, NextPollAt: t.NextPollAt})
+}
+
+// UpdateFromSnapshot also checks the Tripo3D poll schedule. Claiming a replay
+// changes the receipt without changing status, so a poll that started before
+// the claim must not restore the consumed retry instruction or trigger billing.
+func (t *Task) UpdateFromSnapshot(from taskSnapshot) (bool, error) {
+	query := DB.Model(t).Where("status = ?", from.Status)
+	if t.Platform == constant.TaskPlatformTripo3D {
+		query = query.Where("next_poll_at = ?", from.NextPollAt)
+		// A replay can complete in the same second as its claim. Never reuse
+		// an older deadline, even when the provider shortens Retry-After.
+		t.NextPollAt = max(t.NextPollAt, from.NextPollAt+1)
+	}
+	result := query.Select("*").Updates(t)
 	if result.Error != nil {
 		return false, result.Error
 	}

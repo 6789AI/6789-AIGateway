@@ -16,6 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import {
+  resolveBannerEffectPreset,
+  resolveBannerEmojiTheme,
+  resolveEmojiDensity,
+} from '@/features/global-banner'
 import { parseSidebarNavColors } from '@/lib/navigation-colors'
 
 import { SystemInfoSection } from '../general/system-info-section'
@@ -66,6 +71,19 @@ const SITE_SECTIONS = [
             settings['global_banner.background_color'],
           GlobalBannerTextColor: settings['global_banner.text_color'],
           GlobalBannerIcon: settings['global_banner.icon'],
+          GlobalBannerEffectEnabled: settings['global_banner.effect_enabled'],
+          GlobalBannerEffectPreset: resolveBannerEffectPreset(
+            settings['global_banner.effect_preset']
+          ),
+          GlobalBannerEffectEmojiTheme: resolveBannerEmojiTheme(
+            settings['global_banner.effect_emoji_theme']
+          ),
+          GlobalBannerEffectEmojiDensity: resolveEmojiDensity(
+            settings['global_banner.effect_emoji_density']
+          ),
+          GlobalBannerEffectColor: settings['global_banner.effect_color'],
+          GlobalBannerEffectHighlightColor:
+            settings['global_banner.effect_highlight_color'],
           GlobalBannerCountdownEnabled:
             settings['global_banner.countdown_enabled'],
           GlobalBannerCountdownEndAt:
@@ -79,6 +97,20 @@ const SITE_SECTIONS = [
             settings['marketing_banner.background_color'],
           MarketingBannerTextColor: settings['marketing_banner.text_color'],
           MarketingBannerIcon: settings['marketing_banner.icon'],
+          MarketingBannerEffectEnabled:
+            settings['marketing_banner.effect_enabled'],
+          MarketingBannerEffectPreset: resolveBannerEffectPreset(
+            settings['marketing_banner.effect_preset']
+          ),
+          MarketingBannerEffectEmojiTheme: resolveBannerEmojiTheme(
+            settings['marketing_banner.effect_emoji_theme']
+          ),
+          MarketingBannerEffectEmojiDensity: resolveEmojiDensity(
+            settings['marketing_banner.effect_emoji_density']
+          ),
+          MarketingBannerEffectColor: settings['marketing_banner.effect_color'],
+          MarketingBannerEffectHighlightColor:
+            settings['marketing_banner.effect_highlight_color'],
           MarketingBannerCountdownEnabled:
             settings['marketing_banner.countdown_enabled'],
           MarketingBannerCountdownEndAt:
@@ -127,6 +159,7 @@ const SITE_SECTIONS = [
       const config = parseSidebarNavColors(settings.SidebarNavColors)
       return (
         <SidebarColorsSection
+          modules={parseSidebarModulesAdmin(settings.SidebarModulesAdmin)}
           config={config}
           initialSerialized={JSON.stringify(config)}
         />

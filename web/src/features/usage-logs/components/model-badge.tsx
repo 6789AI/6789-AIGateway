@@ -25,7 +25,11 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
-import { getLobeIcon } from '@/lib/lobe-icon'
+import {
+  getLobeIcon,
+  magi2ModelPattern,
+  tripoModelPattern,
+} from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
 interface ModelBadgeProps {
@@ -40,7 +44,13 @@ interface ModelProvider {
 }
 
 function resolveModelProvider(modelName: string): ModelProvider | null {
-  const model = modelName.toLowerCase()
+  const model = modelName.trim().toLowerCase()
+  if (magi2ModelPattern.test(model)) {
+    return { icon: 'SandAI', label: 'Sand.ai' }
+  }
+  if (tripoModelPattern.test(model)) {
+    return { icon: 'Tripo3D', label: 'Tripo3D' }
+  }
   const hasAny = (keywords: string[]) =>
     keywords.some((keyword) => model.includes(keyword))
 

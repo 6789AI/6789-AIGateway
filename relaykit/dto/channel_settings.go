@@ -68,7 +68,7 @@ const (
 type ChannelOtherSettings struct {
 	AzureResponsesVersion                 string                `json:"azure_responses_version,omitempty"`
 	AsyncImageEnabled                     bool                  `json:"async_image_enabled,omitempty"`
-	AsyncImageProvider                    string                `json:"async_image_provider,omitempty"` // "ali", "new_api", or "grsai"
+	AsyncImageProvider                    string                `json:"async_image_provider,omitempty"` // "ali", "new_api", or "fluxport"
 	VideoProtocol                         string                `json:"video_protocol,omitempty"`       // "openai" or "vinted"
 	VertexKeyType                         VertexKeyType         `json:"vertex_key_type,omitempty"`      // "json" or "api_key"
 	OpenRouterEnterprise                  *bool                 `json:"openrouter_enterprise,omitempty"`
@@ -91,11 +91,11 @@ type ChannelOtherSettings struct {
 }
 
 const (
-	AsyncImageProviderAli    = "ali"
-	AsyncImageProviderNewAPI = "new_api"
-	AsyncImageProviderGrsai  = "grsai"
-	VideoProtocolOpenAI      = "openai"
-	VideoProtocolVinted      = "vinted"
+	AsyncImageProviderAli      = "ali"
+	AsyncImageProviderNewAPI   = "new_api"
+	AsyncImageProviderFluxPort = "fluxport"
+	VideoProtocolOpenAI        = "openai"
+	VideoProtocolVinted        = "vinted"
 )
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {

@@ -22,6 +22,7 @@ export type SidebarModuleRoute = {
 }
 
 const sidebarModuleRoutes: Record<string, SidebarModuleRoute> = {
+  '/chat': { section: 'chat', module: 'chat' },
   '/playground': { section: 'chat', module: 'playground' },
   '/dashboard': { section: 'console', module: 'detail' },
   '/dashboard/overview': { section: 'console', module: 'detail' },

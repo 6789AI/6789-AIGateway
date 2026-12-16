@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -198,8 +199,14 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 				nullTasks = append(nullTasks, task)
 				continue
 			}
-			taskM[upstreamID] = task
-			taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], upstreamID)
+			lookupID := upstreamID
+			if platform == constant.TaskPlatformTripo3D {
+				// Generation and mesh work IDs can overlap across endpoints or
+				// accounts. FetchTask still uses the original provider ID.
+				lookupID = task.TaskID
+			}
+			taskM[lookupID] = task
+			taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], lookupID)
 		}
 		if len(nullTasks) > 0 {
 			summary.NullTasksFailed += len(nullTasks)
@@ -428,6 +435,11 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 	}
 	cacheGetChannel, err := model.CacheGetChannel(channelId)
 	if err != nil {
+		if platform == constant.TaskPlatformTripo3D {
+			// A cache miss or temporary database error says nothing about
+			// upstream completion. Retry later with the channel's proxy policy.
+			return fmt.Errorf("Tripo3D channel temporarily unavailable: %w", err)
+		}
 		reason := fmt.Sprintf("Failed to get channel info, channel ID: %d", channelId)
 		for _, upstreamID := range taskIds {
 			task, ok := taskM[upstreamID]
@@ -482,6 +494,20 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 	return nil
 }
 
+// Tripo3DPollDelay accepts both forms of HTTP Retry-After. The provider
+// recommends five seconds between polls and retains tasks for a week.
+func Tripo3DPollDelay(header string, now time.Time) int64 {
+	const maxSeconds = 7 * 24 * 60 * 60
+	seconds, err := strconv.ParseInt(strings.TrimSpace(header), 10, 64)
+	if err != nil {
+		seconds = 0
+		if date, parseErr := http.ParseTime(header); parseErr == nil {
+			seconds = date.Unix() - now.Unix()
+		}
+	}
+	return min(max(seconds, 5), maxSeconds)
+}
+
 func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *model.Channel, taskId string, taskM map[string]*model.Task) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -517,17 +543,28 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		return fmt.Errorf("readAll failed for task %s: %w", taskId, err)
 	}
 
-	logger.LogDebug(ctx, "updateVideoSingleTask response: %s", responseBody)
+	snap := task.Snapshot()
+	if task.Platform == constant.TaskPlatformTripo3D {
+		now := time.Now()
+		task.NextPollAt = now.Unix() + Tripo3DPollDelay(resp.Header.Get("Retry-After"), now)
+		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+			// A failed lookup does not imply that generation itself failed.
+			if _, err := task.UpdateFromSnapshot(snap); err != nil {
+				return err
+			}
+			return fmt.Errorf("Tripo3D query returned HTTP %d for task %s", resp.StatusCode, taskId)
+		}
+	} else {
+		logger.LogDebug(ctx, "updateVideoSingleTask response: %s", responseBody)
+	}
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError {
 		return fmt.Errorf("upstream returned transient status %d for task %s", resp.StatusCode, taskId)
 	}
 
-	snap := task.Snapshot()
-
 	taskResult := &relaycommon.TaskInfo{}
 	// try parse as New API response format
 	var responseItems taskdto.TaskResponse[model.Task]
-	if err = common.Unmarshal(responseBody, &responseItems); err == nil && responseItems.IsSuccess() {
+	if !task.Platform.IsFluxPort() && common.Unmarshal(responseBody, &responseItems) == nil && responseItems.IsSuccess() {
 		logger.LogDebug(ctx, "updateVideoSingleTask parsed as new api response format: %+v", responseItems)
 		t := responseItems.Data
 		taskResult.TaskID = t.TaskID
@@ -539,9 +576,18 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	} else if taskResult, err = adaptor.ParseTaskResult(responseBody); err != nil {
 		return fmt.Errorf("parseTaskResult failed for task %s: %w", taskId, err)
 	}
+	verifyID := task.Platform == constant.TaskPlatformFluxPort || (task.Platform == constant.TaskPlatformTripo3D && taskResult.TaskID != "")
+	if verifyID && taskResult.TaskID != task.GetUpstreamTaskID() {
+		return fmt.Errorf("FluxPort returned an unexpected task ID for task %s", task.TaskID)
+	}
 	MergeTaskBillingRatios(task, taskResult.BillingRatios)
 
-	task.Data = redactVideoResponseBody(responseBody)
+	if task.Platform == constant.TaskPlatformTripo3D {
+		// Keep large numeric IDs intact instead of converting through float64.
+		task.Data = responseBody
+	} else {
+		task.Data = redactVideoResponseBody(responseBody)
+	}
 
 	logger.LogDebug(ctx, "updateVideoSingleTask taskResult: %+v", taskResult)
 
@@ -594,7 +640,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		} else if taskResult.Url != "" {
 			// Direct upstream URL (e.g. Kling, Ali, Doubao, etc.)
 			task.PrivateData.ResultURL = taskResult.Url
-		} else if task.Action == constant.TaskActionImageGenerate {
+		} else if task.Action == constant.TaskActionImageGenerate || task.Platform == constant.TaskPlatformTripo3D {
 			// Image tasks keep their full ordered result set in Data. They do not
 			// use the video content proxy fallback.
 			task.PrivateData.ResultURL = ""
@@ -625,7 +671,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 
 	isDone := task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
 	if isDone && snap.Status != task.Status {
-		won, err := task.UpdateWithStatus(snap.Status)
+		won, err := task.UpdateFromSnapshot(snap)
 		if err != nil {
 			logger.LogError(ctx, fmt.Sprintf("UpdateWithStatus failed for task %s: %s", task.TaskID, err.Error()))
 			shouldRefund = false
@@ -636,7 +682,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 			shouldSettle = false
 		}
 	} else if !snap.Equal(task.Snapshot()) {
-		if _, err := task.UpdateWithStatus(snap.Status); err != nil {
+		if _, err := task.UpdateFromSnapshot(snap); err != nil {
 			logger.LogError(ctx, fmt.Sprintf("Failed to update task %s: %s", task.TaskID, err.Error()))
 		}
 	} else {

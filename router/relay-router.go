@@ -66,7 +66,12 @@ func SetRelayRouter(router *gin.Engine) {
 	imageTaskRouter.Use(middleware.TokenAuth())
 	{
 		imageTaskRouter.GET("/:task_id", controller.RelayImageTaskFetch)
+		imageTaskRouter.GET("/:task_id/assets/:index", controller.FluxPortAsset)
 	}
+
+	tripoQueries := router.Group("/v1/tripo3d", middleware.RouteTag("relay"), middleware.SystemPerformanceCheck(), middleware.TaskQueryTokenAuth())
+	tripoQueries.GET("/query/:task_id", controller.Tripo3DQuery)
+	tripoQueries.GET("/works/:task_id", controller.Tripo3DQuery)
 
 	playgroundRouter := router.Group("/pg")
 	playgroundRouter.Use(middleware.RouteTag("relay"))
@@ -92,6 +97,12 @@ func SetRelayRouter(router *gin.Engine) {
 		//http router
 		httpRouter := relayV1Router.Group("")
 		httpRouter.Use(middleware.Distribute())
+
+		httpRouter.POST("/tripo3d/upload", controller.Tripo3DUpload)
+		httpRouter.POST("/tripo3d/generate", controller.RelayTask)
+		httpRouter.POST("/tripo3d/mesh/segment", controller.RelayTask)
+		httpRouter.POST("/tripo3d/mesh/decimate", controller.RelayTask)
+		httpRouter.POST("/tripo3d/mesh/image2decimate", controller.RelayTask)
 
 		// claude related routes
 		httpRouter.POST("/messages", func(c *gin.Context) {

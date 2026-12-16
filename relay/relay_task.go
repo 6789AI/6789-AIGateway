@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relay/channel/task/fluxport"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -76,7 +77,7 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	if err != nil {
 		return service.TaskErrorWrapper(err, "get_origin_task_failed", http.StatusInternalServerError)
 	}
-	if !exist {
+	if !exist || originTask.Platform.IsFluxPort() {
 		return service.TaskErrorWrapperLocal(errors.New("task_origin_not_exist"), "task_not_exist", http.StatusBadRequest)
 	}
 
@@ -163,6 +164,13 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	info.InitChannelMeta(c)
 	// 1. 确定 platform → 创建适配器 → 验证请求
 	platform := constant.TaskPlatform(c.GetString("platform"))
+	isTripo := info.RelayMode == relayconstant.RelayModeTripo3DSubmit
+	if isTripo {
+		if !info.ChannelOtherSettings.AsyncImageEnabled || model.AsyncImageProvider(info.ChannelOtherSettings) != relaykitdto.AsyncImageProviderFluxPort {
+			return nil, service.TaskErrorWrapperLocal(errors.New("Tripo3D requires a FluxPort channel"), "tripo3d_not_supported", http.StatusBadRequest)
+		}
+		platform = constant.TaskPlatformTripo3D
+	}
 	if info.RelayMode == relayconstant.RelayModeImageSubmit {
 		if !info.ChannelOtherSettings.AsyncImageEnabled {
 			return nil, service.TaskErrorWrapperLocal(errors.New("asynchronous image generation is disabled for the selected channel"), "async_image_not_supported", http.StatusBadRequest)
@@ -170,8 +178,8 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		switch model.AsyncImageProvider(info.ChannelOtherSettings) {
 		case relaykitdto.AsyncImageProviderAli:
 			platform = constant.TaskPlatformAsyncImageAli
-		case relaykitdto.AsyncImageProviderGrsai:
-			platform = constant.TaskPlatformGrsai
+		case relaykitdto.AsyncImageProviderFluxPort:
+			platform = constant.TaskPlatformFluxPort
 		case relaykitdto.AsyncImageProviderNewAPI:
 			platform = constant.TaskPlatformAsyncImageNewAPI
 		default:
@@ -215,9 +223,23 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			return nil, taskErr
 		}
 	}
-	if info.RelayMode == relayconstant.RelayModeImageSubmit {
+	if fp, ok := adaptor.(*fluxport.TaskAdaptor); ok {
+		if id := fp.ParentTaskID(); id != "" {
+			parent, found := common.GetContextKeyType[*model.Task](c, constant.ContextKeyFluxPortParent)
+			if !found || parent.TaskID != id || parent.UserId != info.UserId ||
+				parent.ChannelId != info.ChannelId || parent.PrivateData.Key != info.ApiKey ||
+				parent.Properties.UpstreamModelName != info.UpstreamModelName {
+				return nil, service.TaskErrorWrapperLocal(errors.New("invalid parent image task"), "invalid_parent_task", http.StatusBadRequest)
+			}
+			if err := fp.BindParent(parent); err != nil {
+				return nil, service.TaskErrorWrapperLocal(err, "invalid_image_action", http.StatusBadRequest)
+			}
+		}
+		info.ImageOperation = fp.Operation()
+	}
+	if isTripo || info.RelayMode == relayconstant.RelayModeImageSubmit {
 		if billing_setting.GetBillingMode(info.OriginModelName) == billing_setting.BillingModeTieredExpr {
-			return nil, service.TaskErrorWrapperLocal(errors.New("tiered expression billing is not supported for asynchronous image generation"), "async_image_billing_not_supported", http.StatusBadRequest)
+			return nil, service.TaskErrorWrapperLocal(errors.New("tiered expression billing is not supported for this asynchronous task"), "async_image_billing_not_supported", http.StatusBadRequest)
 		}
 		meta := info.Request.GetTokenCountMeta()
 		if meta == nil {
@@ -268,6 +290,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	if err != nil {
 		return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest)
 	}
+	if isTripo && !priceData.UsePrice {
+		return nil, service.TaskErrorWrapperLocal(errors.New("configure a per-call price for the Tripo3D model"), "model_price_error", http.StatusBadRequest)
+	}
 	info.PriceData = priceData
 
 	// 5. 计费估算：让适配器根据用户请求提供 OtherRatios（时长、分辨率等）
@@ -315,11 +340,12 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}
 
 	// 9. 发送请求
+	info.DiscardUnsentModal = false
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError)
 	}
-	if resp != nil && (resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices) {
+	if !platform.IsFluxPort() && resp != nil && (resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices) {
 		responseBody, _ := io.ReadAll(resp.Body)
 		return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode)
 	}
@@ -379,6 +405,11 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 				"Retry-After": []string{"5"},
 			},
 		}
+	}
+
+	if isTripo {
+		// Persist and reserve exactly once before returning the native receipt.
+		clientResponse = &TaskClientResponse{StatusCode: http.StatusAccepted}
 	}
 
 	return &TaskSubmitResult{
@@ -492,6 +523,11 @@ func imageFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 	if !ok {
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("image task conversion is not implemented for platform %s", originTask.Platform), "not_implemented", http.StatusNotImplemented)
 	}
+	if isTaskQuotaFailure(originTask) {
+		// 图片适配器可能优先读取上游原始响应中的 error。
+		originTask.Data = nil
+		originTask.FailReason = common.UpstreamQuotaErrorMessage
+	}
 	respBody, err = converter.ConvertToOpenAIImageTask(originTask)
 	if err != nil {
 		return nil, service.TaskErrorWrapper(err, "convert_to_openai_image_task_failed", http.StatusInternalServerError)
@@ -518,7 +554,10 @@ func sunoFetchRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dto.Ta
 			return
 		}
 		for _, task := range taskModels {
-			tasks = append(tasks, TaskModel2Dto(task))
+			if task.Platform == constant.TaskPlatformTripo3D {
+				continue
+			}
+			tasks = append(tasks, TaskModel2Dto(task, false))
 		}
 	} else {
 		tasks = make([]any, 0)
@@ -539,14 +578,14 @@ func sunoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dt
 		taskResp = service.TaskErrorWrapper(err, "get_task_failed", http.StatusInternalServerError)
 		return
 	}
-	if !exist {
+	if !exist || originTask.Platform.IsFluxPort() {
 		taskResp = service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusBadRequest)
 		return
 	}
 
 	respBody, err = common.Marshal(dto.TaskResponse[any]{
 		Code: "success",
-		Data: TaskModel2Dto(originTask),
+		Data: TaskModel2Dto(originTask, false),
 	})
 	return
 }
@@ -563,7 +602,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		taskResp = service.TaskErrorWrapper(err, "get_task_failed", http.StatusInternalServerError)
 		return
 	}
-	if !exist {
+	if !exist || originTask.Platform.IsFluxPort() {
 		taskResp = service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusBadRequest)
 		return
 	}
@@ -583,23 +622,34 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 			taskResp = service.TaskErrorWrapperLocal(fmt.Errorf("invalid channel id: %d", originTask.ChannelId), "invalid_channel_id", http.StatusBadRequest)
 			return
 		}
-		if converter, ok := adaptor.(channel.OpenAIVideoConverter); ok {
-			openAIVideoData, err := converter.ConvertToOpenAIVideo(originTask)
-			if err != nil {
-				taskResp = service.TaskErrorWrapper(err, "convert_to_openai_video_failed", http.StatusInternalServerError)
-				return
-			}
-			respBody = openAIVideoData
-			return
+		converter, ok := adaptor.(channel.OpenAIVideoConverter)
+		if !ok {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("not_implemented:%s", originTask.Platform), "not_implemented", http.StatusNotImplemented)
 		}
-		taskResp = service.TaskErrorWrapperLocal(fmt.Errorf("not_implemented:%s", originTask.Platform), "not_implemented", http.StatusNotImplemented)
-		return
+		if isTaskQuotaFailure(originTask) {
+			// 视频适配器可能直接透传上游响应，只返回公开任务信息。
+			video := relaykitdto.NewOpenAIVideo()
+			video.ID = originTask.TaskID
+			video.Model = originTask.Properties.OriginModelName
+			video.Status = relaykitdto.VideoStatusFailed
+			video.Progress = 100
+			video.CreatedAt = originTask.CreatedAt
+			video.CompletedAt = originTask.FinishTime
+			video.Error = &relaykitdto.OpenAIVideoError{Code: "upstream_error", Message: common.UpstreamQuotaErrorMessage}
+			respBody, err = common.Marshal(video)
+		} else {
+			respBody, err = converter.ConvertToOpenAIVideo(originTask)
+		}
+		if err != nil {
+			return nil, service.TaskErrorWrapper(err, "convert_to_openai_video_failed", http.StatusInternalServerError)
+		}
+		return respBody, nil
 	}
 
 	// 通用 TaskDto 格式
 	respBody, err = common.Marshal(dto.TaskResponse[any]{
 		Code: "success",
-		Data: TaskModel2Dto(originTask),
+		Data: TaskModel2Dto(originTask, false),
 	})
 	if err != nil {
 		taskResp = service.TaskErrorWrapper(err, "marshal_response_failed", http.StatusInternalServerError)
@@ -688,8 +738,8 @@ func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bo
 		}
 	}
 
-	// OpenAI Video API 由调用者的 ConvertToOpenAIVideo 分支处理
-	if isOpenAIVideoAPI {
+	// 统一由调用者处理 OpenAI 格式和额度错误，避免把失败原因当作 URL 透传。
+	if isOpenAIVideoAPI || isTaskQuotaFailure(task) {
 		return nil
 	}
 
@@ -749,8 +799,12 @@ func mapTaskStatusToSimple(status model.TaskStatus) string {
 	}
 }
 
-func TaskModel2Dto(task *model.Task) *dto.TaskDto {
-	return &dto.TaskDto{
+func isTaskQuotaFailure(task *model.Task) bool {
+	return task.Status == model.TaskStatusFailure && common.IsQuotaError(task.FailReason, string(task.Data))
+}
+
+func TaskModel2Dto(task *model.Task, isAdmin bool) *dto.TaskDto {
+	result := &dto.TaskDto{
 		ID:         task.ID,
 		CreatedAt:  task.CreatedAt,
 		UpdatedAt:  task.UpdatedAt,
@@ -772,4 +826,19 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		Username:   task.Username,
 		Data:       task.Data,
 	}
+	if !isAdmin && task.Platform == constant.TaskPlatformFluxPort {
+		// The raw provider receipt contains private task IDs and asset paths.
+		result.Data, _ = (&fluxport.TaskAdaptor{}).ConvertToOpenAIImageTask(task)
+		result.ResultURL = ""
+	}
+	if !isAdmin && task.Platform == constant.TaskPlatformTripo3D {
+		result.Data, _ = fluxport.Tripo3DResponse(task)
+		result.ResultURL = ""
+	}
+	if !isAdmin && isTaskQuotaFailure(task) {
+		result.FailReason = common.UpstreamQuotaErrorMessage
+		result.ResultURL = ""
+		result.Data = nil
+	}
+	return result
 }

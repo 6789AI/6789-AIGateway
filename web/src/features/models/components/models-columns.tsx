@@ -32,7 +32,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { formatTimestampToDate } from '@/lib/format'
-import { getLobeIcon } from '@/lib/lobe-icon'
+import { getBuiltInIconKey, getLobeIcon } from '@/lib/lobe-icon'
 
 import {
   getModelStatusConfig,
@@ -43,12 +43,6 @@ import { parseModelTags, formatEndpointsDisplay } from '../lib'
 import type { Model, Vendor } from '../types'
 import { DataTableRowActions } from './data-table-row-actions'
 import { DescriptionCell } from './description-cell'
-
-function getCompactModelIcon(iconKey: string) {
-  const baseIconKey = iconKey.split('.')[0]
-
-  return getLobeIcon(`${baseIconKey}.Avatar.type={'platform'}`, 20)
-}
 
 /**
  * Generate models columns configuration
@@ -110,12 +104,14 @@ export function useModelsColumns(vendors: Vendor[] = []): ColumnDef<Model>[] {
       cell: ({ row }) => {
         const model = row.original
         const name = row.getValue('model_name') as string
-        const iconKey =
-          model.icon ||
-          vendorMap[model.vendor_id || 0]?.icon ||
-          model.model_name?.[0] ||
+        const vendor = vendorMap[model.vendor_id || 0]
+        const configuredIcon = model.icon || vendor?.icon
+        const baseIconKey =
+          getBuiltInIconKey(configuredIcon || vendor?.name || name) ||
+          configuredIcon?.split('.')[0] ||
+          name?.[0] ||
           'N'
-        const icon = getCompactModelIcon(iconKey)
+        const icon = getLobeIcon(`${baseIconKey}.Avatar.type={'platform'}`, 20)
 
         return (
           <div className='flex max-w-full min-w-0 items-center gap-2'>
@@ -249,7 +245,10 @@ export function useModelsColumns(vendors: Vendor[] = []): ColumnDef<Model>[] {
 
         return (
           <BadgeCell>
-            <ProviderBadge iconKey={vendor.icon} label={vendor.name} />
+            <ProviderBadge
+              iconKey={vendor.icon || getBuiltInIconKey(vendor.name)}
+              label={vendor.name}
+            />
           </BadgeCell>
         )
       },

@@ -2,10 +2,15 @@ package constant
 
 type TaskPlatform string
 
+func (p TaskPlatform) IsFluxPort() bool {
+	return p == TaskPlatformFluxPort || p == TaskPlatformTripo3D
+}
+
 const (
 	TaskPlatformSuno             TaskPlatform = "suno"
 	TaskPlatformMidjourney                    = "mj"
-	TaskPlatformGrsai                         = "grsai"
+	TaskPlatformFluxPort                      = "fluxport"
+	TaskPlatformTripo3D                       = "tripo3d"
 	TaskPlatformAsyncImageAli                 = "async_image_ali"
 	TaskPlatformAsyncImageNewAPI              = "async_image_new_api"
 )

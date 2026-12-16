@@ -1,6 +1,7 @@
 package model
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -23,19 +24,20 @@ const (
 // ScopeHash and RequestHash contain digests only; raw client keys and payloads
 // are never persisted.
 type TaskSubmission struct {
-	ID              int64  `json:"id" gorm:"primaryKey"`
-	ScopeHash       string `json:"scope_hash" gorm:"type:varchar(64);not null;uniqueIndex"`
-	RequestHash     string `json:"request_hash" gorm:"type:varchar(64);not null"`
-	TaskID          string `json:"task_id" gorm:"type:varchar(191);not null;uniqueIndex"`
-	UserID          int    `json:"user_id" gorm:"not null;index"`
-	TokenID         int    `json:"token_id" gorm:"not null;index"`
-	ChannelID       int    `json:"channel_id" gorm:"not null"`
-	ChannelKeyIndex int    `json:"channel_key_index" gorm:"not null"`
-	Status          string `json:"status" gorm:"type:varchar(20);not null;index"`
-	LeaseToken      string `json:"lease_token" gorm:"type:varchar(64);not null"`
-	LeaseExpiresAt  int64  `json:"lease_expires_at" gorm:"not null;index"`
-	CreatedAt       int64  `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt       int64  `json:"updated_at" gorm:"autoUpdateTime"`
+	ID                 int64  `json:"id" gorm:"primaryKey"`
+	ScopeHash          string `json:"scope_hash" gorm:"type:varchar(64);not null;uniqueIndex"`
+	RequestHash        string `json:"request_hash" gorm:"type:varchar(64);not null"`
+	TaskID             string `json:"task_id" gorm:"type:varchar(191);not null;uniqueIndex"`
+	UserID             int    `json:"user_id" gorm:"not null;index"`
+	TokenID            int    `json:"token_id" gorm:"not null;index"`
+	ChannelID          int    `json:"channel_id" gorm:"not null"`
+	ChannelKeyIndex    int    `json:"channel_key_index" gorm:"not null"`
+	ChannelFingerprint string `json:"-" gorm:"type:varchar(64)"`
+	Status             string `json:"status" gorm:"type:varchar(20);not null;index"`
+	LeaseToken         string `json:"lease_token" gorm:"type:varchar(64);not null"`
+	LeaseExpiresAt     int64  `json:"lease_expires_at" gorm:"not null;index"`
+	CreatedAt          int64  `json:"created_at" gorm:"autoCreateTime"`
+	UpdatedAt          int64  `json:"updated_at" gorm:"autoUpdateTime"`
 }
 
 type TaskSubmissionState string
@@ -48,11 +50,23 @@ const (
 )
 
 type TaskSubmissionReservation struct {
-	State           TaskSubmissionState
-	TaskID          string
-	ChannelID       int
-	ChannelKeyIndex int
-	LeaseToken      string
+	State              TaskSubmissionState
+	TaskID             string
+	ChannelID          int
+	ChannelKeyIndex    int
+	ChannelFingerprint string
+	LeaseToken         string
+}
+
+func TaskSubmissionScopeHash(userID, tokenID int, path, key string) string {
+	scope := fmt.Sprintf("%d\x00%d\x00%s\x00%s", userID, tokenID, path, key)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(scope)))
+}
+
+func HasTaskSubmission(scopeHash string) (bool, error) {
+	var count int64
+	err := DB.Model(&TaskSubmission{}).Where("scope_hash = ?", scopeHash).Count(&count).Error
+	return count != 0, err
 }
 
 // ReserveTaskSubmission creates or claims one durable task submission. Failed
@@ -97,10 +111,11 @@ func ReserveTaskSubmission(scopeHash, requestHash, taskID string, userID, tokenI
 				return err
 			}
 			reservation = TaskSubmissionReservation{
-				TaskID:          existing.TaskID,
-				ChannelID:       existing.ChannelID,
-				ChannelKeyIndex: existing.ChannelKeyIndex,
-				LeaseToken:      existing.LeaseToken,
+				TaskID:             existing.TaskID,
+				ChannelID:          existing.ChannelID,
+				ChannelKeyIndex:    existing.ChannelKeyIndex,
+				ChannelFingerprint: existing.ChannelFingerprint,
+				LeaseToken:         existing.LeaseToken,
 			}
 			if existing.UserID != userID || existing.TokenID != tokenID || existing.RequestHash != requestHash {
 				reservation.State = TaskSubmissionConflict
@@ -160,7 +175,7 @@ func ReserveTaskSubmission(scopeHash, requestHash, taskID string, userID, tokenI
 
 // BindTaskSubmissionChannel pins retries to the provider credential scope that
 // received the original request.
-func BindTaskSubmissionChannel(scopeHash, taskID, leaseToken string, channelID, channelKeyIndex int) (TaskSubmissionReservation, error) {
+func BindTaskSubmissionChannel(scopeHash, taskID, leaseToken string, channelID, channelKeyIndex int, fingerprint string) (TaskSubmissionReservation, error) {
 	if channelID <= 0 || channelKeyIndex < 0 {
 		return TaskSubmissionReservation{}, errors.New("invalid task submission channel")
 	}
@@ -183,7 +198,7 @@ func BindTaskSubmissionChannel(scopeHash, taskID, leaseToken string, channelID, 
 					leaseToken,
 					taskSubmissionPending,
 				).
-				Updates(map[string]any{"channel_id": channelID, "channel_key_index": channelKeyIndex})
+				Updates(map[string]any{"channel_id": channelID, "channel_key_index": channelKeyIndex, "channel_fingerprint": fingerprint})
 			if result.Error != nil {
 				return result.Error
 			}
@@ -192,17 +207,27 @@ func BindTaskSubmissionChannel(scopeHash, taskID, leaseToken string, channelID, 
 			}
 			existing.ChannelID = channelID
 			existing.ChannelKeyIndex = channelKeyIndex
+			existing.ChannelFingerprint = fingerprint
 		}
 		reservation = TaskSubmissionReservation{
-			State:           TaskSubmissionOwner,
-			TaskID:          existing.TaskID,
-			ChannelID:       existing.ChannelID,
-			ChannelKeyIndex: existing.ChannelKeyIndex,
-			LeaseToken:      existing.LeaseToken,
+			State:              TaskSubmissionOwner,
+			TaskID:             existing.TaskID,
+			ChannelID:          existing.ChannelID,
+			ChannelKeyIndex:    existing.ChannelKeyIndex,
+			ChannelFingerprint: existing.ChannelFingerprint,
+			LeaseToken:         existing.LeaseToken,
 		}
 		return nil
 	})
 	return reservation, err
+}
+
+// DiscardUnsentTaskSubmission frees a fresh editing window when local
+// validation failed. A request that may have reached the provider must
+// instead retain its original body hash and channel binding.
+func DiscardUnsentTaskSubmission(scopeHash, taskID, leaseToken string) error {
+	return DB.Where("scope_hash = ? AND task_id = ? AND lease_token = ? AND status = ?",
+		scopeHash, taskID, leaseToken, taskSubmissionPending).Delete(&TaskSubmission{}).Error
 }
 
 func FailTaskSubmission(scopeHash, taskID, leaseToken string) error {

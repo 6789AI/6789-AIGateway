@@ -54,6 +54,7 @@ const BRAND_AND_LITERAL_KEYS = new Set([
   'Discord',
   'DoubaoVideo',
   'FastGPT',
+  'FluxPort',
   'Gemini',
   'Gemini Image 4K',
   'GeeTest V4',
@@ -85,6 +86,7 @@ const BRAND_AND_LITERAL_KEYS = new Set([
   'reCAPTCHA',
   'Quota:',
   'Replicate',
+  'Sand.ai',
   'SiliconFlow',
   'Stripe',
   'Submodel',
@@ -235,8 +237,9 @@ function isLikelyUntranslated({ locale, baseValue, value }) {
   if (locale === 'ru') return true
 
   // For fr/vi: still useful but noisier; keep it conservative.
-  if (locale === 'fr' || locale === 'vi')
+  if (locale === 'fr' || locale === 'vi') {
     return /\b(the|and|or|to|with|please)\b/i.test(s)
+  }
 
   return false
 }

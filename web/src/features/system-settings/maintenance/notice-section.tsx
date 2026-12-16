@@ -23,6 +23,14 @@ import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
 import { Form } from '@/components/ui/form'
+import {
+  BANNER_EFFECT_PRESETS,
+  BANNER_EMOJI_THEMES,
+  MAX_EMOJI_DENSITY,
+  MIN_EMOJI_DENSITY,
+  type BannerEffectPreset,
+  type BannerEmojiTheme,
+} from '@/features/global-banner'
 
 import { SettingsForm } from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
@@ -39,6 +47,12 @@ export type NoticeFormValues = {
   GlobalBannerBackgroundColor: string
   GlobalBannerTextColor: string
   GlobalBannerIcon: string
+  GlobalBannerEffectEnabled: boolean
+  GlobalBannerEffectPreset: BannerEffectPreset
+  GlobalBannerEffectEmojiTheme: BannerEmojiTheme
+  GlobalBannerEffectEmojiDensity: number
+  GlobalBannerEffectColor: string
+  GlobalBannerEffectHighlightColor: string
   GlobalBannerCountdownEnabled: boolean
   GlobalBannerCountdownEndAt: number
   GlobalBannerLinkURL: string
@@ -49,6 +63,12 @@ export type NoticeFormValues = {
   MarketingBannerBackgroundColor: string
   MarketingBannerTextColor: string
   MarketingBannerIcon: string
+  MarketingBannerEffectEnabled: boolean
+  MarketingBannerEffectPreset: BannerEffectPreset
+  MarketingBannerEffectEmojiTheme: BannerEmojiTheme
+  MarketingBannerEffectEmojiDensity: number
+  MarketingBannerEffectColor: string
+  MarketingBannerEffectHighlightColor: string
   MarketingBannerCountdownEnabled: boolean
   MarketingBannerCountdownEndAt: number
   MarketingBannerLinkURL: string
@@ -63,125 +83,132 @@ type NoticeSectionProps = {
 export function NoticeSection(props: NoticeSectionProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
-  const noticeSchema = useMemo(
-    () =>
-      z
-        .object({
-          Notice: z.string(),
-          GlobalBannerEnabled: z.boolean(),
-          GlobalBannerContent: z.string().max(300),
-          GlobalBannerBackgroundColor: z
-            .string()
-            .regex(hexColorPattern, t('Colors must use a 6-digit hex value')),
-          GlobalBannerTextColor: z
-            .string()
-            .regex(hexColorPattern, t('Colors must use a 6-digit hex value')),
-          GlobalBannerIcon: z
-            .string()
-            .refine(
-              (value) => [...value.trim()].length <= 100,
-              t('Custom banner characters must not exceed 100 characters')
+  const noticeSchema = useMemo(() => {
+    const colorError = t('Colors must use a 6-digit hex value')
+    const color = z.string().regex(hexColorPattern, colorError)
+    const emojiDensity = z
+      .number()
+      .int()
+      .min(MIN_EMOJI_DENSITY)
+      .max(MAX_EMOJI_DENSITY)
+    const effectColor = z
+      .string()
+      .refine(
+        (value) => value === '' || hexColorPattern.test(value),
+        colorError
+      )
+    return z
+      .object({
+        Notice: z.string(),
+        GlobalBannerEnabled: z.boolean(),
+        GlobalBannerContent: z.string().max(300),
+        GlobalBannerBackgroundColor: color,
+        GlobalBannerTextColor: color,
+        GlobalBannerIcon: z
+          .string()
+          .refine(
+            (value) => [...value.trim()].length <= 100,
+            t('Custom banner characters must not exceed 100 characters')
+          ),
+        GlobalBannerEffectEnabled: z.boolean(),
+        GlobalBannerEffectPreset: z.enum(BANNER_EFFECT_PRESETS),
+        GlobalBannerEffectEmojiTheme: z.enum(BANNER_EMOJI_THEMES),
+        GlobalBannerEffectEmojiDensity: emojiDensity,
+        GlobalBannerEffectColor: effectColor,
+        GlobalBannerEffectHighlightColor: effectColor,
+        GlobalBannerCountdownEnabled: z.boolean(),
+        GlobalBannerCountdownEndAt: z.number().int().nonnegative(),
+        GlobalBannerLinkURL: z.string().trim().max(2048),
+        GlobalBannerButtonText: z.string().trim().max(50),
+        GlobalBannerButtonColor: color,
+        MarketingBannerEnabled: z.boolean(),
+        MarketingBannerContent: z.string().max(300),
+        MarketingBannerBackgroundColor: color,
+        MarketingBannerTextColor: color,
+        MarketingBannerIcon: z
+          .string()
+          .refine(
+            (value) => [...value.trim()].length <= 100,
+            t('Custom banner characters must not exceed 100 characters')
+          ),
+        MarketingBannerEffectEnabled: z.boolean(),
+        MarketingBannerEffectPreset: z.enum(BANNER_EFFECT_PRESETS),
+        MarketingBannerEffectEmojiTheme: z.enum(BANNER_EMOJI_THEMES),
+        MarketingBannerEffectEmojiDensity: emojiDensity,
+        MarketingBannerEffectColor: effectColor,
+        MarketingBannerEffectHighlightColor: effectColor,
+        MarketingBannerCountdownEnabled: z.boolean(),
+        MarketingBannerCountdownEndAt: z.number().int().nonnegative(),
+        MarketingBannerLinkURL: z.string().trim().max(2048),
+        MarketingBannerButtonText: z.string().trim().max(50),
+        MarketingBannerButtonColor: color,
+      })
+      .superRefine((values, context) => {
+        if (
+          values.GlobalBannerEnabled &&
+          values.GlobalBannerContent.trim().length === 0
+        ) {
+          context.addIssue({
+            code: 'custom',
+            path: ['GlobalBannerContent'],
+            message: t(
+              'Content is required when the global announcement banner is enabled'
             ),
-          GlobalBannerCountdownEnabled: z.boolean(),
-          GlobalBannerCountdownEndAt: z.number().int().nonnegative(),
-          GlobalBannerLinkURL: z.string().trim().max(2048),
-          GlobalBannerButtonText: z.string().trim().max(50),
-          GlobalBannerButtonColor: z
-            .string()
-            .regex(hexColorPattern, t('Colors must use a 6-digit hex value')),
-          MarketingBannerEnabled: z.boolean(),
-          MarketingBannerContent: z.string().max(300),
-          MarketingBannerBackgroundColor: z
-            .string()
-            .regex(hexColorPattern, t('Colors must use a 6-digit hex value')),
-          MarketingBannerTextColor: z
-            .string()
-            .regex(hexColorPattern, t('Colors must use a 6-digit hex value')),
-          MarketingBannerIcon: z
-            .string()
-            .refine(
-              (value) => [...value.trim()].length <= 100,
-              t('Custom banner characters must not exceed 100 characters')
-            ),
-          MarketingBannerCountdownEnabled: z.boolean(),
-          MarketingBannerCountdownEndAt: z.number().int().nonnegative(),
-          MarketingBannerLinkURL: z.string().trim().max(2048),
-          MarketingBannerButtonText: z.string().trim().max(50),
-          MarketingBannerButtonColor: z
-            .string()
-            .regex(hexColorPattern, t('Colors must use a 6-digit hex value')),
-        })
-        .superRefine((values, context) => {
-          if (
-            values.GlobalBannerEnabled &&
-            values.GlobalBannerContent.trim().length === 0
-          ) {
+          })
+        }
+        if (
+          values.GlobalBannerEnabled &&
+          values.GlobalBannerCountdownEnabled &&
+          values.GlobalBannerCountdownEndAt <= Date.now() / 1000
+        ) {
+          context.addIssue({
+            code: 'custom',
+            path: ['GlobalBannerCountdownEndAt'],
+            message: t('Countdown end time must be in the future'),
+          })
+        }
+        const globalLink = values.GlobalBannerLinkURL.trim()
+        if (globalLink) {
+          let validGlobalLink = /^\/(?!\/)/.test(globalLink)
+          if (!validGlobalLink) {
+            try {
+              const parsed = new URL(globalLink)
+              validGlobalLink =
+                parsed.protocol === 'http:' || parsed.protocol === 'https:'
+            } catch {
+              validGlobalLink = false
+            }
+          }
+          if (!validGlobalLink) {
             context.addIssue({
               code: 'custom',
-              path: ['GlobalBannerContent'],
-              message: t(
-                'Content is required when the global announcement banner is enabled'
-              ),
+              path: ['GlobalBannerLinkURL'],
+              message: t('Enter an HTTP(S) URL or a site path starting with /'),
             })
           }
-          if (
-            values.GlobalBannerEnabled &&
-            values.GlobalBannerCountdownEnabled &&
-            values.GlobalBannerCountdownEndAt <= Date.now() / 1000
-          ) {
+        }
+        const link = values.MarketingBannerLinkURL.trim()
+        if (link) {
+          let validLink = /^\/(?!\/)/.test(link)
+          if (!validLink) {
+            try {
+              const parsed = new URL(link)
+              validLink =
+                parsed.protocol === 'http:' || parsed.protocol === 'https:'
+            } catch {
+              validLink = false
+            }
+          }
+          if (!validLink) {
             context.addIssue({
               code: 'custom',
-              path: ['GlobalBannerCountdownEndAt'],
-              message: t('Countdown end time must be in the future'),
+              path: ['MarketingBannerLinkURL'],
+              message: t('Enter an HTTP(S) URL or a site path starting with /'),
             })
           }
-          const globalLink = values.GlobalBannerLinkURL.trim()
-          if (globalLink) {
-            let validGlobalLink = /^\/(?!\/)/.test(globalLink)
-            if (!validGlobalLink) {
-              try {
-                const parsed = new URL(globalLink)
-                validGlobalLink =
-                  parsed.protocol === 'http:' || parsed.protocol === 'https:'
-              } catch {
-                validGlobalLink = false
-              }
-            }
-            if (!validGlobalLink) {
-              context.addIssue({
-                code: 'custom',
-                path: ['GlobalBannerLinkURL'],
-                message: t(
-                  'Enter an HTTP(S) URL or a site path starting with /'
-                ),
-              })
-            }
-          }
-          const link = values.MarketingBannerLinkURL.trim()
-          if (link) {
-            let validLink = /^\/(?!\/)/.test(link)
-            if (!validLink) {
-              try {
-                const parsed = new URL(link)
-                validLink =
-                  parsed.protocol === 'http:' || parsed.protocol === 'https:'
-              } catch {
-                validLink = false
-              }
-            }
-            if (!validLink) {
-              context.addIssue({
-                code: 'custom',
-                path: ['MarketingBannerLinkURL'],
-                message: t(
-                  'Enter an HTTP(S) URL or a site path starting with /'
-                ),
-              })
-            }
-          }
-        }),
-    [t]
-  )
+        }
+      })
+  }, [t])
   const form = useForm<NoticeFormValues>({
     resolver: zodResolver(noticeSchema),
     defaultValues: props.defaultValues,
@@ -221,6 +248,36 @@ export function NoticeSection(props: NoticeSectionProps) {
         key: 'global_banner.icon',
         value: values.GlobalBannerIcon.trim(),
         previous: props.defaultValues.GlobalBannerIcon,
+      },
+      {
+        key: 'global_banner.effect_emoji_theme',
+        value: values.GlobalBannerEffectEmojiTheme,
+        previous: props.defaultValues.GlobalBannerEffectEmojiTheme,
+      },
+      {
+        key: 'global_banner.effect_emoji_density',
+        value: values.GlobalBannerEffectEmojiDensity,
+        previous: props.defaultValues.GlobalBannerEffectEmojiDensity,
+      },
+      {
+        key: 'global_banner.effect_preset',
+        value: values.GlobalBannerEffectPreset,
+        previous: props.defaultValues.GlobalBannerEffectPreset,
+      },
+      {
+        key: 'global_banner.effect_color',
+        value: values.GlobalBannerEffectColor.toUpperCase(),
+        previous: props.defaultValues.GlobalBannerEffectColor,
+      },
+      {
+        key: 'global_banner.effect_highlight_color',
+        value: values.GlobalBannerEffectHighlightColor.toUpperCase(),
+        previous: props.defaultValues.GlobalBannerEffectHighlightColor,
+      },
+      {
+        key: 'global_banner.effect_enabled',
+        value: values.GlobalBannerEffectEnabled,
+        previous: props.defaultValues.GlobalBannerEffectEnabled,
       },
       {
         key: 'global_banner.countdown_end_at',
@@ -266,6 +323,36 @@ export function NoticeSection(props: NoticeSectionProps) {
         key: 'marketing_banner.icon',
         value: values.MarketingBannerIcon.trim(),
         previous: props.defaultValues.MarketingBannerIcon,
+      },
+      {
+        key: 'marketing_banner.effect_emoji_theme',
+        value: values.MarketingBannerEffectEmojiTheme,
+        previous: props.defaultValues.MarketingBannerEffectEmojiTheme,
+      },
+      {
+        key: 'marketing_banner.effect_emoji_density',
+        value: values.MarketingBannerEffectEmojiDensity,
+        previous: props.defaultValues.MarketingBannerEffectEmojiDensity,
+      },
+      {
+        key: 'marketing_banner.effect_preset',
+        value: values.MarketingBannerEffectPreset,
+        previous: props.defaultValues.MarketingBannerEffectPreset,
+      },
+      {
+        key: 'marketing_banner.effect_color',
+        value: values.MarketingBannerEffectColor.toUpperCase(),
+        previous: props.defaultValues.MarketingBannerEffectColor,
+      },
+      {
+        key: 'marketing_banner.effect_highlight_color',
+        value: values.MarketingBannerEffectHighlightColor.toUpperCase(),
+        previous: props.defaultValues.MarketingBannerEffectHighlightColor,
+      },
+      {
+        key: 'marketing_banner.effect_enabled',
+        value: values.MarketingBannerEffectEnabled,
+        previous: props.defaultValues.MarketingBannerEffectEnabled,
       },
       {
         key: 'marketing_banner.link_url',
