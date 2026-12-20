@@ -3,6 +3,24 @@
 .vscode
 .zed
 .history
+
+# Dependency directories and package-manager caches
+node_modules/
+.bun/
+.pnpm-store/
+.yarn/cache/
+.yarn/unplugged/
+.yarn/install-state.gz
+/vendor/
+.venv/
+venv/
+__pycache__/
+
+# Local dependency runtimes
+.air/
+.codex-bun-runtime/
+.codex-paramiko/
+
 upload
 *.exe
 *.db
@@ -12,7 +30,6 @@ build
 *.db-wal
 logs
 web/dist
-web/node_modules
 .env
 one-api
 new-api
@@ -27,8 +44,6 @@ tiktoken_cache
 .claude
 .cursor
 
-electron/node_modules
-electron/dist
 /data/
 .gomodcache/
 .gocache-temp
@@ -44,3 +59,8 @@ relaykit/relayconvert/chat_responses_live_local_test.go
 service/openaicompat/chat_responses_live_local_test.go
 go.work
 go.work.sum
+
+# Local probes and connection helpers
+.codex-h3-probe/
+.codex-newapi-runtime.Dockerfile
+.codex-remote.py
