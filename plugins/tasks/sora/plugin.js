@@ -23,12 +23,14 @@ export const meta = {
     },
     // Requested output video dimensions.
     size: {
-      enum: ["720x1280", "1280x720", "1792x1024", "1024x1792"],
+      enum: ["720x1280", "1280x720", "1792x1024", "1024x1792", "1080x1920", "1920x1080"],
       enumLabels: {
         "720x1280": { en: "720x1280", zh: "720x1280" },
         "1280x720": { en: "1280x720", zh: "1280x720" },
         "1792x1024": { en: "1792x1024", zh: "1792x1024" },
         "1024x1792": { en: "1024x1792", zh: "1024x1792" },
+        "1080x1920": { en: "1080x1920", zh: "1080x1920" },
+        "1920x1080": { en: "1920x1080", zh: "1920x1080" },
       },
       description: { en: "Output video dimensions", zh: "输出视频尺寸" },
     },
@@ -125,11 +127,26 @@ export function parseSubmitResponse(ctx, resp) {
 }
 
 export function extractUsage(ctx) {
-  if (ctx.action === "remix") return {};
   const req = ctx.requestBody || {};
+  let metadata = req.metadata;
+  if (typeof metadata === "string") {
+    try {
+      metadata = JSON.parse(metadata);
+    } catch {
+      throw new Error("metadata must be a JSON object string");
+    }
+  }
+  const facts = {};
+  const resolution = trimmed(req.resolution || (metadata && metadata.resolution));
+  if (resolution) facts.resolution = resolution;
+  if (req.size) facts.size = req.size;
+  if (ctx.action === "remix") return facts;
   let seconds = Number(req.seconds || req.duration || 4);
   if (!Number.isFinite(seconds) || seconds <= 0) seconds = 4;
-  return { seconds: Math.min(seconds, 3600), size: req.size || "720x1280" };
+  facts.seconds = Math.min(seconds, 3600);
+  facts.size = req.size || "720x1280";
+  if (ctx.usagePurpose === "billing_ratios" && ["1792x1024", "1024x1792"].includes(facts.size)) facts["resolution-large"] = 1.666667;
+  return facts;
 }
 
 export function extractUsageOnComplete(task, taskResult, body) {
@@ -137,7 +154,7 @@ export function extractUsageOnComplete(task, taskResult, body) {
   const seconds = Number((body || {}).seconds || (body || {}).duration || 0);
   if (Number.isFinite(seconds) && seconds > 0) facts.seconds = Math.min(seconds, 3600);
   const size = trimmed((body || {}).size);
-  if (["720x1280", "1280x720", "1792x1024", "1024x1792"].includes(size)) facts.size = size;
+  if (meta.usageSchema.size.enum.includes(size)) facts.size = size;
   return facts;
 }
 
@@ -151,15 +168,23 @@ export function parseTaskResult(ctx, body) {
     pending: "QUEUED",
     processing: "IN_PROGRESS",
     in_progress: "IN_PROGRESS",
-    completed: "SUCCESS",
+    pending_confirmation: "IN_PROGRESS",
+    completed: body.video_available === false ? "IN_PROGRESS" : "SUCCESS",
     failed: "FAILURE",
     cancelled: "FAILURE",
+    canceled: "FAILURE",
   };
+  // Some compatible video backends report a transient unknown state before
+  // rendering starts. Only a valid Minimax H3 envelope qualifies.
+  if (body.status === "unknown" && body.model === "minimax_h3" && (body.id || body.task_id) && body.error == null) return { status: "IN_PROGRESS" };
   const mapped = statuses[body.status];
   const result = { status: mapped || "UNKNOWN" };
   if (!mapped) result.reason = "unrecognized status: " + String(body.status || "");
   if (body.progress > 0 && body.progress < 100) result.progress = body.progress + "%";
-  if (result.status === "FAILURE") result.reason = body.error && body.error.message ? body.error.message : "task failed";
+  if (result.status === "FAILURE") {
+    const error = body.error || {};
+    result.reason = trimmed(typeof error === "string" ? error : error.message || error.code) || "task failed";
+  }
   return result;
 }
 

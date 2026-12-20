@@ -957,8 +957,15 @@ export function extractUsage(ctx) {
   const req = ctx.requestBody || {};
   const metadata = req.vendorBody || req.metadata || {};
   if (ctx.usagePurpose === "billing_ratios") {
-    const ratio = videoInputRatio(ctx.upstreamModel || ctx.model, metadata.resolution, metadata.content);
-    return ratio === 1 ? null : { video_input_ratio: ratio };
+    // A configured resolution price replaces only the resolution component,
+    // retaining the input-video discount at that same resolution.
+    const model = ctx.upstreamModel || ctx.model;
+    const base = videoInputRatio(model, metadata.resolution, []);
+    const ratio = videoInputRatio(model, metadata.resolution, metadata.content);
+    const ratios = {};
+    if (base !== 1) ratios["resolution-price"] = base;
+    if (ratio !== base) ratios.video_input_ratio = ratio / base;
+    return Object.keys(ratios).length ? ratios : null;
   }
   const profile = videoProfile(ctx);
   // A missing duration or -1 (the model picks the length; Seedance 2.5

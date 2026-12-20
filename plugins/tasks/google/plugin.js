@@ -271,7 +271,13 @@ export function extractUsage(ctx) {
   let seconds = Number(req.duration);
   if (!Number.isFinite(seconds) || seconds <= 0) seconds = 8;
   const resolution = String(metadata.resolution || resolutionForSize(req.size) || "720p").toLowerCase();
-  return { seconds: seconds, resolution: resolution };
+  const facts = { seconds: seconds, resolution: resolution };
+  if (ctx.usagePurpose === "billing_ratios" && facts.resolution === "4k") {
+    const model = String(ctx.upstreamModel || ctx.model || "");
+    if (model.includes("3.1-fast-generate")) facts["resolution-4k"] = 2.333333;
+    else if (model.includes("3.1")) facts["resolution-4k"] = 1.5;
+  }
+  return facts;
 }
 
 export function extractUsageOnComplete() {

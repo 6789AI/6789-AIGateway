@@ -55,7 +55,7 @@ func TestAlibabaResponsesProtocol(t *testing.T) {
 			require.True(t, covered[name], name)
 			schema, examples := plugin.Meta.UsageForModel(name)
 			assert.Empty(t, examples)
-			isImage := strings.Contains(name, "-image") || strings.Contains(name, "-t2i") || strings.Contains(name, "-i2i")
+			isImage := name == "wanx-v1" || strings.Contains(name, "-image") || strings.Contains(name, "-t2i") || strings.Contains(name, "-i2i")
 			switch {
 			case strings.HasPrefix(name, "qwen-image-3.0"):
 				assert.ElementsMatch(t, []string{"image_count", "output_image_type", "input_image_count"}, keysOf(schema), name)

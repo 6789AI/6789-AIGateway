@@ -24,8 +24,8 @@ const OMNI_USAGE_SCHEMA = {
   },
 };
 // Input and text output are only known on completion, which reports them.
-function omniUsageFacts(seconds, resolution) {
-  return { input_tokens: 0, output_tokens: 0, video_tokens: seconds * OMNI_VIDEO_TOKENS_PER_SECOND[resolution] };
+function omniUsageFacts(seconds, outputResolution) {
+  return { input_tokens: 0, output_tokens: 0, video_tokens: seconds * OMNI_VIDEO_TOKENS_PER_SECOND[outputResolution] };
 }
 
 export const meta = {
@@ -469,11 +469,17 @@ export function extractUsage(ctx) {
   const req = ctx.requestBody || {};
   const metadata = req.metadata || {};
   if (omniModel(ctx)) return omniUsageFacts(omniDuration(req), omniResolution(req));
-  return {
+  const facts = {
     seconds: duration(req),
     resolution: String(metadata.resolution || resolution(req.size) || "720p").toLowerCase(),
     generate_audio: metadata.generateAudio !== false,
   };
+  if (ctx.usagePurpose === "billing_ratios" && facts.resolution === "4k") {
+    const model = String(ctx.upstreamModel || ctx.model || "");
+    if (model.includes("3.1-fast-generate")) facts["resolution-4k"] = 2.333333;
+    else if (model.includes("3.1")) facts["resolution-4k"] = 1.5;
+  }
+  return facts;
 }
 // Facts Vertex does not report are omitted so the host keeps the submit estimate.
 export function extractUsageOnComplete(ctx, _result, body) {

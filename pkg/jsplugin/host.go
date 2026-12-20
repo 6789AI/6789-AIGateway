@@ -27,6 +27,8 @@ var reservedRouteNamespaces = []string{
 	"/register",
 	"/reset",
 	"/privacy-policy",
+	"/redemption-topup",
+	"/troubleshooting",
 	"/user-agreement",
 	"/about",
 	"/pricing",

@@ -163,7 +163,13 @@ func TestBuiltInTaskPluginResponsesAndUsageContracts(t *testing.T) {
 	}
 	// Every other directory holds a request processing plugin, which has no
 	// task part.
-	allKeys := slices.Concat(expectedKeys, slices.Collect(maps.Keys(requestPluginHooks)))
+	var gatewayKeys = []string{"fluxport", "fluxport_video", "tripo3d", "async_image_new_api"}
+	for _, key := range gatewayKeys {
+		plugin, found := generation.Get(key)
+		require.True(t, found, key)
+		assert.Empty(t, plugin.Meta.ChannelTypes, "opt-in plugins must not take over other channels")
+	}
+	allKeys := slices.Concat(expectedKeys, gatewayKeys, slices.Collect(maps.Keys(requestPluginHooks)))
 	slices.Sort(allKeys)
 	assert.Equal(t, allKeys, actualKeys)
 

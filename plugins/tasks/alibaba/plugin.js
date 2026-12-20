@@ -62,6 +62,7 @@ const IMAGE_MODELS = {
   "wanx2.1-t2i-turbo": "legacy",
   "wanx2.1-t2i-plus": "legacy",
   "wanx2.0-t2i-turbo": "legacy",
+  "wanx-v1": "legacy",
   "wan2.5-i2i-preview": "legacy_edit",
   "wanx2.1-imageedit": "legacy_imageedit",
   "qwen-image": "qwen",
@@ -271,6 +272,7 @@ export const meta = {
     "wanx2.1-t2i-turbo",
     "wanx2.1-t2i-plus",
     "wanx2.0-t2i-turbo",
+    "wanx-v1",
     "wan2.5-i2i-preview",
     "wanx2.1-imageedit",
     "qwen-image",
@@ -343,7 +345,7 @@ export const meta = {
       method: "POST",
       path: "/ali/api/v1/services/aigc/text2image/image-synthesis",
       type: "submit",
-      models: ["wan2.5-t2i-preview", "wan2.2-t2i-flash", "wan2.2-t2i-plus", "wanx2.1-t2i-turbo", "wanx2.1-t2i-plus", "wanx2.0-t2i-turbo"],
+      models: ["wan2.5-t2i-preview", "wan2.2-t2i-flash", "wan2.2-t2i-plus", "wanx2.1-t2i-turbo", "wanx2.1-t2i-plus", "wanx2.0-t2i-turbo", "wanx-v1"],
       decode: "createImageTask",
       render: "taskCreated",
     },
@@ -351,7 +353,7 @@ export const meta = {
       method: "POST",
       path: "/api/v1/services/aigc/text2image/image-synthesis",
       type: "submit",
-      models: ["wan2.5-t2i-preview", "wan2.2-t2i-flash", "wan2.2-t2i-plus", "wanx2.1-t2i-turbo", "wanx2.1-t2i-plus", "wanx2.0-t2i-turbo"],
+      models: ["wan2.5-t2i-preview", "wan2.2-t2i-flash", "wan2.2-t2i-plus", "wanx2.1-t2i-turbo", "wanx2.1-t2i-plus", "wanx2.0-t2i-turbo", "wanx-v1"],
       decode: "createImageTask",
       render: "taskCreated",
     },
@@ -1275,7 +1277,7 @@ export function extractUsageOnComplete(task, taskResult, body) {
 }
 
 export function buildQueryRequest(ctx) {
-  return { url: apiRoot(ctx) + "/api/v1/tasks/" + ctx.taskId, method: "GET", headers: { Authorization: "Bearer " + ctx.apiKey } };
+  return { url: apiRoot(ctx) + "/api/v1/tasks/" + encodeURIComponent(ctx.taskId), method: "GET", headers: { Authorization: "Bearer " + ctx.apiKey } };
 }
 
 export function parseTaskResult(ctx, body) {
