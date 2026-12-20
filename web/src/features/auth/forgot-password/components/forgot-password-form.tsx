@@ -24,7 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import type { z } from 'zod'
 
-import { Turnstile } from '@/components/turnstile'
+import { BotProtectionWidget } from '@/components/bot-protection'
 import { Button } from '@/components/ui/button'
 import {
   Form,
@@ -40,7 +40,7 @@ import {
   forgotPasswordFormSchema,
   PASSWORD_RESET_COUNTDOWN,
 } from '@/features/auth/constants'
-import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
+import { useBotProtection } from '@/features/auth/hooks/use-bot-protection'
 import { useCountdown } from '@/hooks/use-countdown'
 import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
@@ -54,13 +54,7 @@ export function ForgotPasswordForm({
   const { t } = useTranslation()
   const [isLoading, setIsLoading] = useState(false)
 
-  const {
-    isTurnstileEnabled,
-    turnstileReady,
-    turnstileWidgetKey,
-    turnstileProps,
-    consumeTurnstileToken,
-  } = useTurnstile()
+  const botProtection = useBotProtection('password_reset')
   const {
     secondsLeft,
     isActive,
@@ -71,15 +65,16 @@ export function ForgotPasswordForm({
     resolver: zodResolver(forgotPasswordFormSchema),
     defaultValues: { email: '' },
   })
+  const botProtectionReady =
+    !botProtection.isEnabled || Boolean(botProtection.proof)
 
   async function onSubmit(data: z.infer<typeof forgotPasswordFormSchema>) {
-    if (isLoading || isActive) return
-    const turnstileToken = consumeTurnstileToken()
-    if (turnstileToken === null) return
+    if (isLoading || isActive || !botProtection.validate()) return
+    botProtection.consumeProof()
 
     setIsLoading(true)
     try {
-      const res = await sendPasswordResetEmail(data.email, turnstileToken)
+      const res = await sendPasswordResetEmail(data.email, botProtection.proof)
       if (res?.success) {
         form.reset()
         startCountdown()
@@ -124,7 +119,7 @@ export function ForgotPasswordForm({
         <Button
           type='submit'
           className='mt-2'
-          disabled={isLoading || isActive || !turnstileReady}
+          disabled={isLoading || isActive || !botProtectionReady}
         >
           {isActive
             ? t('Resend ({{seconds}}s)', { seconds: secondsLeft })
@@ -132,9 +127,16 @@ export function ForgotPasswordForm({
           {isLoading ? <Loader2 className='animate-spin' /> : <ArrowRight />}
         </Button>
 
-        {isTurnstileEnabled && (
+        {botProtection.isEnabled && (
           <div className='mt-2'>
-            <Turnstile key={turnstileWidgetKey} {...turnstileProps} />
+            <BotProtectionWidget
+              key={botProtection.widgetKey}
+              provider={botProtection.provider}
+              siteKey={botProtection.siteKey}
+              capAPIEndpoint={botProtection.capAPIEndpoint}
+              onVerify={botProtection.setProof}
+              onExpire={botProtection.clearProof}
+            />
           </div>
         )}
       </form>

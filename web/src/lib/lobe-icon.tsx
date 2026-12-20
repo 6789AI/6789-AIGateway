@@ -26,6 +26,7 @@ For commercial licensing, please contact support@quantumnous.com
  * - Size parameter: getLobeIcon("OpenAI", 20)
  */
 import { toc } from '@lobehub/icons/es/toc'
+import TripoColor from '@lobehub/icons/es/Tripo/components/Color.js'
 import {
   lazy,
   Suspense,
@@ -35,8 +36,12 @@ import {
 } from 'react'
 
 import sglangLogo from '@/assets/brand-icons/sglang.svg'
+import { IconMuse } from '@/assets/custom/icon-muse'
+import { IconSandAI } from '@/assets/custom/icon-sandai'
 import { IconSub2api } from '@/assets/custom/icon-sub2api'
 import { IconWan } from '@/assets/custom/icon-wan'
+
+import { magi2ModelPattern, tripoModelPattern } from './model-provider'
 
 const CUSTOM_ICONS: Record<string, ComponentType<{ size?: number }>> = {
   SGLang: (props) => (
@@ -49,8 +54,32 @@ const CUSTOM_ICONS: Record<string, ComponentType<{ size?: number }>> = {
       className='object-contain'
     />
   ),
+  Muse: IconMuse,
+  SandAI: IconSandAI,
+  Tripo3D: TripoColor,
   Sub2API: IconSub2api,
   Wan: IconWan,
+}
+
+export const builtInIconKeys = Object.keys(CUSTOM_ICONS)
+
+// Resolve dotted brand names before parsing Lobe icon variants.
+const sandAIIcon =
+  /^(?:三呆(?:科技)?|sand[. -]?ai)(?:$|\.(?:Color|Avatar)(?:\.|$))/i
+
+export function getBuiltInIconKey(
+  name?: string
+): keyof typeof CUSTOM_ICONS | undefined {
+  const value = name?.trim()
+  if (!value) return
+  if (sandAIIcon.test(value) || magi2ModelPattern.test(value)) {
+    return 'SandAI'
+  }
+  if (tripoModelPattern.test(value)) return 'Tripo3D'
+  const base = value.split('.')[0]
+  if (Object.hasOwn(CUSTOM_ICONS, base)) {
+    return base as keyof typeof CUSTOM_ICONS
+  }
 }
 
 const ICON_METADATA = new Map(toc.map((icon) => [icon.id, icon]))
@@ -138,8 +167,13 @@ export function getLobeIcon(
 
   const segments = trimmedName.split('.')
   const baseKey = segments[0]
-  const CustomIcon = CUSTOM_ICONS[baseKey]
-  if (CustomIcon) return <CustomIcon size={size} />
+  const alias = getBuiltInIconKey(trimmedName)
+  const CustomIcon = CUSTOM_ICONS[alias ?? baseKey]
+  if (CustomIcon) {
+    const customSize = segments.find((segment) => segment.startsWith('size='))
+    const override = customSize ? parseValue(customSize.slice(5)) : undefined
+    return <CustomIcon size={typeof override === 'number' ? override : size} />
+  }
 
   const metadata = ICON_METADATA.get(baseKey)
   if (!metadata) return fallback

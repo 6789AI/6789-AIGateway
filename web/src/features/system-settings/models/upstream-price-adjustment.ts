@@ -44,11 +44,48 @@ export function adjustSyncPrice(
     return { error: 'A valid site exchange rate is required.' }
   }
   const adjusted = { ...values }
+  if (values.video_resolution_prices) {
+    adjusted.video_resolution_prices = {}
+    for (const [tier, amount] of Object.entries(
+      values.video_resolution_prices
+    )) {
+      const price = adjustPriceAmount(amount, mode, rate)
+      if (price === null) {
+        return { error: 'The adjusted price is outside the supported range.' }
+      }
+      adjusted.video_resolution_prices[tier] = price
+    }
+  }
+  if (values.price_schedules) {
+    adjusted.price_schedules = []
+    for (const schedule of values.price_schedules) {
+      if (
+        schedule.price === undefined ||
+        schedule.adjustment_type === 'discount'
+      ) {
+        adjusted.price_schedules.push(schedule)
+        continue
+      }
+      const price = adjustPriceAmount(schedule.price, mode, rate)
+      if (price === null) {
+        return { error: 'The adjusted price is outside the supported range.' }
+      }
+      adjusted.price_schedules.push({ ...schedule, price })
+    }
+  }
   if (values.billing_mode !== 'tiered_expr') {
     const field =
       typeof values.model_price === 'number' ? 'model_price' : 'model_ratio'
     const amount = values[field]
-    if (typeof amount !== 'number') return { error: 'Unset price' }
+    if (typeof amount !== 'number') {
+      if (
+        adjusted.video_resolution_prices ||
+        adjusted.price_schedules?.length
+      ) {
+        return { values: adjusted }
+      }
+      return { error: 'Unset price' }
+    }
     const price = adjustPriceAmount(amount, mode, rate)
     if (price === null) {
       return { error: 'The adjusted price is outside the supported range.' }

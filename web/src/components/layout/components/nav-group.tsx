@@ -46,7 +46,10 @@ import {
   SidebarMenuSubItem,
   useSidebar,
 } from '@/components/ui/sidebar'
+import type { SidebarNavColors } from '@/lib/navigation-colors'
+import { cn } from '@/lib/utils'
 
+import { NAV_ITEM_TONE_CLASS_NAMES } from '../lib/nav-item-tone'
 import { checkIsActive } from '../lib/url-utils'
 import type {
   NavCollapsible,
@@ -60,14 +63,24 @@ import { ChatPresetsItem } from './chat-presets-item'
  * Sidebar navigation group component
  * Renders a group of navigation items, supporting regular links and collapsible submenus
  */
-export function NavGroup({ title, items }: NavGroupProps) {
+export function NavGroup({
+  title,
+  hasCustomTitle,
+  items,
+  colors = {},
+}: NavGroupProps & { colors?: SidebarNavColors }) {
   const { state, isMobile } = useSidebar()
   const href = useLocation({ select: (location) => location.href })
 
   return (
     <SidebarGroup className='px-2 py-1'>
-      <SidebarGroupLabel className='text-muted-foreground/70 px-2 text-[11px] font-medium tracking-wider uppercase'>
-        {title}
+      <SidebarGroupLabel className='text-muted-foreground/70 px-2 text-[11px] font-medium tracking-wider'>
+        <span
+          className={cn('truncate', !hasCustomTitle && 'uppercase')}
+          title={title}
+        >
+          {title}
+        </span>
       </SidebarGroupLabel>
       <SidebarMenu>
         {items.map((item) => {
@@ -75,13 +88,24 @@ export function NavGroup({ title, items }: NavGroupProps) {
 
           // Special handling: dynamic chat presets list
           if (item.type === 'chat-presets') {
-            return <ChatPresetsItem key={key} item={item as NavChatPresets} />
+            return (
+              <ChatPresetsItem
+                key={key}
+                item={item as NavChatPresets}
+                color={colors['chat-presets']}
+              />
+            )
           }
 
           // If no sub-items, render regular link
           if (!item.items) {
             return (
-              <SidebarMenuLink key={key} item={item as NavLink} href={href} />
+              <SidebarMenuLink
+                key={item.customLinkKey ?? key}
+                item={item}
+                href={href}
+                color={colors[item.url ?? '']}
+              />
             )
           }
 
@@ -92,6 +116,7 @@ export function NavGroup({ title, items }: NavGroupProps) {
                 key={key}
                 item={item as NavCollapsible}
                 href={href}
+                colors={colors}
               />
             )
           }
@@ -102,6 +127,7 @@ export function NavGroup({ title, items }: NavGroupProps) {
               key={key}
               item={item as NavCollapsible}
               href={href}
+              colors={colors}
             />
           )
         })}
@@ -120,19 +146,40 @@ function NavBadge({ children }: { children: ReactNode }) {
 /**
  * Sidebar menu link item
  */
-function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
+function SidebarMenuLink({
+  item,
+  href,
+  color,
+}: {
+  item: NavLink
+  href: string
+  color?: string
+}) {
   const { isMobile, setOpenMobile } = useSidebar()
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
         isActive={checkIsActive(href, item)}
         tooltip={item.title}
+        className={cn(
+          item.tone ? NAV_ITEM_TONE_CLASS_NAMES[item.tone] : undefined
+        )}
+        style={color ? { color } : undefined}
         render={
-          <Link
-            to={item.url}
-            preload={isMobile ? false : undefined}
-            onClick={() => setOpenMobile(false)}
-          />
+          item.externalUrl || item.customLinkKey ? (
+            <a
+              href={item.externalUrl ?? item.url}
+              target={item.externalUrl ? '_blank' : undefined}
+              rel={item.externalUrl ? 'noopener noreferrer' : undefined}
+              onClick={() => setOpenMobile(false)}
+            />
+          ) : (
+            <Link
+              to={item.url}
+              preload={isMobile ? false : undefined}
+              onClick={() => setOpenMobile(false)}
+            />
+          )
         }
       >
         {item.icon && <item.icon className='shrink-0' />}
@@ -149,9 +196,11 @@ function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
 function SidebarMenuCollapsible({
   item,
   href,
+  colors,
 }: {
   item: NavCollapsible
   href: string
+  colors: SidebarNavColors
 }) {
   const { isMobile, setOpenMobile } = useSidebar()
   // 检查当前路径是否匹配子菜单项
@@ -189,6 +238,11 @@ function SidebarMenuCollapsible({
             <SidebarMenuSubItem key={subItem.title}>
               <SidebarMenuSubButton
                 isActive={checkIsActive(href, subItem)}
+                style={
+                  colors[subItem.url ?? '']
+                    ? { color: colors[subItem.url ?? ''] }
+                    : undefined
+                }
                 render={
                   <Link
                     to={subItem.url}
@@ -215,9 +269,11 @@ function SidebarMenuCollapsible({
 function SidebarMenuCollapsedDropdown({
   item,
   href,
+  colors,
 }: {
   item: NavCollapsible
   href: string
+  colors: SidebarNavColors
 }) {
   return (
     <SidebarMenuItem>
@@ -245,6 +301,11 @@ function SidebarMenuCollapsedDropdown({
             {item.items.map((sub) => (
               <DropdownMenuItem
                 key={`${sub.title}-${sub.url}`}
+                style={
+                  colors[sub.url ?? '']
+                    ? { color: colors[sub.url ?? ''] }
+                    : undefined
+                }
                 render={
                   <Link
                     to={sub.url}

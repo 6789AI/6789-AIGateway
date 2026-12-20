@@ -129,6 +129,9 @@ export interface ChannelSettings {
 
 export interface ChannelOtherSettings {
   azure_responses_version?: string
+  async_image_enabled?: boolean
+  async_image_provider?: 'ali' | 'new_api' | 'fluxport' | string
+  video_protocol?: 'openai' | 'fluxport' | string
   vertex_key_type?: 'json' | 'api_key'
   vertex_project_id?: string
   vertex_api_version?: 'v1' | 'v1beta1'

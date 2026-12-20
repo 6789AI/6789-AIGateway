@@ -44,6 +44,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { formatCurrencyFromUSD } from '@/lib/currency'
 import { formatNumber } from '@/lib/format'
@@ -81,15 +82,20 @@ export function BillingHistoryDialog({
   } = useBillingHistory()
 
   const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
+  const [grantAffiliateRebate, setGrantAffiliateRebate] = useState(true)
   const { copyToClipboard, copiedText } = useCopyToClipboard({ notify: false })
 
   const totalPages = Math.ceil(total / pageSize)
 
   const handleConfirmComplete = async () => {
     if (confirmTradeNo) {
-      const success = await handleCompleteOrder(confirmTradeNo)
+      const success = await handleCompleteOrder(
+        confirmTradeNo,
+        grantAffiliateRebate
+      )
       if (success) {
         setConfirmTradeNo(null)
+        setGrantAffiliateRebate(true)
       }
     }
   }
@@ -271,7 +277,10 @@ export function BillingHistoryDialog({
                           <Button
                             size='sm'
                             variant='outline'
-                            onClick={() => setConfirmTradeNo(record.trade_no)}
+                            onClick={() => {
+                              setGrantAffiliateRebate(true)
+                              setConfirmTradeNo(record.trade_no)
+                            }}
                             disabled={completing}
                           >
                             {t('Complete Order')}
@@ -325,7 +334,12 @@ export function BillingHistoryDialog({
       {/* Confirm Complete Order Dialog */}
       <AlertDialog
         open={!!confirmTradeNo}
-        onOpenChange={(open) => !open && setConfirmTradeNo(null)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !completing) {
+            setConfirmTradeNo(null)
+            setGrantAffiliateRebate(true)
+          }
+        }}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -336,6 +350,24 @@ export function BillingHistoryDialog({
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <div className='flex items-center justify-between gap-4 py-1'>
+            <div className='flex min-w-0 flex-col gap-0.5'>
+              <Label htmlFor='grant-affiliate-rebate'>
+                {t('Grant referral rebate')}
+              </Label>
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'Applies the current global rebate settings when this order is completed.'
+                )}
+              </p>
+            </div>
+            <Switch
+              id='grant-affiliate-rebate'
+              checked={grantAffiliateRebate}
+              onCheckedChange={setGrantAffiliateRebate}
+              disabled={completing}
+            />
+          </div>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={completing}>
               {t('Cancel')}

@@ -39,8 +39,21 @@ import { BotProtectionSection } from '../bot-protection-section'
 
 const defaults = {
   TurnstileCheckEnabled: false,
+  BotProtectionProvider: 'turnstile' as const,
+  BotProtectionLoginEnabled: true,
+  BotProtectionRegisterEnabled: true,
+  BotProtectionEmailVerificationEnabled: true,
+  BotProtectionPasswordResetEnabled: true,
+  BotProtectionCheckinEnabled: true,
   TurnstileSiteKey: '',
   TurnstileSecretKey: '',
+  ReCaptchaSiteKey: '',
+  ReCaptchaSecretKey: '',
+  GeeTestCaptchaId: '',
+  GeeTestSecretKey: '',
+  CapServerURL: '',
+  CapSiteKey: '',
+  CapSecretKey: '',
 }
 
 let testI18n: i18n
@@ -56,7 +69,15 @@ function Fixture() {
       <QueryClientProvider client={client}>
         <div ref={setContainer} />
         <SettingsPageProvider actionsContainer={container}>
-          <BotProtectionSection defaultValues={defaults} />
+          <BotProtectionSection
+            defaultValues={defaults}
+            secretConfigured={{
+              turnstile: false,
+              recaptcha: false,
+              geetest_v4: false,
+              cap: false,
+            }}
+          />
         </SettingsPageProvider>
       </QueryClientProvider>
     </I18nextProvider>
@@ -99,7 +120,9 @@ describe('Bot Protection settings saves', () => {
       'site-key'
     )
     await user.type(screen.getByLabelText('Secret Key'), 'secret-key')
-    await user.click(screen.getByRole('switch', { name: 'Enable Turnstile' }))
+    await user.click(
+      screen.getByRole('switch', { name: 'Enable bot protection' })
+    )
     await user.click(screen.getByRole('button', { name: 'Save Changes' }))
 
     await waitFor(() => expect(put).toHaveBeenCalledTimes(3))

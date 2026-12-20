@@ -45,6 +45,7 @@ import {
 import type { User } from '../types'
 import { DataTableRowActions } from './data-table-row-actions'
 import { UserQuotaCell } from './user-quota-cell'
+import { UserStatusIndicator } from './user-status-indicator'
 
 export function useUsersColumns(): ColumnDef<User>[] {
   const { t } = useTranslation()
@@ -81,12 +82,18 @@ export function useUsersColumns(): ColumnDef<User>[] {
       {
         accessorKey: 'id',
         header: t('ID'),
-        cell: ({ row }) => {
+        cell: ({ row, table }) => {
           return (
-            <TableId
-              value={row.getValue('id') as number}
-              className='w-[60px] [font-family:inherit] text-sm'
-            />
+            <div className='flex w-fit items-center gap-1'>
+              <TableId
+                value={row.getValue('id') as number}
+                className='w-[60px] [font-family:inherit] text-sm'
+              />
+              {!table.getColumn('status')?.getIsVisible() &&
+                !table.getColumn('username')?.getIsVisible() && (
+                  <UserStatusIndicator user={row.original} />
+                )}
+            </div>
           )
         },
         size: 80,
@@ -95,7 +102,7 @@ export function useUsersColumns(): ColumnDef<User>[] {
       {
         accessorKey: 'username',
         header: t('Username'),
-        cell: ({ row }) => {
+        cell: ({ row, table }) => {
           const username = row.getValue('username') as string
           const displayName = row.original.display_name
           const remark = row.original.remark
@@ -106,6 +113,9 @@ export function useUsersColumns(): ColumnDef<User>[] {
                 <LongText className='max-w-[140px] text-sm font-normal'>
                   {username}
                 </LongText>
+                {!table.getColumn('status')?.getIsVisible() && (
+                  <UserStatusIndicator user={row.original} />
+                )}
                 {remark && (
                   <Tooltip>
                     <TooltipTrigger
@@ -136,9 +146,24 @@ export function useUsersColumns(): ColumnDef<User>[] {
             </div>
           )
         },
-        enableHiding: false,
         size: 220,
         meta: { mobileTitle: true },
+      },
+      {
+        accessorKey: 'email',
+        header: t('Email'),
+        cell: ({ row }) => {
+          const email = row.getValue('email') as string | undefined
+
+          return email ? (
+            <LongText className='max-w-[240px] text-sm'>{email}</LongText>
+          ) : (
+            <span className='text-muted-foreground text-sm'>-</span>
+          )
+        },
+        enableSorting: false,
+        size: 260,
+        meta: { mobileOrder: 25 },
       },
       {
         accessorKey: 'status',

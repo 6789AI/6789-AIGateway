@@ -18,7 +18,37 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import * as z from 'zod'
 
-export const createEmailSchema = (t: (key: string) => string) =>
+export type EmailSenderProvider = 'smtp' | 'bt_mail'
+export type SmtpSecurityMode = 'none' | 'ssl_tls' | 'starttls'
+
+export function getSmtpSecurityMode(values: {
+  SMTPSSLEnabled: boolean
+  SMTPStartTLSEnabled: boolean
+}): SmtpSecurityMode {
+  if (values.SMTPSSLEnabled) return 'ssl_tls'
+  if (values.SMTPStartTLSEnabled) return 'starttls'
+  return 'none'
+}
+
+function isHTTPURL(value: string): boolean {
+  try {
+    const parsed = new URL(value)
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      parsed.username === '' &&
+      parsed.password === '' &&
+      parsed.search === '' &&
+      parsed.hash === ''
+    )
+  } catch {
+    return false
+  }
+}
+
+export const createEmailSchema = (
+  t: (key: string) => string,
+  btMailPasswordConfigured = false
+) =>
   z
     .object({
       EmailProvider: z.enum(['smtp', 'resend']),
@@ -26,6 +56,12 @@ export const createEmailSchema = (t: (key: string) => string) =>
       ResendKeyConfigured: z.boolean(),
       ResendFrom: z.string(),
       ResendSenderName: z.string(),
+      EmailSenderProvider: z.enum(['smtp', 'bt_mail']),
+      SMTPFromName: z.string(),
+      BTMailAPIURL: z.string(),
+      BTMailFromName: z.string(),
+      BTMailFrom: z.string(),
+      BTMailPassword: z.string(),
       SMTPServer: z.string(),
       SMTPPort: z.string(),
       SMTPAccount: z.string(),
@@ -72,6 +108,65 @@ export const createEmailSchema = (t: (key: string) => string) =>
         }
         return
       }
+      const nameField =
+        values.EmailSenderProvider === 'bt_mail'
+          ? 'BTMailFromName'
+          : 'SMTPFromName'
+      if (
+        /[\r\n]/.test(values[nameField]) ||
+        values[nameField].includes('\0')
+      ) {
+        context.addIssue({
+          code: 'custom',
+          path: [nameField],
+          message: t(
+            'Sender name must not contain line breaks or null characters'
+          ),
+        })
+      }
+      if (values.EmailSenderProvider === 'bt_mail') {
+        const apiURL = values.BTMailAPIURL.trim()
+        if (!apiURL) {
+          context.addIssue({
+            code: 'custom',
+            path: ['BTMailAPIURL'],
+            message: t('BT Mail API URL is required'),
+          })
+        } else if (!isHTTPURL(apiURL)) {
+          context.addIssue({
+            code: 'custom',
+            path: ['BTMailAPIURL'],
+            message: t('Enter a valid HTTP or HTTPS URL'),
+          })
+        }
+
+        if (!values.BTMailFrom.trim()) {
+          context.addIssue({
+            code: 'custom',
+            path: ['BTMailFrom'],
+            message: t('Sender email is required'),
+          })
+        }
+        if (!btMailPasswordConfigured && !values.BTMailPassword.trim()) {
+          context.addIssue({
+            code: 'custom',
+            path: ['BTMailPassword'],
+            message: t('Mailbox password is required'),
+          })
+        }
+
+        if (
+          values.BTMailFrom.trim() &&
+          !/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(values.BTMailFrom.trim())
+        ) {
+          context.addIssue({
+            code: 'custom',
+            path: ['BTMailFrom'],
+            message: t('Enter a valid sender email address'),
+          })
+        }
+        return
+      }
       const port = values.SMTPPort.trim()
       if (
         port &&
@@ -104,4 +199,80 @@ export function parseResendSender(value: string) {
     name = name.slice(1, -1).replaceAll(/\\(.)/g, '$1')
   }
   return { ResendFrom: named[2].trim(), ResendSenderName: name }
+}
+export type EmailOptionUpdate = {
+  key: keyof EmailFormValues
+  value: string | boolean
+}
+
+function normalizeEmailFormValues(values: EmailFormValues): EmailFormValues {
+  const securityMode = getSmtpSecurityMode(values)
+  return {
+    ...values,
+    SMTPServer: values.SMTPServer.trim(),
+    SMTPPort: values.SMTPPort.trim(),
+    SMTPAccount: values.SMTPAccount.trim(),
+    SMTPFromName: values.SMTPFromName.trim(),
+    SMTPFrom: values.SMTPFrom.trim(),
+    SMTPToken: values.SMTPToken.trim(),
+    SMTPSSLEnabled: securityMode === 'ssl_tls',
+    SMTPStartTLSEnabled: securityMode === 'starttls',
+    SMTPInsecureSkipVerify: values.SMTPInsecureSkipVerify,
+    SMTPForceAuthLogin: values.SMTPForceAuthLogin,
+    BTMailAPIURL: values.BTMailAPIURL.trim(),
+    BTMailFromName: values.BTMailFromName.trim(),
+    BTMailFrom: values.BTMailFrom.trim(),
+    BTMailPassword: values.BTMailPassword.trim(),
+  }
+}
+
+export function buildEmailOptionUpdates(
+  values: EmailFormValues,
+  initialValues: EmailFormValues
+): EmailOptionUpdate[] {
+  const sanitized = normalizeEmailFormValues(values)
+  const initial = normalizeEmailFormValues(initialValues)
+  const configKeys: Array<
+    Exclude<keyof EmailFormValues, 'EmailSenderProvider'>
+  > = [
+    'SMTPServer',
+    'SMTPPort',
+    'SMTPAccount',
+    'SMTPFromName',
+    'SMTPFrom',
+    'SMTPToken',
+    'SMTPSSLEnabled',
+    'SMTPStartTLSEnabled',
+    'SMTPInsecureSkipVerify',
+    'SMTPForceAuthLogin',
+    'BTMailAPIURL',
+    'BTMailFromName',
+    'BTMailFrom',
+    'BTMailPassword',
+  ]
+  const updates: EmailOptionUpdate[] = []
+
+  for (const key of configKeys) {
+    if (
+      key.startsWith('BTMail') !==
+      (values.EmailSenderProvider === 'bt_mail')
+    ) {
+      continue
+    }
+    const value = sanitized[key]
+    if ((key === 'SMTPToken' || key === 'BTMailPassword') && value === '') {
+      continue
+    }
+    if (value !== initial[key]) {
+      updates.push({ key, value })
+    }
+  }
+
+  if (sanitized.EmailSenderProvider !== initial.EmailSenderProvider) {
+    updates.push({
+      key: 'EmailSenderProvider',
+      value: sanitized.EmailSenderProvider,
+    })
+  }
+  return updates
 }

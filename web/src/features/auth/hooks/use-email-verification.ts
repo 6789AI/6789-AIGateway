@@ -31,9 +31,7 @@ import { EMAIL_VERIFICATION_COUNTDOWN } from '../constants'
 /**
  * Hook for managing email verification code sending
  */
-export function useEmailVerification(
-  consumeTurnstileToken: () => string | null
-) {
+export function useEmailVerification(consumeProof: () => string | null) {
   const [isSending, setIsSending] = useState(false)
   const {
     secondsLeft,
@@ -50,12 +48,12 @@ export function useEmailVerification(
       return false
     }
 
-    const turnstileToken = consumeTurnstileToken()
-    if (turnstileToken === null) return false
+    const proof = consumeProof()
+    if (proof === null) return false
 
     setIsSending(true)
     try {
-      const res = await sendEmailVerification(email, turnstileToken)
+      const res = await sendEmailVerification(email, proof)
       if (res?.success) {
         startCountdown()
         toast.success(

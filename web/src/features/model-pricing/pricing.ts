@@ -24,6 +24,7 @@ import type { PricingModel } from '@/features/pricing/types'
 import {
   usesTaskModelPricing,
   type ModelRatioData,
+  type PriceSchedule,
 } from '@/features/system-settings/models/model-pricing-core'
 import {
   buildModelRow,
@@ -31,6 +32,8 @@ import {
   type ModelPricingSnapshot,
   type ModelRow,
 } from '@/features/system-settings/models/model-pricing-snapshots'
+import { isVideoResolutionPricesMap } from '@/features/system-settings/models/video-resolution-prices'
+import type { PricingSyncValues } from '@/features/system-settings/types'
 
 import type { ModelPricingEntry } from './api'
 
@@ -46,15 +49,27 @@ export const PRICING_KEYS = [
   'billing_setting.billing_mode',
   'billing_setting.billing_expr',
   'billing_setting.plugin_billing_expr',
+  'billing_setting.price_schedules',
+  'billing_setting.video_resolution_prices',
+  'billing_setting.task_duration_multiplier',
 ] as const
 export type PricingKey = (typeof PRICING_KEYS)[number]
 export type PricingValues = Partial<
   Record<
-    Exclude<PricingKey, 'billing_setting.plugin_billing_expr'>,
+    Exclude<
+      PricingKey,
+      | 'billing_setting.plugin_billing_expr'
+      | 'billing_setting.price_schedules'
+      | 'billing_setting.video_resolution_prices'
+      | 'billing_setting.task_duration_multiplier'
+    >,
     number | string
   >
 > & {
   'billing_setting.plugin_billing_expr'?: Record<string, string>
+  'billing_setting.price_schedules'?: PriceSchedule[]
+  'billing_setting.task_duration_multiplier'?: boolean
+  'billing_setting.video_resolution_prices'?: Record<string, number>
 }
 export type PricingOptions = Record<PricingKey, string>
 
@@ -115,6 +130,7 @@ export function modelPricingDisplay(
       values.AudioCompletionRatio === undefined
         ? undefined
         : Number(values.AudioCompletionRatio),
+    video_resolution_prices: values['billing_setting.video_resolution_prices'],
     billing_mode:
       typeof values['billing_setting.billing_mode'] === 'string'
         ? values['billing_setting.billing_mode']
@@ -151,6 +167,15 @@ export function pricingOptions(
     PRICING_KEYS.map((key) => {
       // Form values also carry the raw option keys; the form field is the draft.
       let value = values[key]
+      if (key === 'billing_setting.price_schedules') {
+        value = values.PriceSchedules ?? value
+      }
+      if (key === 'billing_setting.video_resolution_prices') {
+        value = values.VideoResolutionPrices ?? value
+      }
+      if (key === 'billing_setting.task_duration_multiplier') {
+        value = values.TaskDurationMultiplier ?? value
+      }
       if (key === 'billing_setting.billing_mode') {
         value = values.BillingMode ?? value
       }
@@ -178,6 +203,9 @@ export function pricingRows(options: PricingOptions): ModelPricingSnapshot[] {
     billingMode: options['billing_setting.billing_mode'],
     billingExpr: options['billing_setting.billing_expr'],
     pluginBillingExpr: options['billing_setting.plugin_billing_expr'],
+    priceSchedules: options['billing_setting.price_schedules'],
+    taskDurationMultiplier: options['billing_setting.task_duration_multiplier'],
+    videoResolutionPrices: options['billing_setting.video_resolution_prices'],
   })
 }
 
@@ -226,7 +254,7 @@ export function pricingRow(
   const row = pricingRows(options).find((entry) => entry.name === name)
   let billingMode: ModelRatioData['billingMode'] = 'per-token'
   if (row?.billingMode === 'tiered_expr') billingMode = 'tiered_expr'
-  else if (row?.price) billingMode = 'per-request'
+  else if (row?.billingMode === 'per-request') billingMode = 'per-request'
   return {
     ...row,
     name,
@@ -242,6 +270,21 @@ export function pricingFromDraft(data: ModelRatioData): PricingValues {
       : { 'billing_setting.plugin_billing_expr': data.pluginBillingExpr }),
     'billing_setting.billing_mode':
       data.billingMode === 'tiered_expr' ? 'tiered_expr' : 'ratio',
+  }
+  if (data.priceSchedules?.length) {
+    values['billing_setting.price_schedules'] = data.priceSchedules
+    if (data.billingMode === 'per-request') {
+      values['billing_setting.billing_mode'] = 'scheduled_price'
+    }
+  }
+  if (data.billingMode === 'per-request') {
+    if (data.multiplyByDuration === false) {
+      values['billing_setting.task_duration_multiplier'] = false
+    }
+    if (Object.keys(data.videoResolutionPrices ?? {}).length) {
+      values['billing_setting.video_resolution_prices'] =
+        data.videoResolutionPrices
+    }
   }
   for (const [field, key] of Object.entries(pricingFieldMap)) {
     const value = data[field as keyof typeof pricingFieldMap]
@@ -339,6 +382,28 @@ export function pricingValuesByModel(
       throw new Error(t('Pricing must be a JSON object'))
     }
     for (const [name, value] of Object.entries(map)) {
+      if (
+        key === 'billing_setting.price_schedules' ||
+        key === 'billing_setting.task_duration_multiplier' ||
+        key === 'billing_setting.video_resolution_prices'
+      ) {
+        const model = models.get(name) ?? {}
+        if (key === 'billing_setting.price_schedules' && Array.isArray(value)) {
+          model[key] = value
+        } else if (
+          key === 'billing_setting.task_duration_multiplier' &&
+          typeof value === 'boolean'
+        ) {
+          model[key] = value
+        } else if (
+          key === 'billing_setting.video_resolution_prices' &&
+          isVideoResolutionPricesMap({ [name]: value })
+        ) {
+          model[key] = value
+        } else throw new Error(t('Invalid pricing value'))
+        models.set(name, model)
+        continue
+      }
       if (typeof value !== 'number' && typeof value !== 'string') {
         throw new Error(t('Invalid pricing value'))
       }
@@ -363,22 +428,30 @@ export function pricingValuesByModel(
 
 export function applyPriceSyncSelections(
   options: PricingOptions,
-  selections: Record<string, Record<string, number | string>>
+  selections: Record<string, PricingSyncValues>
 ): PricingOptions {
   let result = options
+  const current = pricingValuesByModel(options)
   for (const [name, fields] of Object.entries(selections)) {
+    const previous = current.get(name) ?? {}
     const next: PricingValues = {}
     const expression =
       typeof fields.billing_expr === 'string' &&
       fields.billing_expr.trim() !== ''
-    if (expression) {
+    const partial =
+      !expression &&
+      fields.model_price === undefined &&
+      fields.model_ratio === undefined
+    if (partial) {
+      Object.assign(next, previous)
+    } else if (expression) {
       next['billing_setting.billing_mode'] = 'tiered_expr'
       next['billing_setting.billing_expr'] = fields.billing_expr
     } else {
       next['billing_setting.billing_mode'] = 'ratio'
       const fixed = fields.model_price !== undefined
       for (const [field, value] of Object.entries(fields)) {
-        if (field === 'billing_mode' || field === 'billing_expr') continue
+        if (typeof value !== 'number') continue
         if (fixed && field !== 'model_price') continue
         const key = field
           .split('_')
@@ -388,11 +461,35 @@ export function applyPriceSyncSelections(
           PRICING_KEYS.includes(key) &&
           key !== 'billing_setting.plugin_billing_expr'
         ) {
-          next[key] = value
+          Object.assign(next, { [key]: value })
         }
       }
     }
-    const validated = pricingFromDraft(pricingRow(name, next))
+    // Older upstreams omit these fields. Preserve compatible local policies,
+    // while allowing explicit false, zero and empty overrides to take effect.
+    const fixed = next.ModelPrice !== undefined && !expression
+    const schedules =
+      fields.price_schedules ??
+      previous['billing_setting.price_schedules']?.filter(
+        (schedule) => fixed || schedule.adjustment_type === 'discount'
+      )
+    if (schedules !== undefined) {
+      next['billing_setting.price_schedules'] = schedules
+    }
+    if (fixed || (partial && fields.video_resolution_prices !== undefined)) {
+      next['billing_setting.task_duration_multiplier'] =
+        fields.task_duration_multiplier ??
+        previous['billing_setting.task_duration_multiplier']
+      next['billing_setting.video_resolution_prices'] =
+        fields.video_resolution_prices ??
+        previous['billing_setting.video_resolution_prices']
+    }
+    const validated = partial ? next : pricingFromDraft(pricingRow(name, next))
+    if (partial && fixed && fields.price_schedules !== undefined) {
+      validated['billing_setting.billing_mode'] = fields.price_schedules.length
+        ? 'scheduled_price'
+        : 'ratio'
+    }
     if (expression) {
       // Sync is a literal import. The editor may normalize request-rule
       // parentheses, which would otherwise produce another upstream diff.

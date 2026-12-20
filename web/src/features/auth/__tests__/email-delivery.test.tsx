@@ -126,7 +126,8 @@ it('lets existing users request a reset when registration and Turnstile are off'
   expect(await screen.findByRole('button', { name: /Resend/ })).toBeDisabled()
   expect(await screen.findByText(/If this email is registered/)).toBeVisible()
   expect(get).toHaveBeenCalledExactlyOnceWith('/api/reset_password', {
-    params: { email: 'user@example.org', turnstile: '' },
+    params: { email: 'user@example.org' },
+    headers: { 'X-Bot-Protection': '' },
   })
 })
 
@@ -213,7 +214,8 @@ it.each([
     await user.click(send)
     await waitFor(() =>
       expect(get).toHaveBeenCalledWith(path, {
-        params: { email: 'user@example.org', turnstile: 'first' },
+        params: { email: 'user@example.org' },
+        headers: { 'X-Bot-Protection': 'first' },
       })
     )
     expect(await screen.findByRole('button', { name })).toBeDisabled()
@@ -222,7 +224,8 @@ it.each([
     await user.click(send)
     await waitFor(() =>
       expect(get).toHaveBeenLastCalledWith(path, {
-        params: { email: 'user@example.org', turnstile: 'second' },
+        params: { email: 'user@example.org' },
+        headers: { 'X-Bot-Protection': 'second' },
       })
     )
   }

@@ -53,6 +53,7 @@ type ApiMethod = (url: string, data?: unknown) => Promise<{ data: unknown }>
 type MockableApi = {
   get: ApiMethod
   put: ApiMethod
+  post: ApiMethod
 }
 type RenderedDrawer = {
   result: RenderResult
@@ -65,6 +66,7 @@ type CurrencyFixture = {
 const apiClient = api as unknown as MockableApi
 const originalGet = apiClient.get
 const originalPut = apiClient.put
+const originalPost = apiClient.post
 const originalConsoleLog = Reflect.get(console, 'log')
 let renderedDrawer: RenderedDrawer | null = null
 
@@ -80,6 +82,8 @@ function redemption(id: number, quota = 500001): Redemption {
     redeemed_time: 0,
     expired_time: 0,
     used_user_id: 0,
+    batch_id: '',
+    one_per_user: false,
   }
 }
 
@@ -93,7 +97,7 @@ function deferred<T>() {
   return { promise, reject, resolve }
 }
 
-function drawerTree(currentRow: Redemption, open = true) {
+function drawerTree(currentRow: Redemption | undefined, open = true) {
   return (
     <I18nextProvider i18n={i18n}>
       <RedemptionsProvider>
@@ -109,7 +113,7 @@ function drawerTree(currentRow: Redemption, open = true) {
 }
 
 async function renderDrawer(
-  currentRow: Redemption,
+  currentRow?: Redemption,
   currency: CurrencyFixture = {
     quotaDisplayType: 'USD',
     usdExchangeRate: 1,
@@ -183,6 +187,7 @@ async function waitForLoadedForm(): Promise<void> {
 afterEach(() => {
   apiClient.get = originalGet
   apiClient.put = originalPut
+  apiClient.post = originalPost
   Reflect.set(console, 'log', originalConsoleLog)
   toast.dismiss()
   localStorage.clear()
@@ -190,6 +195,27 @@ afterEach(() => {
 })
 
 describe('redemption drawer', () => {
+  test('new redemption batch sends the per-account limit when selected', async () => {
+    const requests: unknown[] = []
+    apiClient.post = async (_url, data) => {
+      requests.push(data)
+      return { data: { success: true, data: ['code-1', 'code-2'] } }
+    }
+    await renderDrawer()
+    changeInput(getControlByLabel('Name'), 'gift')
+    fireEvent.click(
+      screen.getByRole('checkbox', {
+        name: 'Limit each account to one code in this batch',
+      })
+    )
+    submitForm()
+    await waitFor(() =>
+      expect(requests).toEqual([
+        expect.objectContaining({ one_per_user: true }),
+      ])
+    )
+  })
+
   test('shows the reported CNY quota without floating-point noise', async () => {
     const original = redemption(1, 13888889)
     apiClient.get = async () => ({ data: { success: true, data: original } })

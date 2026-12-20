@@ -1,0 +1,190 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import assert from 'node:assert/strict'
+
+import type React from 'react'
+import { describe, test } from 'vitest'
+
+const { act } = await import('react')
+const { createRoot } = await import('react-dom/client')
+const { createInstance } = await import('i18next')
+const { I18nextProvider, initReactI18next } = await import('react-i18next')
+
+const i18n = createInstance()
+await i18n.use(initReactI18next).init({
+  lng: 'en',
+  resources: {
+    en: {
+      translation: {
+        Subscription: 'Subscription',
+        'Deducted by subscription': 'Deducted by subscription',
+        'Includes tool-call surcharge': 'Includes tool-call surcharge',
+        'Free allowance': 'Free allowance',
+      },
+    },
+  },
+})
+
+const { LogCostDisplay } = await import('../log-cost-display')
+const { formatLogQuota } = await import('@/lib/format')
+
+type RenderedCost = {
+  container: HTMLDivElement
+  root: ReturnType<typeof createRoot>
+}
+
+async function renderCost(
+  props: React.ComponentProps<typeof LogCostDisplay>
+): Promise<RenderedCost> {
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+
+  await act(async () => {
+    root.render(
+      <I18nextProvider i18n={i18n}>
+        <LogCostDisplay {...props} />
+      </I18nextProvider>
+    )
+  })
+
+  return { container, root }
+}
+
+async function unmountCost(rendered: RenderedCost) {
+  await act(async () => rendered.root.unmount())
+  rendered.container.remove()
+}
+
+function normalizedText(value: string | null): string {
+  return (value ?? '').replaceAll(/\s/g, '')
+}
+
+describe('log cost display', () => {
+  test('keeps the regular cost visible and adds an accessible surcharge marker', async () => {
+    const rendered = await renderCost({
+      quota: 12500,
+      other: {
+        tool_surcharges: [{ name: 'lookup_customer', count: 1, price: 5 }],
+      },
+    })
+
+    assert.equal(
+      normalizedText(rendered.container.textContent).includes(
+        normalizedText(formatLogQuota(12500))
+      ),
+      true
+    )
+    const marker = rendered.container.querySelector(
+      '[data-tool-surcharge-indicator="true"]'
+    )
+    assert.ok(marker)
+    assert.equal(
+      marker.getAttribute('aria-label'),
+      'Includes tool-call surcharge'
+    )
+    assert.equal(marker.getAttribute('tabindex'), '0')
+
+    await unmountCost(rendered)
+  })
+
+  test('preserves the subscription badge and adds the same legacy surcharge marker', async () => {
+    const rendered = await renderCost({
+      quota: 5000,
+      other: {
+        billing_source: 'subscription',
+        web_search: true,
+        web_search_call_count: 1,
+        web_search_price: 10,
+      },
+    })
+
+    assert.ok(rendered.container.querySelector('[aria-label="Subscription"]'))
+    assert.ok(
+      rendered.container.querySelector('[data-tool-surcharge-indicator="true"]')
+    )
+
+    await unmountCost(rendered)
+  })
+
+  test('shows free allowance only when the backend marks a promotion as free', async () => {
+    const rendered = await renderCost({
+      quota: 0,
+      other: { promotion_free_usage: true },
+    })
+
+    assert.equal(
+      rendered.container.textContent?.includes('Free allowance'),
+      true
+    )
+    assert.equal(
+      normalizedText(rendered.container.textContent).includes(
+        normalizedText(formatLogQuota(0))
+      ),
+      false
+    )
+
+    await unmountCost(rendered)
+  })
+
+  test('keeps an unmarked zero-cost log as a regular zero amount', async () => {
+    const rendered = await renderCost({ quota: 0, other: null })
+
+    assert.equal(
+      rendered.container.textContent?.includes('Free allowance'),
+      false
+    )
+    assert.equal(
+      normalizedText(rendered.container.textContent).includes(
+        normalizedText(formatLogQuota(0))
+      ),
+      true
+    )
+
+    await unmountCost(rendered)
+  })
+
+  test('shows a nonzero promotion surcharge as an amount with its surcharge marker', async () => {
+    const rendered = await renderCost({
+      quota: 150,
+      other: {
+        promotion_free_usage: true,
+        web_search: true,
+        web_search_call_count: 1,
+        web_search_price: 150,
+      },
+    })
+
+    assert.equal(
+      rendered.container.textContent?.includes('Free allowance'),
+      false
+    )
+    assert.equal(
+      normalizedText(rendered.container.textContent).includes(
+        normalizedText(formatLogQuota(150))
+      ),
+      true
+    )
+    assert.ok(
+      rendered.container.querySelector('[data-tool-surcharge-indicator="true"]')
+    )
+
+    await unmountCost(rendered)
+  })
+})

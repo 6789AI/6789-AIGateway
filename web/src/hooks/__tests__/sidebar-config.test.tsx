@@ -104,7 +104,12 @@ describe('security sidebar visibility', () => {
       result.current
         .find((group) => group.id === 'personal')
         ?.items.map((item) => item.title)
-    ).toEqual(['Wallet', 'Profile', 'Security & Access'])
+    ).toEqual([
+      'Wallet',
+      'Redemption Code Top-up',
+      'Profile',
+      'Security & Access',
+    ])
     expect(
       result.current
         .flatMap((group) => group.items)
@@ -146,9 +151,9 @@ describe('audit log sidebar entry', () => {
     const config = parseSidebarModulesAdmin(
       '{"console":{"enabled":true,"log":true}}'
     )
-    expect(config.console.audit).toBe(true)
-    config.console.audit = false
-    const saved = parseSidebarModulesAdmin(serializeSidebarModulesAdmin(config))
+    expect(config.sections.console.audit).toBe(true)
+    config.sections.console.audit = false
+    const saved = JSON.parse(serializeSidebarModulesAdmin(config))
     const { result } = sidebarFor(saved)
     const titles = result.current
       .flatMap((group) => group.items)

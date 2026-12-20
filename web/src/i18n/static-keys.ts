@@ -16,9 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+
+import { TROUBLESHOOTING_ENTRIES } from '@/features/troubleshooting/catalog'
+
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  // Video resolution pricing settings
+  'JSON map of model identifiers to video quality prices in USD.',
+  'Video quality prices must map models to non-negative prices for 480p, 720p, 768p, 1080p or 2k.',
   'Generic / Gemini',
   'GPT',
   'Cache reads',
@@ -211,6 +217,13 @@ export const STATIC_I18N_KEYS = [
   'Auto-disable rules',
   'Channel health checks',
   'Request retry',
+
+  // Troubleshooting titles, causes, and steps
+  ...TROUBLESHOOTING_ENTRIES.flatMap(({ title, cause, steps }) => [
+    title,
+    cause,
+    ...steps,
+  ]),
 
   // System settings sidebar
   'System Administration',
@@ -665,6 +678,10 @@ export const STATIC_I18N_KEYS = [
   'Drawing Logs',
   'Drawing task records',
   'Task Logs',
+  'Generate 3D model',
+  'Split 3D model',
+  'Retopologize mesh',
+  'Image to low-poly model',
   'System task records',
   'Personal Center Area',
   'User personal functions',

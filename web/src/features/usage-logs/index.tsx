@@ -77,24 +77,22 @@ function UsageLogsContent() {
       {
         title: 'Task Logs',
         items: TASK_LOG_SECTIONS.map((section) => ({
-          title: SECTION_META[section].titleKey,
+          title: t(SECTION_META[section].titleKey),
           url: `/usage-logs/${section}`,
         })),
       },
     ],
-    []
+    [t]
   )
   const filteredTabGroups = useSidebarConfig(tabNavGroups)
   const visibleSections = useMemo(
     () =>
-      (filteredTabGroups[0]?.items ?? [])
-        .map((item) => {
-          if (!('url' in item) || typeof item.url !== 'string') return null
-          return item.url.split('/').pop() ?? null
-        })
-        .filter((section): section is UsageLogsSectionId =>
-          Boolean(section && isUsageLogsSectionId(section))
-        ),
+      (filteredTabGroups[0]?.items ?? []).flatMap(({ url, title }) => {
+        const section = url?.split('/').pop()
+        return section && isUsageLogsSectionId(section)
+          ? [{ section, title }]
+          : []
+      }),
     [filteredTabGroups]
   )
 
@@ -143,9 +141,9 @@ function UsageLogsContent() {
             {showTaskSwitcher && (
               <Tabs value={activeCategory} onValueChange={handleSectionChange}>
                 <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
-                  {visibleSections.map((section) => (
+                  {visibleSections.map(({ section, title }) => (
                     <TabsTrigger key={section} value={section}>
-                      {t(SECTION_META[section].titleKey)}
+                      {title}
                     </TabsTrigger>
                   ))}
                 </TabsList>

@@ -36,8 +36,12 @@ const getModelDefaults = (settings: BillingSettings) => ({
   AudioRatio: settings.AudioRatio,
   AudioCompletionRatio: settings.AudioCompletionRatio,
   ExposeRatioEnabled: settings.ExposeRatioEnabled,
+  FreeModelBannerEnabled: settings['billing_setting.free_model_banner_enabled'],
   BillingMode: settings['billing_setting.billing_mode'],
   BillingExpr: settings['billing_setting.billing_expr'],
+  PriceSchedules: settings['billing_setting.price_schedules'],
+  TaskDurationMultiplier: settings['billing_setting.task_duration_multiplier'],
+  VideoResolutionPrices: settings['billing_setting.video_resolution_prices'],
   PluginBillingExpr: settings['billing_setting.plugin_billing_expr'],
 })
 
@@ -56,13 +60,17 @@ const getGroupDefaults = (settings: BillingSettings) => ({
 const BILLING_SECTIONS = [
   {
     id: 'quota',
-    titleKey: 'Quota Settings',
+    titleKey: 'Quota & Referrals',
     build: (settings: BillingSettings) => (
       <QuotaSettingsSection
         defaultValues={{
           QuotaForNewUser: settings.QuotaForNewUser,
           QuotaForInviter: settings.QuotaForInviter,
           QuotaForInvitee: settings.QuotaForInvitee,
+          QuotaForInviterEnabled: settings.QuotaForInviterEnabled,
+          QuotaForInviteeEnabled: settings.QuotaForInviteeEnabled,
+          AffiliateRebateEnabled: settings.AffiliateRebateEnabled,
+          AffiliateRebatePercentage: settings.AffiliateRebatePercentage,
           TopUpLink: settings.TopUpLink,
           quota_setting: {
             trust_quota_usd: settings['quota_setting.trust_quota_usd'],

@@ -153,6 +153,7 @@ export async function invalidateModelPricing(client: QueryClient) {
     client.invalidateQueries({ queryKey: ['model-pricing-config'] }),
     client.invalidateQueries({ queryKey: ['model-pricing-preview'] }),
     client.invalidateQueries({ queryKey: ['system-options'] }),
+    client.invalidateQueries({ queryKey: ['global-banner'] }),
     client.invalidateQueries({ queryKey: ['pricing'] }),
     client.invalidateQueries({ queryKey: ['models'] }),
   ])
@@ -193,7 +194,7 @@ export function buildPricingChanges(
     const dirty = PRICING_KEYS.filter((key) =>
       key === 'billing_setting.plugin_billing_expr'
         ? !pluginExpressionsEqual(oldValues[key], newValues[key])
-        : oldValues[key] !== newValues[key]
+        : JSON.stringify(oldValues[key]) !== JSON.stringify(newValues[key])
     )
     if (!dirty.length) continue
     const entry = entries.get(name)

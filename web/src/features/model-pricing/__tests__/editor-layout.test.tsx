@@ -301,6 +301,10 @@ function PricingFormFixture(props: {
     BillingMode: '{}',
     BillingExpr: '{}',
     PluginBillingExpr: '{}',
+    FreeModelBannerEnabled: false,
+    PriceSchedules: '{}',
+    TaskDurationMultiplier: '{}',
+    VideoResolutionPrices: '{}',
     ExposeRatioEnabled: false,
   }
   const [actionsContainer, setActionsContainer] =
@@ -415,7 +419,13 @@ it.each(['default', 'unset'] as const)(
     )
     await waitFor(() => expect(save).toHaveBeenCalledOnce())
     expect(save).toHaveBeenCalledWith(
-      expect.objectContaining({ ExposeRatioEnabled: variant === 'default' }),
+      expect.objectContaining({
+        FreeModelBannerEnabled: false,
+        PriceSchedules: '{}',
+        TaskDurationMultiplier: '{}',
+        VideoResolutionPrices: '{}',
+        ExposeRatioEnabled: variant === 'default',
+      }),
       undefined
     )
   }

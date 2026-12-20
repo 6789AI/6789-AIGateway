@@ -64,6 +64,7 @@ import {
   type VendorFormValues,
 } from '../../types'
 import { invalidateVendorData, vendorErrorMessage } from '../../vendor-api'
+import { BuiltInIconOptions } from '../built-in-icon-options'
 import { VendorLinkedModels } from '../vendor-linked-models'
 
 export function VendorMutateDialog(props: {
@@ -223,6 +224,10 @@ export function VendorMutateDialog(props: {
                                 onChange={field.onChange}
                               />
                             </FormControl>
+                            <BuiltInIconOptions
+                              value={field.value}
+                              onChange={field.onChange}
+                            />
                             <FormMessage />
                           </FormItem>
                         )}

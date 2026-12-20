@@ -20,7 +20,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
 import { Pencil } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -91,6 +91,7 @@ import {
 } from '../api'
 import { BINDING_FIELDS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import {
+  excludePrimaryGroup,
   userFormSchema,
   type UserFormValues,
   USER_FORM_DEFAULT_VALUES,
@@ -98,6 +99,7 @@ import {
   transformUserToFormDefaults,
 } from '../lib'
 import type { User } from '../types'
+import { AuthorizedGroupPicker } from './authorized-group-picker'
 import { UserQuotaDialog } from './user-quota-dialog'
 import { useUsers } from './users-provider'
 
@@ -145,10 +147,12 @@ export function UsersMutateDrawer({
 
   // Load existing data when updating
   useEffect(() => {
+    let active = true
     if (open && isUpdate && currentRow) {
       // For update, fetch fresh data
       getUser(currentRow.id)
         .then((result) => {
+          if (!active) return
           if (result.success && result.data) {
             loadedPermissions.current = result.data.admin_permissions
             form.reset(transformUserToFormDefaults(result.data))
@@ -156,10 +160,15 @@ export function UsersMutateDrawer({
             handleServerError(result, t('Failed to load'))
           }
         })
-        .catch((error) => handleServerError(error, t('Failed to load')))
+        .catch((error) => {
+          if (active) handleServerError(error, t('Failed to load'))
+        })
     } else if (open && !isUpdate) {
       // For create, reset to defaults
       form.reset(USER_FORM_DEFAULT_VALUES)
+    }
+    return () => {
+      active = false
     }
   }, [open, isUpdate, currentRow, form, t])
 
@@ -167,8 +176,10 @@ export function UsersMutateDrawer({
   const currencyLabel = getCurrencyLabel()
   const tokensOnly = currencyMeta.kind === 'tokens'
 
-  const currentQuotaRaw = form.watch('quota_dollars') || 0
-  const selectedRole = form.watch('role')
+  const [currentQuotaRaw, selectedRole, primaryGroup] = useWatch({
+    control: form.control,
+    name: ['quota_dollars', 'role', 'group'],
+  })
   const canEditAdminPermissions = currentUser?.role === ROLE.SUPER_ADMIN
   const targetIsAdmin = (selectedRole ?? currentRow?.role ?? 0) >= ROLE.ADMIN
 
@@ -301,7 +312,7 @@ export function UsersMutateDrawer({
           <Form {...form}>
             <form
               id='user-form'
-              onSubmit={form.handleSubmit(onSubmit)}
+              onSubmit={(event) => form.handleSubmit(onSubmit)(event)}
               className={sideDrawerFormClassName()}
             >
               {/* Basic Information */}
@@ -441,10 +452,41 @@ export function UsersMutateDrawer({
                               value: group,
                               label: group,
                             }))}
-                            onValueChange={field.onChange}
+                            onValueChange={(value) => {
+                              field.onChange(value)
+                              form.setValue(
+                                'authorized_groups',
+                                excludePrimaryGroup(
+                                  form.getValues('authorized_groups') ?? [],
+                                  value ?? undefined
+                                ),
+                                { shouldDirty: true }
+                              )
+                            }}
                             value={field.value}
                             className='w-full'
                             placeholder={t('Select a group')}
+                          />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name='authorized_groups'
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>
+                          {t('Additional authorized groups')}
+                        </FormLabel>
+                        <FormControl>
+                          <AuthorizedGroupPicker
+                            groups={groups}
+                            primaryGroup={primaryGroup}
+                            value={field.value}
+                            onChange={field.onChange}
                           />
                         </FormControl>
                         <FormMessage />

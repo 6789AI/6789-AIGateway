@@ -20,6 +20,7 @@ import { splitBillingExprAndRequestRules } from '@/features/pricing/lib/billing-
 import { splitPluginBillingExprKey } from '@/features/pricing/lib/plugin-pricing'
 
 import { safeJsonParse } from '../utils/json-parser'
+import type { PriceSchedule } from './model-pricing-core'
 import { formatPricingNumber } from './pricing-format'
 
 export type ModelPricingSnapshotInput = {
@@ -33,6 +34,9 @@ export type ModelPricingSnapshotInput = {
   audioCompletionRatio: string
   billingMode: string
   billingExpr: string
+  priceSchedules?: string
+  taskDurationMultiplier?: string
+  videoResolutionPrices?: string
   pluginBillingExpr?: string
 }
 
@@ -50,6 +54,9 @@ export type ModelPricingSnapshot = {
   billingMode?: string
   billingExpr?: string
   requestRuleExpr?: string
+  priceSchedules?: PriceSchedule[]
+  multiplyByDuration?: boolean
+  videoResolutionPrices?: Record<string, number>
   hasConflict: boolean
 }
 
@@ -84,9 +91,19 @@ const ratioToPrice = (ratio?: string, denominator?: string) => {
 }
 
 export const getModeLabel = (mode?: string) => {
-  if (mode === 'per-request') return 'Per-request (deprecated)'
+  if (mode === 'per-request') return 'Per-request'
+  if (mode === 'scheduled_price') return 'Per-request'
   if (mode === 'tiered_expr') return 'Expression'
-  return 'Per-token (deprecated)'
+  return 'Per-token'
+}
+
+export const getModeVariant = (
+  mode?: string
+): 'warning' | 'info' | 'success' => {
+  if (mode === 'per-request') return 'warning'
+  if (mode === 'scheduled_price') return 'info'
+  if (mode === 'tiered_expr') return 'info'
+  return 'success'
 }
 
 const getExpressionSummary = (
@@ -104,17 +121,38 @@ export const getPriceSummary = (
   row: ModelPricingSnapshot,
   t: (key: string) => string
 ) => {
+  let summary: string
   if (row.billingMode === 'tiered_expr') {
-    return getExpressionSummary(row, t)
-  }
-  if (row.billingMode === 'per-request') {
-    return row.price ? `$${row.price} / ${t('request')}` : t('Unset price')
+    summary = getExpressionSummary(row, t)
+  } else if (
+    row.billingMode === 'scheduled_price' ||
+    row.billingMode === 'per-request'
+  ) {
+    summary = row.price ? `$${row.price} / ${t('request')}` : t('Unset price')
+  } else {
+    const inputPrice = ratioToPrice(row.ratio)
+    if (!inputPrice) {
+      summary = t('Unset price')
+    } else {
+      const extraCount = [
+        row.completionRatio,
+        row.cacheRatio,
+        row.createCacheRatio,
+        row.imageRatio,
+        row.audioRatio,
+        row.audioCompletionRatio,
+      ].filter(hasPricingValue).length
+      summary =
+        extraCount > 0
+          ? `${t('Input')} $${inputPrice} · ${extraCount} ${t('extras')}`
+          : `${t('Input')} $${inputPrice}`
+    }
   }
 
-  const inputPrice = ratioToPrice(row.ratio)
-  if (!inputPrice) return t('Unset price')
-
-  return `${t('Input')} $${inputPrice}`
+  const activityCount = row.priceSchedules?.length ?? 0
+  return activityCount > 0
+    ? `${summary} · ${activityCount} ${t('activities')}`
+    : summary
 }
 
 export const getPriceDetail = (
@@ -127,7 +165,13 @@ export const getPriceDetail = (
       : t('Expression based')
   }
   if (row.billingMode === 'per-request') {
+    if (Object.keys(row.videoResolutionPrices || {}).length > 0) {
+      return t('Video quality prices')
+    }
     return t('Fixed request price')
+  }
+  if (row.billingMode === 'scheduled_price') {
+    return t('Base price with scheduled overrides')
   }
 
   const inputPrice = ratioToPrice(row.ratio)
@@ -158,6 +202,9 @@ export const buildModelSnapshots = ({
   audioCompletionRatio,
   billingMode,
   billingExpr,
+  priceSchedules = '{}',
+  taskDurationMultiplier = '{}',
+  videoResolutionPrices = '{}',
   pluginBillingExpr = '{}',
 }: ModelPricingSnapshotInput): ModelPricingSnapshot[] => {
   const priceMap = safeJsonParse<Record<string, number>>(modelPrice, {
@@ -200,6 +247,18 @@ export const buildModelSnapshots = ({
     fallback: {},
     context: 'billing expression',
   })
+  const priceSchedulesMap = safeJsonParse<Record<string, PriceSchedule[]>>(
+    priceSchedules,
+    { fallback: {}, context: 'price schedules' }
+  )
+  const taskDurationMultiplierMap = safeJsonParse<Record<string, boolean>>(
+    taskDurationMultiplier,
+    { fallback: {}, context: 'task duration multiplier' }
+  )
+
+  const videoResolutionPricesMap = safeJsonParse<
+    Record<string, Record<string, number>>
+  >(videoResolutionPrices, { fallback: {}, context: 'video quality prices' })
 
   const pluginExprMap = safeJsonParse<Record<string, string>>(
     pluginBillingExpr,
@@ -227,6 +286,9 @@ export const buildModelSnapshots = ({
     ...Object.keys(audioCompletionMap),
     ...Object.keys(billingModeMap),
     ...Object.keys(billingExprMap),
+    ...Object.keys(priceSchedulesMap),
+    ...Object.keys(taskDurationMultiplierMap),
+    ...Object.keys(videoResolutionPricesMap),
   ])
 
   return [...modelNames].map((name) => {
@@ -238,6 +300,11 @@ export const buildModelSnapshots = ({
     const image = imageMap[name]?.toString() || ''
     const audio = audioMap[name]?.toString() || ''
     const audioCompletion = audioCompletionMap[name]?.toString() || ''
+    const configuredDurationMultiplier = taskDurationMultiplierMap[name]
+    const multiplyByDuration =
+      typeof configuredDurationMultiplier === 'boolean'
+        ? configuredDurationMultiplier
+        : true
 
     const modeForModel = billingModeMap[name]
     if (modeForModel === 'tiered_expr') {
@@ -258,6 +325,39 @@ export const buildModelSnapshots = ({
         imageRatio: image,
         audioRatio: audio,
         audioCompletionRatio: audioCompletion,
+        priceSchedules: (priceSchedulesMap[name] || []).map(
+          (schedule, index) => ({
+            ...schedule,
+            id: schedule.id || `${name}-${index}`,
+          })
+        ),
+        multiplyByDuration,
+        videoResolutionPrices: videoResolutionPricesMap[name],
+        hasConflict: false,
+      }
+    }
+
+    if (modeForModel === 'scheduled_price') {
+      return {
+        pluginBillingExpr: pluginExpressionsByModel.get(name),
+        name,
+        price,
+        ratio,
+        cacheRatio: cache,
+        createCacheRatio: createCache,
+        completionRatio: completion,
+        imageRatio: image,
+        audioRatio: audio,
+        audioCompletionRatio: audioCompletion,
+        billingMode: 'per-request',
+        priceSchedules: (priceSchedulesMap[name] || []).map(
+          (schedule, index) => ({
+            ...schedule,
+            id: schedule.id || `${name}-${index}`,
+          })
+        ),
+        multiplyByDuration,
+        videoResolutionPrices: videoResolutionPricesMap[name],
         hasConflict: false,
       }
     }
@@ -274,6 +374,14 @@ export const buildModelSnapshots = ({
       audioRatio: audio,
       audioCompletionRatio: audioCompletion,
       billingMode: price !== '' ? 'per-request' : 'per-token',
+      priceSchedules: (priceSchedulesMap[name] || []).map(
+        (schedule, index) => ({
+          ...schedule,
+          id: schedule.id || `${name}-${index}`,
+        })
+      ),
+      multiplyByDuration,
+      videoResolutionPrices: videoResolutionPricesMap[name],
       hasConflict:
         price !== '' &&
         (ratio !== '' ||
@@ -301,6 +409,9 @@ export const getSnapshotSignature = (snapshot?: ModelPricingSnapshot) => {
     billingMode: snapshot.billingMode || 'per-token',
     billingExpr: snapshot.billingExpr || '',
     requestRuleExpr: snapshot.requestRuleExpr || '',
+    priceSchedules: snapshot.priceSchedules || [],
+    multiplyByDuration: snapshot.multiplyByDuration ?? true,
+    videoResolutionPrices: snapshot.videoResolutionPrices || {},
     pluginBillingExpr: Object.entries(snapshot.pluginBillingExpr ?? {}).sort(
       ([a], [b]) => a.localeCompare(b)
     ),

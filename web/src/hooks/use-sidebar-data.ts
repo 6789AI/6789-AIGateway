@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { HelpCircleIcon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import {
   Activity,
   Box,
@@ -38,10 +40,16 @@ import {
   Wallet,
   Workflow,
 } from 'lucide-react'
+import { createElement } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import type { SidebarBadges, SidebarData } from '@/components/layout/types'
+import { redemptionTopupShopUrl } from '@/features/redemption-topup/constants'
 import { ROLE } from '@/lib/roles'
+
+function TroubleshootingIcon(props: { className?: string }) {
+  return createElement(HugeiconsIcon, { icon: HelpCircleIcon, ...props })
+}
 
 /**
  * Root navigation groups for the application sidebar.
@@ -100,10 +108,15 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: ClipboardList,
           },
           {
+            title: t('Troubleshooting'),
+            url: '/troubleshooting',
+            icon: TroubleshootingIcon,
+          },
+          {
             title: t('Task Logs'),
             url: '/usage-logs/task',
             activeUrls: ['/usage-logs/drawing'],
-            configUrls: ['/usage-logs/drawing', '/usage-logs/task'],
+            configUrls: ['/usage-logs/task', '/usage-logs/drawing'],
             icon: ListTodo,
           },
         ],
@@ -116,6 +129,13 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Wallet'),
             url: '/wallet',
             icon: Wallet,
+          },
+          {
+            title: t('Redemption Code Top-up'),
+            url: '/redemption-topup',
+            externalUrl: redemptionTopupShopUrl,
+            icon: Ticket,
+            tone: 'warning',
           },
           {
             title: t('Profile'),

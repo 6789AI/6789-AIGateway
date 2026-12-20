@@ -61,6 +61,59 @@ describe('shared model pricing', () => {
     ).toHaveProperty('ModelPrice', 0)
   })
 
+  it('patches the base price without dropping activity or provider details from the same model', () => {
+    const name = 'video'
+    const schedule = {
+      id: 'off-peak',
+      type: 'weekly' as const,
+      adjustment_type: 'fixed_price' as const,
+      weekdays: [2, 3, 5],
+      start_minute: 0,
+      end_minute: 45,
+      price: 0,
+      timezone: 'Asia/Shanghai',
+      show_banner: false,
+    }
+    const values = {
+      ModelPrice: 2,
+      'billing_setting.billing_mode': 'scheduled_price',
+      'billing_setting.price_schedules': [schedule],
+      'billing_setting.task_duration_multiplier': false,
+      'billing_setting.video_resolution_prices': { '720p': 0, '1080p': 4 },
+      'billing_setting.plugin_billing_expr': {
+        fluxport_video: 'tier("base", u("seconds") * 2)',
+      },
+    }
+    const draft = pricingRow(name, values)
+    expect(pricingFromDraft(draft)).toEqual(values)
+    const options = applyPricingDraft(pricingOptions({}), draft)
+    const snapshot: ModelPricingConfig = {
+      options,
+      empty_version: 'initial',
+      entries: [
+        {
+          model_name: name,
+          version: 'v1',
+          configured: values,
+          effective: values,
+        },
+      ],
+    }
+    const expected = [
+      {
+        model_name: name,
+        expected_version: 'v1',
+        pricing: { ...values, ModelPrice: 3 },
+      },
+    ]
+    const edited = applyPricingDraft(options, { ...draft, price: '3' })
+    const synced = applyPriceSyncSelections(options, {
+      video: { model_price: 3 },
+    })
+    expect(buildPricingChanges(snapshot, options, edited)).toEqual(expected)
+    expect(buildPricingChanges(snapshot, options, synced)).toEqual(expected)
+  })
+
   it('keeps token and task expressions intact through both editing and sync', () => {
     for (const expression of [
       'len <= 200000 ? tier("short", p * 2 + cr * 0.2 + cc * 2.5) : tier("long", p * 4)',

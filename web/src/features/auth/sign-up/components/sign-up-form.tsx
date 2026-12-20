@@ -24,13 +24,13 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import type { z } from 'zod'
 
+import { BotProtectionWidget } from '@/components/bot-protection'
 import { Dialog } from '@/components/dialog'
 import { PasswordInput } from '@/components/password-input'
 import {
   PasswordConfirmationStatus,
   PasswordStrength,
 } from '@/components/password-strength'
-import { Turnstile } from '@/components/turnstile'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -48,8 +48,8 @@ import { LegalConsent } from '@/features/auth/components/legal-consent'
 import { OAuthProviders } from '@/features/auth/components/oauth-providers'
 import { registerFormSchema } from '@/features/auth/constants'
 import { useAuthRedirect } from '@/features/auth/hooks/use-auth-redirect'
+import { useBotProtection } from '@/features/auth/hooks/use-bot-protection'
 import { useEmailVerification } from '@/features/auth/hooks/use-email-verification'
-import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
 import {
   getAffiliateCode,
   saveAffiliateCode,
@@ -71,23 +71,30 @@ export function SignUpForm({
   const [wechatCode, setWeChatCode] = useState('')
   const [isWeChatDialogOpen, setIsWeChatDialogOpen] = useState(false)
   const [isWeChatSubmitting, setIsWeChatSubmitting] = useState(false)
+  const [emailVerificationSentFor, setEmailVerificationSentFor] = useState('')
   const legalConsentErrorMessage = t('Please agree to the legal terms first')
 
   const { status } = useStatus()
-  const {
-    isTurnstileEnabled,
-    turnstileReady,
-    turnstileWidgetKey,
-    turnstileProps,
-    consumeTurnstileToken,
-  } = useTurnstile()
+  const emailVerificationRequired =
+    status?.email_verification ?? status?.data?.email_verification ?? false
+  const emailVerificationBotProtectionEnabled =
+    emailVerificationRequired &&
+    (status?.bot_protection_email_verification_enabled ?? true)
+  const botProtectionScope = emailVerificationBotProtectionEnabled
+    ? 'email_verification'
+    : 'register'
+  const botProtection = useBotProtection(botProtectionScope)
   const { redirectToLogin, handleLoginResult } = useAuthRedirect()
   const {
     isSending: isSendingCode,
     secondsLeft,
     isActive,
     sendCode,
-  } = useEmailVerification(consumeTurnstileToken)
+  } = useEmailVerification(() =>
+    botProtectionScope === 'email_verification'
+      ? botProtection.consumeProof()
+      : ''
+  )
 
   const form = useForm<z.infer<typeof registerFormSchema>>({
     resolver: zodResolver(registerFormSchema),
@@ -104,15 +111,17 @@ export function SignUpForm({
     name: 'confirmPassword',
   })
 
-  const emailValue = form.watch('email')
+  const emailValue = useWatch({ control: form.control, name: 'email' })
+  const normalizedEmailValue = (emailValue ?? '').trim().toLowerCase()
+  const emailVerificationSentForCurrentEmail =
+    emailVerificationSentFor === normalizedEmailValue
   const registrationEnabled =
     status?.register_enabled ?? status?.data?.register_enabled ?? true
   const passwordRegisterEnabled =
     status?.password_register_enabled ??
     status?.data?.password_register_enabled ??
     true
-  const emailVerificationRequired =
-    status?.email_verification ?? status?.data?.email_verification ?? false
+
   const hasUserAgreement = Boolean(status?.user_agreement_enabled)
   const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
   const requiresLegalConsent = hasUserAgreement || hasPrivacyPolicy
@@ -121,6 +130,20 @@ export function SignUpForm({
     status?.data?.oauth_register_enabled ??
     true
   const hasWeChatLogin = Boolean(status?.wechat_login)
+  const registrationProtectionReady =
+    !botProtection.isEnabled ||
+    (botProtectionScope === 'email_verification'
+      ? emailVerificationSentForCurrentEmail
+      : Boolean(botProtection.proof))
+  const emailVerificationProtectionReady =
+    botProtectionScope !== 'email_verification' ||
+    !botProtection.isEnabled ||
+    Boolean(botProtection.proof)
+  const showBotProtectionWidget =
+    botProtection.isEnabled &&
+    (botProtectionScope === 'register' ||
+      !emailVerificationSentForCurrentEmail ||
+      !isActive)
 
   const wechatQrCodeUrl = useMemo(() => {
     return (
@@ -136,13 +159,10 @@ export function SignUpForm({
     )
   }, [status])
 
-  useEffect(() => {
-    if (requiresLegalConsent) {
-      setAgreedToLegal(false)
-    } else {
-      setAgreedToLegal(true)
-    }
-  }, [requiresLegalConsent])
+  // Discard prior consent if the requirement is turned off and later restored.
+  if (!requiresLegalConsent && agreedToLegal) {
+    setAgreedToLegal(false)
+  }
 
   useEffect(() => {
     const aff = new URLSearchParams(window.location.search).get('aff')?.trim()
@@ -177,8 +197,8 @@ export function SignUpForm({
       }
     }
 
-    const turnstileToken = consumeTurnstileToken()
-    if (turnstileToken === null) return
+    if (!registrationProtectionReady) return
+    if (botProtectionScope === 'register') botProtection.consumeProof()
 
     setIsLoading(true)
     try {
@@ -188,7 +208,8 @@ export function SignUpForm({
         email: data.email || undefined,
         verification_code: verificationCode || undefined,
         aff_code: getAffiliateCode(),
-        turnstile: turnstileToken,
+        bot_protection:
+          botProtectionScope === 'register' ? botProtection.proof : undefined,
       })
 
       if (res?.success) {
@@ -204,6 +225,15 @@ export function SignUpForm({
     } finally {
       setIsLoading(false)
     }
+  }
+
+  async function handleSendVerificationCode() {
+    const sent = await sendCode(emailValue || '')
+    if (sent) {
+      setEmailVerificationSentFor(normalizedEmailValue)
+    }
+
+    return sent
   }
 
   const handleOpenWeChatDialog = () => {
@@ -280,7 +310,13 @@ export function SignUpForm({
             <FormItem>
               <FormLabel>{t('Username')}</FormLabel>
               <FormControl>
-                <Input placeholder={t('Enter your username')} {...field} />
+                <Input
+                  placeholder={t('Enter your username')}
+                  autoComplete='username'
+                  autoCapitalize='none'
+                  spellCheck={false}
+                  {...field}
+                />
               </FormControl>
               <FormMessage />
             </FormItem>
@@ -351,6 +387,9 @@ export function SignUpForm({
                     <Input
                       placeholder={t('name@example.com')}
                       type='email'
+                      autoComplete='email'
+                      autoCapitalize='none'
+                      spellCheck={false}
                       {...field}
                     />
                   </FormControl>
@@ -364,6 +403,8 @@ export function SignUpForm({
               <div className='flex-1'>
                 <Input
                   placeholder={t('Verification code')}
+                  name='verification_code'
+                  autoComplete='one-time-code'
                   value={verificationCode}
                   onChange={(e) => setVerificationCode(e.target.value)}
                 />
@@ -376,9 +417,9 @@ export function SignUpForm({
                   isSendingCode ||
                   isActive ||
                   !emailValue ||
-                  !turnstileReady
+                  !emailVerificationProtectionReady
                 }
-                onClick={() => void sendCode(emailValue || '')}
+                onClick={() => void handleSendVerificationCode()}
               >
                 {verificationCodeAction}
               </Button>
@@ -386,10 +427,16 @@ export function SignUpForm({
           </>
         )}
 
-        {/* Turnstile */}
-        {isTurnstileEnabled && (
+        {showBotProtectionWidget && (
           <div className='mt-2'>
-            <Turnstile key={turnstileWidgetKey} {...turnstileProps} />
+            <BotProtectionWidget
+              key={botProtection.widgetKey}
+              provider={botProtection.provider}
+              siteKey={botProtection.siteKey}
+              capAPIEndpoint={botProtection.capAPIEndpoint}
+              onVerify={botProtection.setProof}
+              onExpire={botProtection.clearProof}
+            />
           </div>
         )}
       </>
@@ -409,6 +456,7 @@ export function SignUpForm({
   return (
     <Form {...form}>
       <form
+        autoComplete='on'
         onSubmit={form.handleSubmit(onSubmit)}
         className={cn('grid gap-4', className)}
         {...props}
@@ -430,7 +478,7 @@ export function SignUpForm({
               isLoading ||
               isSendingCode ||
               (requiresLegalConsent && !agreedToLegal) ||
-              !turnstileReady
+              !registrationProtectionReady
             }
           >
             {isLoading ? <Loader2 className='h-4 w-4 animate-spin' /> : null}

@@ -187,6 +187,9 @@ import {
   hasModelConfigChanged,
   findMissingModelsInMapping,
   validateModelMappingJson,
+  getDefaultAsyncImageProvider,
+  supportsAsyncImageConfiguration,
+  supportsVideoProtocolConfiguration,
 } from '../../lib'
 import {
   getChannelConfigurationSection,
@@ -240,6 +243,7 @@ import { ModelRedirectPanel } from '../model-redirect-panel'
 import { PluginChannelRoutes } from '../plugin-channel-routes'
 import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
 import { UpstreamModelSelection } from '../upstream-model-selection'
+import { AsyncImageProtocolField } from './async-image-protocol-field'
 import {
   ChannelConfiguration,
   ChannelConfigurationStatusIndicator,
@@ -255,6 +259,7 @@ import {
   ChannelEditorLoadingState,
   ChannelModelsSection,
 } from './sections'
+import { VideoProtocolField } from './video-protocol-field'
 
 type ChannelMutateDrawerProps = {
   open: boolean
@@ -355,6 +360,9 @@ const SENSITIVE_FORM_FIELDS = [
   'claude_beta_query',
   'ollama_openai_chat',
   'disable_task_polling_sleep',
+  'async_image_provider',
+  'async_image_enabled',
+  'video_protocol',
   'upstream_model_update_check_enabled',
   'upstream_model_update_auto_sync_enabled',
   'upstream_model_update_ignored_models',
@@ -653,6 +661,49 @@ export function ChannelMutateDrawer({
     : defaultBaseURLs?.[currentType] || t(FIELD_PLACEHOLDERS.BASE_URL)
   const currentStatus = formValues.status
   const currentBaseUrl = formValues.base_url
+  const currentAsyncImageEnabled = formValues.async_image_enabled
+  const currentAsyncImageProvider = formValues.async_image_provider
+  const currentAsyncImageProviderExplicit =
+    formValues.async_image_provider_explicit
+  const asyncImageConfigurationVisible =
+    supportsAsyncImageConfiguration(currentType)
+  const videoProtocolConfigurationVisible =
+    supportsVideoProtocolConfiguration(currentType)
+  const isFluxPortVideo =
+    videoProtocolConfigurationVisible &&
+    formValues.video_protocol === 'fluxport'
+  useEffect(() => {
+    if (!asyncImageConfigurationVisible) {
+      if (currentAsyncImageEnabled) {
+        form.setValue('async_image_enabled', false, {
+          shouldDirty: true,
+          shouldValidate: true,
+        })
+      }
+      return
+    }
+    if (!currentAsyncImageEnabled && !currentAsyncImageProviderExplicit) {
+      const defaultProvider = getDefaultAsyncImageProvider(
+        currentType,
+        currentBaseUrl
+      )
+      if (currentAsyncImageProvider !== defaultProvider) {
+        form.setValue('async_image_provider', defaultProvider, {
+          shouldDirty: false,
+          shouldValidate: true,
+        })
+      }
+    }
+  }, [
+    asyncImageConfigurationVisible,
+    currentAsyncImageEnabled,
+    currentAsyncImageProvider,
+    currentAsyncImageProviderExplicit,
+    currentBaseUrl,
+    currentType,
+    form,
+  ])
+
   const currentTaskPluginKey = formValues.task_plugin_key
   const currentTaskExtendPluginKeys = formValues.task_extend_plugin_keys
   const currentKey = formValues.key
@@ -4411,6 +4462,7 @@ export function ChannelMutateDrawer({
                   <FormItem>
                     <FormLabel
                       required={
+                        isFluxPortVideo ||
                         currentType === CHANNEL_TYPE_TASK_PLUGIN ||
                         currentType === CHANNEL_TYPE_VLLM ||
                         currentType === CHANNEL_TYPE_SGLANG
@@ -4421,13 +4473,14 @@ export function ChannelMutateDrawer({
                     <FormControl>
                       <Input placeholder={baseUrlPlaceholder} {...field} />
                     </FormControl>
-                    {currentType !== CHANNEL_TYPE_TASK_PLUGIN && (
-                      <FormDescription>
-                        {t(
-                          'Custom API base URL. For official channels, New API has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.'
-                        )}
-                      </FormDescription>
-                    )}
+                    {!isFluxPortVideo &&
+                      currentType !== CHANNEL_TYPE_TASK_PLUGIN && (
+                        <FormDescription>
+                          {t(
+                            'Custom API base URL. For official channels, New API has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.'
+                          )}
+                        </FormDescription>
+                      )}
                     {currentType === CHANNEL_TYPE_TASK_PLUGIN &&
                       !boundTaskPlugin?.baseUrl && (
                         <FormDescription>
@@ -5075,6 +5128,44 @@ export function ChannelMutateDrawer({
                 disabled={sensitiveLocked}
                 className='space-y-4 disabled:opacity-60'
               >
+                {asyncImageConfigurationVisible && (
+                  <>
+                    <FormField
+                      control={form.control}
+                      name='async_image_enabled'
+                      render={({ field }) => (
+                        <FormItem className='flex items-center justify-between gap-4 px-4 py-3'>
+                          <div className='min-w-0 space-y-0.5'>
+                            <FormLabel>
+                              {t('Enable asynchronous image generation')}
+                            </FormLabel>
+                            <FormDescription>
+                              {t(
+                                'Use this channel for asynchronous image requests. Select FluxPort to enable Tripo3D tasks.'
+                              )}
+                            </FormDescription>
+                          </div>
+                          <FormControl>
+                            <Switch
+                              disabled={sensitiveLocked}
+                              checked={field.value}
+                              onCheckedChange={field.onChange}
+                            />
+                          </FormControl>
+                        </FormItem>
+                      )}
+                    />
+
+                    {currentAsyncImageEnabled && (
+                      <AsyncImageProtocolField disabled={sensitiveLocked} />
+                    )}
+                  </>
+                )}
+
+                {videoProtocolConfigurationVisible && (
+                  <VideoProtocolField disabled={sensitiveLocked} />
+                )}
+
                 {taskPollingFields}
                 {proxyFields}
                 {httpProtocolFields}

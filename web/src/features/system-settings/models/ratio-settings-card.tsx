@@ -53,6 +53,7 @@ import {
   normalizeJsonString,
   validateJsonString,
 } from './utils'
+import { isVideoResolutionPricesMap } from './video-resolution-prices'
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
 
@@ -126,8 +127,27 @@ const createModelSchema = (t: Translate) =>
     AudioRatio: createJsonStringField(t),
     AudioCompletionRatio: createJsonStringField(t),
     ExposeRatioEnabled: z.boolean(),
+    FreeModelBannerEnabled: z.boolean(),
     BillingMode: createJsonStringField(t),
     BillingExpr: createJsonStringField(t),
+    PriceSchedules: createJsonStringField(t),
+    VideoResolutionPrices: createJsonStringField(t, {
+      predicate: isVideoResolutionPricesMap,
+      predicateMessage:
+        'Video quality prices must map models to non-negative prices for 480p, 720p, 768p, 1080p or 2k.',
+    }),
+    TaskDurationMultiplier: createJsonStringField(t, {
+      predicate: (parsed) =>
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        !Array.isArray(parsed) &&
+        Object.entries(parsed).every(
+          ([model, value]) =>
+            model.trim().length > 0 && typeof value === 'boolean'
+        ),
+      predicateMessage:
+        'Expected a JSON object mapping model identifiers to booleans',
+    }),
     PluginBillingExpr: createJsonStringField(t),
   })
 
@@ -165,6 +185,27 @@ type RatioSettingsCardProps = {
   visibleTabs?: RatioTabId[]
 }
 
+function normalizeModelValues(values: ModelFormValues): ModelFormValues {
+  return {
+    ModelPrice: normalizeJsonString(values.ModelPrice),
+    ModelRatio: normalizeJsonString(values.ModelRatio),
+    CacheRatio: normalizeJsonString(values.CacheRatio),
+    CreateCacheRatio: normalizeJsonString(values.CreateCacheRatio),
+    CompletionRatio: normalizeJsonString(values.CompletionRatio),
+    ImageRatio: normalizeJsonString(values.ImageRatio),
+    AudioRatio: normalizeJsonString(values.AudioRatio),
+    AudioCompletionRatio: normalizeJsonString(values.AudioCompletionRatio),
+    ExposeRatioEnabled: values.ExposeRatioEnabled,
+    FreeModelBannerEnabled: values.FreeModelBannerEnabled,
+    BillingMode: normalizeJsonString(values.BillingMode),
+    BillingExpr: normalizeJsonString(values.BillingExpr),
+    PriceSchedules: normalizeJsonString(values.PriceSchedules),
+    TaskDurationMultiplier: normalizeJsonString(values.TaskDurationMultiplier),
+    VideoResolutionPrices: normalizeJsonString(values.VideoResolutionPrices),
+    PluginBillingExpr: normalizeJsonString(values.PluginBillingExpr),
+  }
+}
+
 export function RatioSettingsCard({
   modelDefaults: initialModelDefaults,
   groupDefaults,
@@ -180,12 +221,12 @@ export function RatioSettingsCard({
   const pricingQuery = useModelPricing()
   const savePricing = useSaveModelPricing()
   const [pricingBaseline, setPricingBaseline] =
-    useState<ModelPricingConfig | null>(null)
-  useEffect(() => {
-    if (!pricingBaseline && pricingQuery.data) {
-      setPricingBaseline(pricingQuery.data)
-    }
-  }, [pricingBaseline, pricingQuery.data])
+    useState<ModelPricingConfig | null>(pricingQuery.data ?? null)
+  // Pin the first snapshot for optimistic version checks until an explicit
+  // save, reset or reload. Background fetches must not replace unsaved edits.
+  if (!pricingBaseline && pricingQuery.data) {
+    setPricingBaseline(pricingQuery.data)
+  }
   const modelDefaults = useMemo(
     () =>
       pricingBaseline
@@ -196,6 +237,16 @@ export function RatioSettingsCard({
               pricingBaseline.options['billing_setting.billing_mode'],
             BillingExpr:
               pricingBaseline.options['billing_setting.billing_expr'],
+            PriceSchedules:
+              pricingBaseline.options['billing_setting.price_schedules'],
+            VideoResolutionPrices:
+              pricingBaseline.options[
+                'billing_setting.video_resolution_prices'
+              ],
+            TaskDurationMultiplier:
+              pricingBaseline.options[
+                'billing_setting.task_duration_multiplier'
+              ],
             PluginBillingExpr:
               pricingBaseline.options['billing_setting.plugin_billing_expr'],
           }
@@ -223,24 +274,16 @@ export function RatioSettingsCard({
     onError: (error) => handleServerError(error),
   })
 
-  const modelNormalizedDefaults = useRef({
-    ModelPrice: normalizeJsonString(modelDefaults.ModelPrice),
-    ModelRatio: normalizeJsonString(modelDefaults.ModelRatio),
-    CacheRatio: normalizeJsonString(modelDefaults.CacheRatio),
-    CreateCacheRatio: normalizeJsonString(modelDefaults.CreateCacheRatio),
-    CompletionRatio: normalizeJsonString(modelDefaults.CompletionRatio),
-    ImageRatio: normalizeJsonString(modelDefaults.ImageRatio),
-    AudioRatio: normalizeJsonString(modelDefaults.AudioRatio),
-    AudioCompletionRatio: normalizeJsonString(
-      modelDefaults.AudioCompletionRatio
-    ),
-    ExposeRatioEnabled: modelDefaults.ExposeRatioEnabled,
-    BillingMode: normalizeJsonString(modelDefaults.BillingMode),
-    BillingExpr: normalizeJsonString(modelDefaults.BillingExpr),
-    PluginBillingExpr: normalizeJsonString(modelDefaults.PluginBillingExpr),
-  })
-  const [savedModelValues, setSavedModelValues] = useState(
-    modelNormalizedDefaults.current
+  const [lastSave, setLastSave] = useState<{
+    source: ModelFormValues
+    values: ModelFormValues
+  } | null>(null)
+  const savedModelValues = useMemo(
+    () =>
+      lastSave?.source === modelDefaults
+        ? lastSave.values
+        : normalizeModelValues(modelDefaults),
+    [lastSave, modelDefaults]
   )
 
   const groupNormalizedDefaults = useRef({
@@ -275,6 +318,13 @@ export function RatioSettingsCard({
       ),
       BillingMode: formatJsonForTextarea(modelDefaults.BillingMode),
       BillingExpr: formatJsonForTextarea(modelDefaults.BillingExpr),
+      PriceSchedules: formatJsonForTextarea(modelDefaults.PriceSchedules),
+      TaskDurationMultiplier: formatJsonForTextarea(
+        modelDefaults.TaskDurationMultiplier
+      ),
+      VideoResolutionPrices: formatJsonForTextarea(
+        modelDefaults.VideoResolutionPrices
+      ),
       PluginBillingExpr: formatJsonForTextarea(modelDefaults.PluginBillingExpr),
     },
   })
@@ -296,24 +346,6 @@ export function RatioSettingsCard({
   })
 
   useEffect(() => {
-    modelNormalizedDefaults.current = {
-      ModelPrice: normalizeJsonString(modelDefaults.ModelPrice),
-      ModelRatio: normalizeJsonString(modelDefaults.ModelRatio),
-      CacheRatio: normalizeJsonString(modelDefaults.CacheRatio),
-      CreateCacheRatio: normalizeJsonString(modelDefaults.CreateCacheRatio),
-      CompletionRatio: normalizeJsonString(modelDefaults.CompletionRatio),
-      ImageRatio: normalizeJsonString(modelDefaults.ImageRatio),
-      AudioRatio: normalizeJsonString(modelDefaults.AudioRatio),
-      AudioCompletionRatio: normalizeJsonString(
-        modelDefaults.AudioCompletionRatio
-      ),
-      ExposeRatioEnabled: modelDefaults.ExposeRatioEnabled,
-      BillingMode: normalizeJsonString(modelDefaults.BillingMode),
-      BillingExpr: normalizeJsonString(modelDefaults.BillingExpr),
-      PluginBillingExpr: normalizeJsonString(modelDefaults.PluginBillingExpr),
-    }
-    setSavedModelValues(modelNormalizedDefaults.current)
-
     modelForm.reset({
       ...modelDefaults,
       ModelPrice: formatJsonForTextarea(modelDefaults.ModelPrice),
@@ -328,6 +360,13 @@ export function RatioSettingsCard({
       ),
       BillingMode: formatJsonForTextarea(modelDefaults.BillingMode),
       BillingExpr: formatJsonForTextarea(modelDefaults.BillingExpr),
+      PriceSchedules: formatJsonForTextarea(modelDefaults.PriceSchedules),
+      TaskDurationMultiplier: formatJsonForTextarea(
+        modelDefaults.TaskDurationMultiplier
+      ),
+      VideoResolutionPrices: formatJsonForTextarea(
+        modelDefaults.VideoResolutionPrices
+      ),
       PluginBillingExpr: formatJsonForTextarea(modelDefaults.PluginBillingExpr),
     })
   }, [modelDefaults, modelForm])
@@ -361,36 +400,31 @@ export function RatioSettingsCard({
 
   const saveModelRatios = useCallback(
     async (values: ModelFormValues) => {
-      const normalized = {
-        ModelPrice: normalizeJsonString(values.ModelPrice),
-        ModelRatio: normalizeJsonString(values.ModelRatio),
-        CacheRatio: normalizeJsonString(values.CacheRatio),
-        CreateCacheRatio: normalizeJsonString(values.CreateCacheRatio),
-        CompletionRatio: normalizeJsonString(values.CompletionRatio),
-        ImageRatio: normalizeJsonString(values.ImageRatio),
-        AudioRatio: normalizeJsonString(values.AudioRatio),
-        AudioCompletionRatio: normalizeJsonString(values.AudioCompletionRatio),
-        ExposeRatioEnabled: values.ExposeRatioEnabled,
-        BillingMode: normalizeJsonString(values.BillingMode),
-        BillingExpr: normalizeJsonString(values.BillingExpr),
-        PluginBillingExpr: normalizeJsonString(values.PluginBillingExpr),
-      }
+      const normalized = normalizeModelValues(values)
 
       if (!pricingBaseline) return
       try {
         const changes = buildPricingChanges(
           pricingBaseline,
-          pricingOptions(modelNormalizedDefaults.current),
+          pricingOptions(savedModelValues),
           pricingOptions(normalized)
         )
         const visibilityChanged =
-          normalized.ExposeRatioEnabled !==
-          modelNormalizedDefaults.current.ExposeRatioEnabled
-        if (!changes.length && !visibilityChanged) {
+          normalized.ExposeRatioEnabled !== savedModelValues.ExposeRatioEnabled
+        const bannerChanged =
+          normalized.FreeModelBannerEnabled !==
+          savedModelValues.FreeModelBannerEnabled
+        if (!changes.length && !visibilityChanged && !bannerChanged) {
           toast.info(t('No model price changes to save'))
           return
         }
-        await savePricing.mutateAsync(changes)
+        if (changes.length) await savePricing.mutateAsync(changes)
+        if (bannerChanged) {
+          await updateOption.mutateAsync({
+            key: 'billing_setting.free_model_banner_enabled',
+            value: normalized.FreeModelBannerEnabled,
+          })
+        }
         if (visibilityChanged) {
           await updateOption.mutateAsync({
             key: 'ExposeRatioEnabled',
@@ -399,14 +433,21 @@ export function RatioSettingsCard({
         }
         const refreshed = await pricingQuery.refetch()
         setPricingBaseline(refreshed.data ?? null)
-        modelNormalizedDefaults.current = normalized
-        setSavedModelValues(normalized)
+        setLastSave({ source: modelDefaults, values: normalized })
         toast.success(t('Model pricing saved'))
       } catch (error) {
         handleServerError(error)
       }
     },
-    [t, updateOption, pricingBaseline, savePricing, pricingQuery]
+    [
+      t,
+      updateOption,
+      pricingBaseline,
+      savePricing,
+      pricingQuery,
+      modelDefaults,
+      savedModelValues,
+    ]
   )
 
   const saveGroupRatios = useCallback(
@@ -448,7 +489,7 @@ export function RatioSettingsCard({
 
   const handleResetRatios = useCallback(() => {
     setConfirmOpen(true)
-  }, [])
+  }, [setConfirmOpen])
 
   const { mutate: resetMutate } = resetMutation
   const handleConfirmReset = useCallback(() => {

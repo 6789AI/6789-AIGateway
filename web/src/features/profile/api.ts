@@ -125,13 +125,12 @@ export function deleteUserAccount(
  */
 export async function sendEmailVerification(
   email: string,
-  turnstileToken?: string
+  botProtectionProof?: string
 ): Promise<ApiResponse> {
-  const params = new URLSearchParams({ email })
-  if (turnstileToken) {
-    params.append('turnstile', turnstileToken)
-  }
-  const res = await api.get(`/api/verification?${params}`)
+  const res = await api.get('/api/verification', {
+    params: { email },
+    headers: { 'X-Bot-Protection': botProtectionProof ?? '' },
+  })
   return res.data
 }
 
@@ -297,11 +296,10 @@ export async function getCheckinStatus(
  * Perform daily checkin
  */
 export async function performCheckin(
-  turnstileToken?: string
+  botProtectionProof?: string
 ): Promise<ApiResponse<CheckinResponse>> {
-  const url = turnstileToken
-    ? `/api/user/checkin?turnstile=${encodeURIComponent(turnstileToken)}`
-    : '/api/user/checkin'
-  const res = await api.post(url)
+  const res = await api.post('/api/user/checkin', undefined, {
+    headers: { 'X-Bot-Protection': botProtectionProof ?? '' },
+  })
   return res.data
 }

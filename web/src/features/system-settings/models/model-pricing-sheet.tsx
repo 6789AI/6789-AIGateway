@@ -39,6 +39,7 @@ import { Button } from '@/components/ui/button'
 import {
   Field,
   FieldDescription,
+  FieldError,
   FieldGroup,
   FieldLabel,
 } from '@/components/ui/field'
@@ -60,6 +61,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   previewModelPricing,
@@ -107,13 +109,21 @@ import {
   type LaneKey,
   type ModelPricingFormValues,
   type ModelRatioData,
+  type PriceSchedule,
   type PricingMode,
 } from './model-pricing-core'
 import { PriceInput, PriceLane } from './model-pricing-inputs'
+import { validatePriceSchedules } from './price-schedule'
 import { formatPricingNumber } from './pricing-format'
+import { ScheduledPricingEditor } from './scheduled-pricing-editor'
 import { TaskPluginPricingEditor } from './task-plugin-pricing-editor'
 import { TaskUsagePricingEditor } from './task-usage-pricing-editor'
 import { TieredPricingEditor } from './tiered-pricing-editor'
+import { VideoResolutionPriceEditor } from './video-resolution-price-editor'
+import {
+  VIDEO_RESOLUTIONS,
+  parseVideoResolutionPriceDraft,
+} from './video-resolution-prices'
 
 export type { ModelRatioData } from './model-pricing-core'
 
@@ -239,6 +249,15 @@ export const ModelPricingEditorPanel = forwardRef<
     meta: { errorToast: false },
   })
   const [requestRuleExpr, setRequestRuleExpr] = useState('')
+  const [priceSchedules, setPriceSchedules] = useState<PriceSchedule[]>([])
+  const [multiplyByDuration, setMultiplyByDuration] = useState(true)
+  const [videoResolutionPrices, setVideoResolutionPrices] = useState<
+    Record<string, string>
+  >({})
+  const [resolutionPriceInvalid, setResolutionPriceInvalid] = useState(false)
+  const [scheduleValidationError, setScheduleValidationError] = useState<
+    string | null
+  >(null)
   const [pluginExpressions, setPluginExpressions] = useState<
     Record<string, string>
   >({})
@@ -248,6 +267,8 @@ export const ModelPricingEditorPanel = forwardRef<
   >(null)
   const autoSwitchedForRef = useRef<string | null>(null)
   const isEditMode = !!editData
+  const durationSwitchId = useId()
+  const durationDescriptionId = `${durationSwitchId}-description`
   const hasLegacyPricing =
     editData &&
     [
@@ -367,6 +388,15 @@ export const ModelPricingEditorPanel = forwardRef<
       setPricingMode(initialPricingMode)
       setBillingExpr(initialBillingExpr)
       setRequestRuleExpr(editData.requestRuleExpr || '')
+      setPriceSchedules(editData.priceSchedules || [])
+      setMultiplyByDuration(editData.multiplyByDuration ?? true)
+      setVideoResolutionPrices(
+        Object.fromEntries(
+          Object.entries(editData.videoResolutionPrices || {}).map(
+            ([key, value]) => [key, String(value)]
+          )
+        )
+      )
     } else {
       form.reset({
         name: '',
@@ -382,11 +412,16 @@ export const ModelPricingEditorPanel = forwardRef<
       setPricingMode('tiered_expr')
       setBillingExpr(DEFAULT_TOKEN_BILLING_EXPR)
       setRequestRuleExpr('')
+      setPriceSchedules([])
+      setMultiplyByDuration(true)
+      setVideoResolutionPrices({})
     }
 
     setPromptPrice(nextLaneState.promptPrice)
     setLanePrices(nextLaneState.prices)
     setLaneEnabled(nextLaneState.enabled)
+    setResolutionPriceInvalid(false)
+    setScheduleValidationError(null)
     setEditorReloadToken((token) => token + 1)
     autoSwitchedForRef.current = null
   }, [editData, form, initialPricingMode, initialBillingExpr])
@@ -410,10 +445,22 @@ export const ModelPricingEditorPanel = forwardRef<
         pricingMode !== initialPricingMode ||
         billingExpr !== initialBillingExpr ||
         requestRuleExpr !== (editData?.requestRuleExpr ?? '') ||
-        !pluginExpressionsEqual(pluginExpressions, editData?.pluginBillingExpr)
+        !pluginExpressionsEqual(
+          pluginExpressions,
+          editData?.pluginBillingExpr
+        ) ||
+        JSON.stringify(priceSchedules) !==
+          JSON.stringify(editData?.priceSchedules ?? []) ||
+        multiplyByDuration !== (editData?.multiplyByDuration ?? true) ||
+        JSON.stringify(
+          parseVideoResolutionPriceDraft(videoResolutionPrices)
+        ) !== JSON.stringify(editData?.videoResolutionPrices ?? {})
     )
   }, [
     onDirtyChange,
+    priceSchedules,
+    multiplyByDuration,
+    videoResolutionPrices,
     form.formState.isDirty,
     pricingMode,
     billingExpr,
@@ -539,10 +586,19 @@ export const ModelPricingEditorPanel = forwardRef<
     setConversionReason('')
     const nextMode = value as PricingMode
     setPricingMode(nextMode)
+    setScheduleValidationError(null)
     if (nextMode === 'tiered_expr' && !billingExpr) {
       setBillingExpr(defaultTaskBillingExpr || DEFAULT_TOKEN_BILLING_EXPR)
     }
   }
+
+  const handlePriceSchedulesChange = useCallback(
+    (schedules: PriceSchedule[]) => {
+      setPriceSchedules(schedules)
+      setScheduleValidationError(null)
+    },
+    []
+  )
 
   const previewRows = useMemo(() => {
     let previewLanes = {
@@ -555,7 +611,7 @@ export const ModelPricingEditorPanel = forwardRef<
         pricingRow(watchedValues.name, effectivePreview.effective)
       )
     }
-    return buildPreviewRows(
+    const rows = buildPreviewRows(
       watchedValues,
       pricingMode,
       resolvedBillingExpr,
@@ -568,7 +624,30 @@ export const ModelPricingEditorPanel = forwardRef<
       effectivePreview?.cacheWriteMode,
       effectivePreview?.billingDetails
     )
+    if (priceSchedules.length) {
+      rows.push({
+        key: 'schedules',
+        label: t('Time-based activities'),
+        value: `${priceSchedules.length} ${t('rules')}`,
+      })
+    }
+    if (pricingMode === 'per-request') {
+      for (const tier of VIDEO_RESOLUTIONS) {
+        const amount = videoResolutionPrices[tier]?.trim()
+        if (amount) {
+          rows.push({
+            key: tier,
+            label: tier.toUpperCase().replace('P', 'p'),
+            value: `$${amount} / ${multiplyByDuration ? t('second') : t('request')}`,
+          })
+        }
+      }
+    }
+    return rows
   }, [
+    videoResolutionPrices,
+    multiplyByDuration,
+    priceSchedules,
     resolvedBillingExpr,
     laneEnabled,
     lanePrices,
@@ -627,6 +706,38 @@ export const ModelPricingEditorPanel = forwardRef<
   }, [editData, laneEnabled, lanePrices, pricingMode, promptPrice, t])
 
   const validatePricingValues = useCallback(() => {
+    const invalid =
+      pricingMode === 'per-request' &&
+      parseVideoResolutionPriceDraft(videoResolutionPrices) === null
+    setResolutionPriceInvalid(invalid)
+    if (invalid) return false
+    if (pricingMode === 'per-request') {
+      const basePrice = toNumberOrNull(form.getValues('price'))
+      if (
+        (basePrice === null &&
+          (priceSchedules.length > 0 || hasValue(form.getValues('price')))) ||
+        (basePrice !== null && basePrice < 0)
+      ) {
+        form.setError('price', {
+          message: t('Base price must be zero or greater.'),
+        })
+        return false
+      }
+    }
+
+    const scheduleError =
+      priceSchedules.length > 0
+        ? validatePriceSchedules(
+            priceSchedules,
+            t,
+            pricingMode === 'per-request'
+          )
+        : null
+    setScheduleValidationError(scheduleError)
+    if (scheduleError) {
+      return false
+    }
+
     if (
       pricingMode === 'per-token' &&
       ((toNumberOrNull(promptPrice) === 0 &&
@@ -670,7 +781,16 @@ export const ModelPricingEditorPanel = forwardRef<
     }
 
     return true
-  }, [form, laneEnabled, lanePrices, pricingMode, promptPrice, t])
+  }, [
+    form,
+    laneEnabled,
+    lanePrices,
+    priceSchedules,
+    pricingMode,
+    promptPrice,
+    videoResolutionPrices,
+    t,
+  ])
 
   const buildSubmitData = useCallback(
     (values: ModelPricingFormValues) => {
@@ -696,10 +816,21 @@ export const ModelPricingEditorPanel = forwardRef<
         data.billingExpr = resolvedBillingExpr
         data.requestRuleExpr = requestRuleExpr
       }
+      if (priceSchedules.length > 0) {
+        data.priceSchedules = priceSchedules
+      }
+      if (pricingMode === 'per-request') {
+        data.multiplyByDuration = multiplyByDuration
+        data.videoResolutionPrices =
+          parseVideoResolutionPriceDraft(videoResolutionPrices) || {}
+      }
 
       return data
     },
     [
+      multiplyByDuration,
+      videoResolutionPrices,
+      priceSchedules,
       pricingMode,
       requestRuleExpr,
       resolvedBillingExpr,
@@ -1161,6 +1292,36 @@ export const ModelPricingEditorPanel = forwardRef<
                             </FormItem>
                           )}
                         />
+                        <VideoResolutionPriceEditor
+                          prices={videoResolutionPrices}
+                          onChange={(prices) => {
+                            setVideoResolutionPrices(prices)
+                            setResolutionPriceInvalid(false)
+                          }}
+                          multiplyByDuration={multiplyByDuration}
+                          invalid={resolutionPriceInvalid}
+                        />
+                        <Field
+                          orientation='horizontal'
+                          className='rounded-md border p-3'
+                        >
+                          <div className='min-w-0 flex-1'>
+                            <FieldLabel htmlFor={durationSwitchId}>
+                              {t('Multiply fixed video price by duration')}
+                            </FieldLabel>
+                            <FieldDescription id={durationDescriptionId}>
+                              {t(
+                                'When enabled, video task charges use the fixed request price multiplied by seconds. Resolution and other ratios still apply.'
+                              )}
+                            </FieldDescription>
+                          </div>
+                          <Switch
+                            id={durationSwitchId}
+                            checked={multiplyByDuration}
+                            onCheckedChange={setMultiplyByDuration}
+                            aria-describedby={durationDescriptionId}
+                          />
+                        </Field>
                       </FieldGroup>
                     </TabsContent>
 
@@ -1171,6 +1332,36 @@ export const ModelPricingEditorPanel = forwardRef<
                     </TabsContent>
                   </Tabs>
                 </TaskPluginPricingEditor>
+                <div className='border-t pt-5'>
+                  <Field
+                    data-invalid={scheduleValidationError ? true : undefined}
+                  >
+                    <div>
+                      <FieldLabel>{t('Time-based activities')}</FieldLabel>
+                      <FieldDescription>
+                        {t(
+                          'Schedule free periods or discounts without changing the base billing mode.'
+                        )}
+                      </FieldDescription>
+                    </div>
+                    {priceSchedules.length > 0 && (
+                      <Alert>
+                        <AlertTriangle data-icon='inline-start' />
+                        <AlertDescription>
+                          {t(
+                            'When activities overlap, the lowest effective price is used. The matched activity is fixed for the entire request.'
+                          )}
+                        </AlertDescription>
+                      </Alert>
+                    )}
+                    <ScheduledPricingEditor
+                      schedules={priceSchedules}
+                      onChange={handlePriceSchedulesChange}
+                      allowFixedPrice={pricingMode === 'per-request'}
+                    />
+                    <FieldError>{scheduleValidationError}</FieldError>
+                  </Field>
+                </div>
               </FieldGroup>
 
               <aside

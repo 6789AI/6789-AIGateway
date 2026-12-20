@@ -80,6 +80,13 @@ export function getSyncPriceKind(
   }
   if (typeof values?.model_price === 'number') return 'request'
   if (typeof values?.model_ratio === 'number') return 'token'
+  if (
+    values?.video_resolution_prices ||
+    values?.price_schedules?.length ||
+    values?.task_duration_multiplier !== undefined
+  ) {
+    return 'request'
+  }
   return 'unset'
 }
 
@@ -93,7 +100,7 @@ export function sameSyncPrice(
     const b = right[field as keyof PricingSyncValues]
     if (typeof a === 'number' && typeof b === 'number') {
       if (Math.abs(a - b) >= 1e-9) return false
-    } else if (a !== b) return false
+    } else if (JSON.stringify(a) !== JSON.stringify(b)) return false
   }
   return true
 }
@@ -117,13 +124,35 @@ export function getSyncPriceLines(
   t: (key: string) => string,
   currency = USD_PRICING_CURRENCY
 ): Array<{ label: string; value: string }> {
+  const policies: Array<{ label: string; value: string }> = []
+  if (values.price_schedules?.length) {
+    policies.push({
+      label: t('Time-based activities'),
+      value: String(values.price_schedules.length),
+    })
+  }
+  if (values.task_duration_multiplier !== undefined) {
+    policies.push({
+      label: t('Multiply by duration'),
+      value: values.task_duration_multiplier ? t('Enabled') : t('Disabled'),
+    })
+  }
+  for (const [quality, amount] of Object.entries(
+    values.video_resolution_prices ?? {}
+  )) {
+    policies.push({
+      label: quality,
+      value: formatSyncPriceAmount(amount, currency),
+    })
+  }
   if (getSyncPriceKind(values) === 'request') {
-    return [
-      {
+    if (typeof values.model_price === 'number') {
+      policies.unshift({
         label: t('Per-request'),
-        value: formatSyncPriceAmount(Number(values.model_price), currency),
-      },
-    ]
+        value: formatSyncPriceAmount(values.model_price, currency),
+      })
+    }
+    return policies
   }
   if (getSyncPriceKind(values) !== 'token') return []
   const input = Number(values.model_ratio) * 2
@@ -159,7 +188,7 @@ export function getSyncPriceLines(
       value: formatted ? formatSyncPriceAmount(price, currency) : '—',
     })
   }
-  return lines
+  return [...lines, ...policies]
 }
 
 export function getSyncExpressionPricing(

@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { PriceSchedule } from './models/model-pricing-core'
+
 export type SystemOption = {
   key: string
   value: string
@@ -74,6 +76,18 @@ export type ConfirmPaymentComplianceResponse = {
     confirmed_at: number
     confirmed_by: number
   }
+}
+
+export type InviteCountRecalculationResult = {
+  users_scanned: number
+  invitation_relations: number
+  users_updated: number
+}
+
+export type InviteCountRecalculationResponse = {
+  success: boolean
+  message: string
+  data?: InviteCountRecalculationResult
 }
 
 export type SystemTaskStatus = 'pending' | 'running' | 'succeeded' | 'failed'
@@ -142,6 +156,38 @@ export type SystemTaskFilters = {
 
 export type SiteSettings = {
   Notice: string
+  'global_banner.enabled': boolean
+  'global_banner.content': string
+  'global_banner.background_color': string
+  'global_banner.text_color': string
+  'global_banner.icon': string
+  'global_banner.effect_enabled': boolean
+  'global_banner.effect_preset': string
+  'global_banner.effect_emoji_theme': string
+  'global_banner.effect_emoji_density': number
+  'global_banner.effect_color': string
+  'global_banner.effect_highlight_color': string
+  'global_banner.countdown_enabled': boolean
+  'global_banner.countdown_end_at': number
+  'global_banner.link_url': string
+  'global_banner.button_text': string
+  'global_banner.button_color': string
+  'marketing_banner.enabled': boolean
+  'marketing_banner.content': string
+  'marketing_banner.background_color': string
+  'marketing_banner.text_color': string
+  'marketing_banner.icon': string
+  'marketing_banner.effect_enabled': boolean
+  'marketing_banner.effect_preset': string
+  'marketing_banner.effect_emoji_theme': string
+  'marketing_banner.effect_emoji_density': number
+  'marketing_banner.effect_color': string
+  'marketing_banner.effect_highlight_color': string
+  'marketing_banner.countdown_enabled': boolean
+  'marketing_banner.countdown_end_at': number
+  'marketing_banner.link_url': string
+  'marketing_banner.button_text': string
+  'marketing_banner.button_color': string
   SystemName: string
   Logo: string
   Footer: string
@@ -154,6 +200,7 @@ export type SiteSettings = {
   'legal.privacy_policy': string
   HeaderNavModules: string
   SidebarModulesAdmin: string
+  SidebarNavColors: string
 }
 
 export type AuthSettings = {
@@ -193,8 +240,25 @@ export type AuthSettings = {
   WeChatServerToken: string
   WeChatAccountQRCodeImageURL: string
   TurnstileCheckEnabled: boolean
+  BotProtectionProvider: 'turnstile' | 'recaptcha' | 'geetest_v4' | 'cap'
+  BotProtectionLoginEnabled: boolean
+  BotProtectionRegisterEnabled: boolean
+  BotProtectionEmailVerificationEnabled: boolean
+  BotProtectionPasswordResetEnabled: boolean
+  BotProtectionCheckinEnabled: boolean
   TurnstileSiteKey: string
   TurnstileSecretKey: string
+  TurnstileSecretKeyConfigured: boolean
+  ReCaptchaSiteKey: string
+  ReCaptchaSecretKey: string
+  ReCaptchaSecretKeyConfigured: boolean
+  GeeTestCaptchaId: string
+  GeeTestSecretKey: string
+  GeeTestSecretKeyConfigured: boolean
+  CapServerURL: string
+  CapSiteKey: string
+  CapSecretKey: string
+  CapSecretKeyConfigured: boolean
   'passkey.enabled': boolean
   'passkey.rp_display_name': string
   'passkey.rp_id': string
@@ -256,6 +320,10 @@ export type ModelSettings = {
   ExposeRatioEnabled: boolean
   'billing_setting.billing_mode': string
   'billing_setting.billing_expr': string
+  'billing_setting.price_schedules': string
+  'billing_setting.task_duration_multiplier': string
+  'billing_setting.video_resolution_prices': string
+  'billing_setting.free_model_banner_enabled': boolean
   'billing_setting.plugin_billing_expr': string
   'tool_price_setting.prices': string
   TopupGroupRatio: string
@@ -274,6 +342,10 @@ export type BillingSettings = {
   QuotaForNewUser: number
   QuotaForInviter: number
   QuotaForInvitee: number
+  QuotaForInviterEnabled: boolean
+  QuotaForInviteeEnabled: boolean
+  AffiliateRebateEnabled: boolean
+  AffiliateRebatePercentage: number
   TopUpLink: string
   'quota_setting.enable_free_model_pre_consume': boolean
   'quota_setting.trust_quota_usd': number
@@ -296,6 +368,10 @@ export type BillingSettings = {
   ExposeRatioEnabled: boolean
   'billing_setting.billing_mode': string
   'billing_setting.billing_expr': string
+  'billing_setting.price_schedules': string
+  'billing_setting.task_duration_multiplier': string
+  'billing_setting.video_resolution_prices': string
+  'billing_setting.free_model_banner_enabled': boolean
   'billing_setting.plugin_billing_expr': string
   'tool_price_setting.prices': string
   TopupGroupRatio: string
@@ -366,6 +442,7 @@ export type OperationsSettings = {
   SelfUseModeEnabled: boolean
   QuotaRemindEnabled: boolean
   QuotaRemindThreshold: string
+  EmailSenderProvider: 'smtp' | 'bt_mail'
   EmailProvider: 'smtp' | 'resend'
   ResendApiKey: string
   ResendKeyConfigured: boolean
@@ -373,12 +450,18 @@ export type OperationsSettings = {
   SMTPServer: string
   SMTPPort: string
   SMTPAccount: string
+  SMTPFromName: string
   SMTPFrom: string
   SMTPToken: string
   SMTPSSLEnabled: boolean
   SMTPStartTLSEnabled: boolean
   SMTPInsecureSkipVerify: boolean
   SMTPForceAuthLogin: boolean
+  BTMailAPIURL: string
+  BTMailFromName: string
+  BTMailFrom: string
+  BTMailPassword: string
+  BTMailPasswordConfigured: boolean
   WorkerUrl: string
   WorkerValidKey: string
   WorkerAllowHttpImageRequestEnabled: boolean
@@ -401,6 +484,7 @@ export type OperationsSettings = {
 }
 
 export type SecuritySettings = {
+  GatewayRateLimits: string
   ModelRequestRateLimitEnabled: boolean
   ModelRequestRateLimitCount: number
   ModelRequestRateLimitSuccessCount: number
@@ -436,10 +520,20 @@ export type RatioType =
   | 'model_price'
   | 'billing_mode'
   | 'billing_expr'
+  | 'price_schedules'
+  | 'task_duration_multiplier'
+  | 'video_resolution_prices'
+
+export type RatioSyncValue =
+  | Record<string, number>
+  | number
+  | string
+  | boolean
+  | Array<Record<string, unknown>>
 
 export type RatioDifference = {
-  current: number | string | null
-  upstreams: Record<string, number | string | 'same'>
+  current: RatioSyncValue | null
+  upstreams: Record<string, RatioSyncValue | 'same' | null>
   confidence: Record<string, boolean>
 }
 
@@ -448,7 +542,19 @@ export type DifferencesMap = Record<
   Partial<Record<RatioType, RatioDifference>>
 >
 
-export type PricingSyncValues = Partial<Record<RatioType, number | string>>
+export type PricingSyncValues = Partial<
+  Record<
+    Exclude<
+      RatioType,
+      'price_schedules' | 'task_duration_multiplier' | 'video_resolution_prices'
+    >,
+    number | string
+  >
+> & {
+  price_schedules?: PriceSchedule[]
+  task_duration_multiplier?: boolean
+  video_resolution_prices?: Record<string, number>
+}
 export type PricingSyncModels = Record<
   string,
   { current: PricingSyncValues; upstreams: Record<string, PricingSyncValues> }

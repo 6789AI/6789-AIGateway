@@ -245,6 +245,9 @@ describe('security page migration', () => {
 
   it('Profile retains preferences and no longer mounts security controls or requests', async () => {
     await renderPage('/profile')
+    await userEvent
+      .setup()
+      .click(await screen.findByRole('button', { name: 'Settings' }))
     await waitFor(() =>
       expect(
         screen.getByRole('button', { name: 'Save Settings' })

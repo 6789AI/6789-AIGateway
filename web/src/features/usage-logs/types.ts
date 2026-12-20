@@ -334,6 +334,7 @@ export interface LogOtherData {
   po?: string[]
   request_plugins?: RequestPluginRecordItem[]
   billing_source?: string
+  promotion_free_usage?: boolean
   group?: string
   stream_status?: {
     status?: string
@@ -415,7 +416,7 @@ export interface TaskLog {
   id: number
   user_id: number
   username?: string
-  platform: string // suno, kling, runway, etc.
+  platform: string // Admin-only provider identifier; empty in user log responses.
   task_id: string
   action: string // MUSIC, LYRICS, GENERATE, TEXT_GENERATE, etc.
   channel_id: number
@@ -437,6 +438,7 @@ export interface TaskLog {
   // retrieval is not offered for it.
   result_discarded?: boolean
   fail_reason?: string
+  result_url?: string
   status: string // NOT_START, SUBMITTED, IN_PROGRESS, SUCCESS, FAILURE, QUEUED, UNKNOWN
   admin_info?: {
     request_id?: string
@@ -619,4 +621,8 @@ export interface UserInfo {
   aff_count?: number
   aff_quota?: number
   remark?: string
+  free_usage_limit?: number
+  free_usage_used?: number
+  free_usage_remaining?: number
+  free_usage_active?: boolean
 }

@@ -39,6 +39,7 @@ type DialogType =
   | 'vendors'
   | 'price-sync'
   | 'update-vendor'
+  | 'manage-vendors'
   | 'missing-models'
   | 'sync-wizard'
   | 'prefill-groups'

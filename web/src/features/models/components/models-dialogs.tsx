@@ -22,6 +22,7 @@ import { ModelSquareOrderDialog } from './dialogs/model-square-order-dialog'
 import { PrefillGroupManagement } from './dialogs/prefill-group-management'
 import { PriceSyncDialog } from './dialogs/price-sync-dialog'
 import { SyncWizardDialog } from './dialogs/sync-wizard-dialog'
+import { VendorManagementDialog } from './dialogs/vendor-management-dialog'
 import { VendorMutateDialog } from './dialogs/vendor-mutate-dialog'
 import { ModelMutateDrawer } from './drawers/model-mutate-drawer'
 import { useModels } from './models-provider'
@@ -32,6 +33,7 @@ export function ModelsDialogs() {
     setOpen,
     currentRow,
     currentVendor,
+    setCurrentVendor,
     descriptionData,
     setDescriptionData,
   } = useModels()
@@ -54,11 +56,24 @@ export function ModelsDialogs() {
         currentRow={currentRow}
       />
 
+      <VendorManagementDialog
+        open={open === 'manage-vendors'}
+        onOpenChange={(v) => !v && setOpen(null)}
+        onCreate={() => {
+          setCurrentVendor(null)
+          setOpen('create-vendor')
+        }}
+        onEdit={(vendor) => {
+          setCurrentVendor(vendor)
+          setOpen('update-vendor')
+        }}
+      />
+
       {/* Vendor Create/Update Dialog */}
       <VendorMutateDialog
         key={`${open}-${currentVendor?.id ?? 'new'}`}
         open={open === 'create-vendor' || open === 'update-vendor'}
-        onOpenChange={(v) => !v && setOpen(null)}
+        onOpenChange={(v) => !v && setOpen('manage-vendors')}
         currentVendor={open === 'update-vendor' ? currentVendor : null}
       />
 

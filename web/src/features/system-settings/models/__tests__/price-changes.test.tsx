@@ -54,6 +54,10 @@ const saved = {
   BillingMode: '{}',
   BillingExpr: '{}',
   PluginBillingExpr: '{}',
+  FreeModelBannerEnabled: false,
+  PriceSchedules: '{}',
+  TaskDurationMultiplier: '{}',
+  VideoResolutionPrices: '{}',
   ExposeRatioEnabled: false,
 }
 

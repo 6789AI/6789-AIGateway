@@ -98,6 +98,11 @@ export function SidebarModulesCard() {
           description: t('API usage records'),
         },
         {
+          key: 'troubleshooting',
+          title: t('Troubleshooting'),
+          description: t('Find common error causes and troubleshooting steps.'),
+        },
+        {
           key: 'audit',
           title: t('Audit Logs'),
           description: t('Login, security and access records'),
@@ -125,6 +130,11 @@ export function SidebarModulesCard() {
           description: t('Balance and top-up management'),
         },
         {
+          key: 'redemptionTopup',
+          title: t('Redemption Code Top-up'),
+          description: t('Open the redemption code top-up page.'),
+        },
+        {
           key: 'personal',
           title: t('Personal Settings'),
           description: t('Personal info settings'),
@@ -143,7 +153,7 @@ export function SidebarModulesCard() {
   )
   const visibleSectionDefs = status
     ? sectionDefs.flatMap((section) => {
-        const adminSection = adminConfig[section.key]
+        const adminSection = adminConfig.sections[section.key]
         if (!adminSection?.enabled) return []
 
         const modules = section.modules.filter(

@@ -16,6 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import {
+  resolveBannerEffectPreset,
+  resolveBannerEmojiTheme,
+  resolveEmojiDensity,
+} from '@/features/global-banner'
+import { parseSidebarNavColors } from '@/lib/navigation-colors'
+
 import { SystemInfoSection } from '../general/system-info-section'
 import {
   parseHeaderNavModules,
@@ -25,6 +32,7 @@ import {
 } from '../maintenance/config'
 import { HeaderNavigationSection } from '../maintenance/header-navigation-section'
 import { NoticeSection } from '../maintenance/notice-section'
+import { SidebarColorsSection } from '../maintenance/sidebar-colors-section'
 import { SidebarModulesSection } from '../maintenance/sidebar-modules-section'
 import type { SiteSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
@@ -56,9 +64,66 @@ const SITE_SECTIONS = [
   },
   {
     id: 'notice',
-    titleKey: 'System Notice',
+    titleKey: 'Global banners',
     build: (settings: SiteSettings) => (
-      <NoticeSection defaultValue={settings.Notice ?? ''} />
+      <NoticeSection
+        defaultValues={{
+          Notice: settings.Notice ?? '',
+          GlobalBannerEnabled: settings['global_banner.enabled'],
+          GlobalBannerContent: settings['global_banner.content'],
+          GlobalBannerBackgroundColor:
+            settings['global_banner.background_color'],
+          GlobalBannerTextColor: settings['global_banner.text_color'],
+          GlobalBannerIcon: settings['global_banner.icon'],
+          GlobalBannerEffectEnabled: settings['global_banner.effect_enabled'],
+          GlobalBannerEffectPreset: resolveBannerEffectPreset(
+            settings['global_banner.effect_preset']
+          ),
+          GlobalBannerEffectEmojiTheme: resolveBannerEmojiTheme(
+            settings['global_banner.effect_emoji_theme']
+          ),
+          GlobalBannerEffectEmojiDensity: resolveEmojiDensity(
+            settings['global_banner.effect_emoji_density']
+          ),
+          GlobalBannerEffectColor: settings['global_banner.effect_color'],
+          GlobalBannerEffectHighlightColor:
+            settings['global_banner.effect_highlight_color'],
+          GlobalBannerCountdownEnabled:
+            settings['global_banner.countdown_enabled'],
+          GlobalBannerCountdownEndAt:
+            settings['global_banner.countdown_end_at'],
+          GlobalBannerLinkURL: settings['global_banner.link_url'],
+          GlobalBannerButtonText: settings['global_banner.button_text'],
+          GlobalBannerButtonColor: settings['global_banner.button_color'],
+          MarketingBannerEnabled: settings['marketing_banner.enabled'],
+          MarketingBannerContent: settings['marketing_banner.content'],
+          MarketingBannerBackgroundColor:
+            settings['marketing_banner.background_color'],
+          MarketingBannerTextColor: settings['marketing_banner.text_color'],
+          MarketingBannerIcon: settings['marketing_banner.icon'],
+          MarketingBannerEffectEnabled:
+            settings['marketing_banner.effect_enabled'],
+          MarketingBannerEffectPreset: resolveBannerEffectPreset(
+            settings['marketing_banner.effect_preset']
+          ),
+          MarketingBannerEffectEmojiTheme: resolveBannerEmojiTheme(
+            settings['marketing_banner.effect_emoji_theme']
+          ),
+          MarketingBannerEffectEmojiDensity: resolveEmojiDensity(
+            settings['marketing_banner.effect_emoji_density']
+          ),
+          MarketingBannerEffectColor: settings['marketing_banner.effect_color'],
+          MarketingBannerEffectHighlightColor:
+            settings['marketing_banner.effect_highlight_color'],
+          MarketingBannerCountdownEnabled:
+            settings['marketing_banner.countdown_enabled'],
+          MarketingBannerCountdownEndAt:
+            settings['marketing_banner.countdown_end_at'],
+          MarketingBannerLinkURL: settings['marketing_banner.link_url'],
+          MarketingBannerButtonText: settings['marketing_banner.button_text'],
+          MarketingBannerButtonColor: settings['marketing_banner.button_color'],
+        }}
+      />
     ),
   },
   {
@@ -87,6 +152,20 @@ const SITE_SECTIONS = [
         <SidebarModulesSection
           config={sidebarConfig}
           initialSerialized={sidebarSerialized}
+        />
+      )
+    },
+  },
+  {
+    id: 'sidebar-colors',
+    titleKey: 'Sidebar colors',
+    build: (settings: SiteSettings) => {
+      const config = parseSidebarNavColors(settings.SidebarNavColors)
+      return (
+        <SidebarColorsSection
+          modules={parseSidebarModulesAdmin(settings.SidebarModulesAdmin)}
+          config={config}
+          initialSerialized={JSON.stringify(config)}
         />
       )
     },

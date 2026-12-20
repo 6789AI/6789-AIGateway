@@ -21,8 +21,10 @@ import { memo, useMemo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card'
+import { toIntlLocale } from '@/i18n/languages'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
@@ -39,7 +41,12 @@ import {
 import { parseTags } from '../lib/filters'
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
-import { formatPrice, formatRequestPrice } from '../lib/price'
+import {
+  formatPrice,
+  formatRequestPrice,
+  getVideoResolutionPrices,
+  formatVideoResolutionPrice,
+} from '../lib/price'
 import { taskPriceLabel, taskUsageUnitLabel } from '../lib/task-price-display'
 import type { PricingModel, PriceType, TokenUnit } from '../types'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
@@ -109,6 +116,27 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [model, dynamicPriceOptions, currency]
   )
+  const videoResolutionPrices = getVideoResolutionPrices(model)
+  const promotion = props.model.active_promotion
+
+  let promotionLabel: string | null = null
+  if (promotion?.promotion_type === 'free') {
+    promotionLabel = t('Free offer')
+  } else if (promotion?.promotion_type === 'discount') {
+    const discountRate = promotion.discount_rate
+    if (discountRate !== undefined && Number.isFinite(discountRate)) {
+      const percent = new Intl.NumberFormat(
+        toIntlLocale(i18n.resolvedLanguage || i18n.language),
+        { maximumFractionDigits: 6 }
+      ).format(Math.min(100, Math.max(0, (1 - discountRate) * 100)))
+      promotionLabel = t('{{percent}}% off', { percent })
+    } else {
+      promotionLabel = t('Discount')
+    }
+  } else if (promotion?.promotion_type === 'fixed_price') {
+    promotionLabel = t('Special price')
+  }
+
   let priceSummary: ReactNode
   if (dynamicSummary) {
     const cacheReadEntries = dynamicSummary.secondaryEntries.filter(
@@ -270,7 +298,25 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   }
 
   return (
-    <Card className='hover:ring-foreground/20 h-full min-w-0 gap-3 transition-colors'>
+    <Card
+      data-model-card
+      data-model-promotion={
+        promotionLabel ? promotion?.promotion_type : undefined
+      }
+      className={cn(
+        'hover:ring-foreground/20 relative h-full min-w-0 gap-3 transition-colors',
+        promotionLabel &&
+          'border-promotion/60 bg-promotion/10 hover:bg-promotion/15'
+      )}
+    >
+      {promotionLabel && (
+        <Badge
+          data-model-promotion-badge
+          className='border-promotion/70 bg-promotion text-promotion-foreground absolute start-4 top-0 -translate-y-1/2 rounded-md shadow-xs'
+        >
+          {promotionLabel}
+        </Badge>
+      )}
       <CardHeader className='flex flex-row items-start gap-3'>
         <div
           aria-hidden
@@ -345,6 +391,29 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           )}
           <div className='grid grid-cols-[repeat(auto-fit,minmax(88px,1fr))] gap-x-3 gap-y-2'>
             {priceSummary}
+            {videoResolutionPrices.length > 0 && (
+              <span className='text-muted-foreground col-span-full text-[11px] leading-tight'>
+                <span className='me-1'>{t('Video quality prices')}:</span>
+                {videoResolutionPrices.map((entry, index) => (
+                  <span key={entry.resolution} className='whitespace-nowrap'>
+                    {index > 0 && (
+                      <span className='text-muted-foreground/40 mx-1'>·</span>
+                    )}
+                    <span className='font-mono'>{entry.resolution}</span>{' '}
+                    <span className='text-foreground font-mono font-semibold'>
+                      {formatVideoResolutionPrice(
+                        model,
+                        entry.resolution,
+                        showRechargePrice,
+                        priceRate,
+                        usdExchangeRate,
+                        props.selectedGroup
+                      )}
+                    </span>
+                  </span>
+                ))}
+              </span>
+            )}
           </div>
         </div>
         {(groups.length > 0 || endpoints.length > 0) && (

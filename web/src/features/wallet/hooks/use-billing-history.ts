@@ -17,11 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo, useReducer } from 'react'
 import { toast } from 'sonner'
 
 import { useIsAdmin } from '@/hooks/use-admin'
 import { useDebounce } from '@/hooks/use-debounce'
+import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
@@ -47,54 +48,61 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
   const { initialPage = 1, initialPageSize = 10 } = options
   const isAdmin = useIsAdmin()
 
-  const [records, setRecords] = useState<TopupRecord[]>([])
-  const [total, setTotal] = useState(0)
   const [page, setPage] = useState(initialPage)
   const [pageSize, setPageSize] = useState(initialPageSize)
   const [keyword, setKeyword] = useState('')
   const debouncedKeyword = useDebounce(keyword)
-  const requestIdRef = useRef(0)
-  const [loading, setLoading] = useState(false)
+  const [revision, refresh] = useReducer((value: number) => value + 1, 0)
   const [completing, setCompleting] = useState(false)
+  const query = useMemo(
+    () => ({ isAdmin, page, pageSize, keyword: debouncedKeyword, revision }),
+    [isAdmin, page, pageSize, debouncedKeyword, revision]
+  )
+  const [history, setHistory] = useState<{
+    query: typeof query
+    records: TopupRecord[]
+    total: number
+  }>()
+  const loading = keyword !== debouncedKeyword || query !== history?.query
 
-  /**
-   * Fetch billing history
-   */
-  const fetchBillingHistory = useCallback(async () => {
-    const requestId = ++requestIdRef.current
-    setLoading(true)
-    try {
-      const response = isAdmin
-        ? await getAllBillingHistory(page, pageSize, debouncedKeyword)
-        : await getUserBillingHistory(page, pageSize, debouncedKeyword)
-
-      if (requestId !== requestIdRef.current) return
-
-      if (isApiSuccess(response) && response.data) {
-        setRecords(response.data.items || [])
-        setTotal(response.data.total || 0)
-      } else {
-        handleServerError(response, i18next.t('Failed to load billing history'))
-        setRecords([])
-        setTotal(0)
-      }
-    } catch (error) {
-      if (requestId !== requestIdRef.current) return
-      handleServerError(error, i18next.t('Failed to load billing history'))
-      setRecords([])
-      setTotal(0)
-    } finally {
-      if (requestId === requestIdRef.current) {
-        setLoading(false)
-      }
+  useEffect(() => {
+    if (keyword !== query.keyword) return
+    let cancelled = false
+    const getHistory = query.isAdmin
+      ? getAllBillingHistory
+      : getUserBillingHistory
+    void getHistory(query.page, query.pageSize, query.keyword)
+      .then((response) => {
+        if (cancelled) return
+        if (!isApiSuccess(response) || !response.data) {
+          handleServerError(
+            response,
+            i18next.t('Failed to load billing history')
+          )
+          setHistory({ query, records: [], total: 0 })
+          return
+        }
+        setHistory({
+          query,
+          records: response.data.items || [],
+          total: response.data.total || 0,
+        })
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return
+        handleServerError(error, i18next.t('Failed to load billing history'))
+        setHistory({ query, records: [], total: 0 })
+      })
+    return () => {
+      cancelled = true
     }
-  }, [debouncedKeyword, isAdmin, page, pageSize])
+  }, [query, keyword])
 
   /**
    * Complete a pending order (admin only)
    */
   const handleCompleteOrder = useCallback(
-    async (tradeNo: string) => {
+    async (tradeNo: string, grantAffiliateRebate: boolean) => {
       if (!isAdmin) {
         toast.error(i18next.t('Admin access required'))
         return false
@@ -102,11 +110,31 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
 
       setCompleting(true)
       try {
-        const response = await completeOrder({ trade_no: tradeNo })
+        const response = await completeOrder({
+          trade_no: tradeNo,
+          grant_affiliate_rebate: grantAffiliateRebate,
+        })
         if (isApiSuccess(response)) {
-          toast.success(i18next.t('Order completed successfully'))
+          if (!grantAffiliateRebate) {
+            toast.success(
+              i18next.t('Order completed without a referral rebate')
+            )
+          } else if (response.data?.affiliate_rebate_granted) {
+            toast.success(
+              i18next.t(
+                'Order completed with a referral rebate of {{amount}}',
+                {
+                  amount: formatQuota(response.data.affiliate_rebate_quota),
+                }
+              )
+            )
+          } else {
+            toast.success(
+              i18next.t('Order completed; no referral rebate was applicable')
+            )
+          }
           // Refresh the list
-          await fetchBillingHistory()
+          refresh()
           return true
         } else {
           handleServerError(response, i18next.t('Failed to complete order'))
@@ -119,7 +147,7 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
         setCompleting(false)
       }
     },
-    [isAdmin, fetchBillingHistory]
+    [isAdmin, refresh]
   )
 
   /**
@@ -141,21 +169,13 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
    * Search by keyword
    */
   const handleSearch = useCallback((newKeyword: string) => {
-    requestIdRef.current += 1
     setKeyword(newKeyword)
     setPage(1) // Reset to first page when searching
   }, [])
 
-  // Fetch data after the search draft has settled.
-  useEffect(() => {
-    if (keyword !== debouncedKeyword) return
-
-    fetchBillingHistory()
-  }, [debouncedKeyword, fetchBillingHistory, keyword])
-
   return {
-    records,
-    total,
+    records: loading ? [] : history.records,
+    total: loading ? 0 : history.total,
     page,
     pageSize,
     keyword,
@@ -166,6 +186,6 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     handlePageSizeChange,
     handleSearch,
     handleCompleteOrder,
-    refresh: fetchBillingHistory,
+    refresh,
   }
 }

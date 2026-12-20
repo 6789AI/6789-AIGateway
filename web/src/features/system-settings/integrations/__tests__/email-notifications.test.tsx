@@ -36,6 +36,12 @@ function Fixture() {
         <EmailSettingsSection
           defaultValues={{
             EmailProvider: 'smtp',
+            EmailSenderProvider: 'smtp',
+            BTMailAPIURL: '',
+            BTMailFrom: '',
+            BTMailFromName: '',
+            BTMailPassword: '',
+            SMTPFromName: '',
             ResendApiKey: '',
             ResendKeyConfigured: false,
             ResendFrom: '',

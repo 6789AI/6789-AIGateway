@@ -59,7 +59,7 @@ import { splitPluginBillingExprKey } from '@/features/pricing/lib/plugin-pricing
 import { useMediaQuery } from '@/hooks'
 
 import { safeJsonParse } from '../utils/json-parser'
-import type { PricingMode } from './model-pricing-core'
+import type { PriceSchedule, PricingMode } from './model-pricing-core'
 import {
   ModelPricingIssueDetails,
   ModelPricingIssueSummary,
@@ -94,6 +94,9 @@ type ModelRatioVisualEditorProps = {
   savedAudioCompletionRatio: string
   savedBillingMode: string
   savedBillingExpr: string
+  savedPriceSchedules: string
+  savedTaskDurationMultiplier: string
+  savedVideoResolutionPrices: string
   savedPluginBillingExpr?: string
   modelPrice: string
   modelRatio: string
@@ -105,6 +108,9 @@ type ModelRatioVisualEditorProps = {
   audioCompletionRatio: string
   billingMode: string
   billingExpr: string
+  priceSchedules: string
+  taskDurationMultiplier: string
+  videoResolutionPrices: string
   pluginBillingExpr?: string
   candidateModelNames?: string[]
   candidateModelsLoading?: boolean
@@ -138,6 +144,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
     savedAudioCompletionRatio,
     savedBillingMode,
     savedBillingExpr,
+    savedPriceSchedules,
+    savedTaskDurationMultiplier,
+    savedVideoResolutionPrices,
     savedPluginBillingExpr = '{}',
     modelPrice,
     modelRatio,
@@ -149,6 +158,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
     audioCompletionRatio,
     billingMode,
     billingExpr,
+    priceSchedules,
+    taskDurationMultiplier,
+    videoResolutionPrices,
     pluginBillingExpr = '{}',
     candidateModelNames,
     candidateModelsLoading,
@@ -268,6 +280,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
         BillingMode: savedBillingMode,
         BillingExpr: savedBillingExpr,
         PluginBillingExpr: savedPluginBillingExpr,
+        PriceSchedules: savedPriceSchedules,
+        TaskDurationMultiplier: savedTaskDurationMultiplier,
+        VideoResolutionPrices: savedVideoResolutionPrices,
       }),
     [
       savedModelPrice,
@@ -281,6 +296,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
       savedBillingMode,
       savedBillingExpr,
       savedPluginBillingExpr,
+      savedPriceSchedules,
+      savedTaskDurationMultiplier,
+      savedVideoResolutionPrices,
     ]
   )
   const draftOptions = useMemo(
@@ -297,6 +315,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
         BillingMode: billingMode,
         BillingExpr: billingExpr,
         PluginBillingExpr: pluginBillingExpr,
+        PriceSchedules: priceSchedules,
+        TaskDurationMultiplier: taskDurationMultiplier,
+        VideoResolutionPrices: videoResolutionPrices,
       }),
     [
       modelPrice,
@@ -310,6 +331,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
       billingMode,
       billingExpr,
       pluginBillingExpr,
+      priceSchedules,
+      taskDurationMultiplier,
+      videoResolutionPrices,
     ]
   )
 
@@ -414,6 +438,8 @@ const ModelRatioVisualEditorComponent = forwardRef<
       let editBillingMode: PricingMode = 'per-token'
       if (editableModel.billingMode === 'tiered_expr') {
         editBillingMode = 'tiered_expr'
+      } else if (editableModel.billingMode === 'scheduled_price') {
+        editBillingMode = 'per-request'
       } else if (editableModel.price && editableModel.price !== '') {
         editBillingMode = 'per-request'
       }
@@ -431,6 +457,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
         billingExpr: editableModel.billingExpr,
         pluginBillingExpr: editableModel.pluginBillingExpr,
         requestRuleExpr: editableModel.requestRuleExpr,
+        priceSchedules: editableModel.priceSchedules,
+        multiplyByDuration: editableModel.multiplyByDuration ?? true,
+        videoResolutionPrices: editableModel.videoResolutionPrices,
       })
       setEditorOpen(true)
       if (isMobile) setSheetOpen(true)
@@ -513,6 +542,17 @@ const ModelRatioVisualEditorComponent = forwardRef<
         billingExpr,
         { fallback: {}, silent: true }
       )
+      const priceSchedulesMap = safeJsonParse<Record<string, PriceSchedule[]>>(
+        priceSchedules,
+        { fallback: {}, silent: true }
+      )
+      const taskDurationMultiplierMap = safeJsonParse<Record<string, boolean>>(
+        taskDurationMultiplier,
+        { fallback: {}, silent: true }
+      )
+      const videoResolutionPricesMap = safeJsonParse<
+        Record<string, Record<string, number>>
+      >(videoResolutionPrices, { fallback: {}, silent: true })
 
       delete priceMap[name]
       delete ratioMap[name]
@@ -524,6 +564,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
       delete audioCompletionMap[name]
       delete billingModeMap[name]
       delete billingExprMap[name]
+      delete priceSchedulesMap[name]
+      delete taskDurationMultiplierMap[name]
+      delete videoResolutionPricesMap[name]
       const pluginExprMap = safeJsonParse<Record<string, string>>(
         pluginBillingExpr,
         { fallback: {} }
@@ -557,6 +600,18 @@ const ModelRatioVisualEditorComponent = forwardRef<
         'billing_setting.billing_expr',
         JSON.stringify(billingExprMap, null, 2)
       )
+      onChange(
+        'billing_setting.price_schedules',
+        JSON.stringify(priceSchedulesMap, null, 2)
+      )
+      onChange(
+        'billing_setting.task_duration_multiplier',
+        JSON.stringify(taskDurationMultiplierMap, null, 2)
+      )
+      onChange(
+        'billing_setting.video_resolution_prices',
+        JSON.stringify(videoResolutionPricesMap, null, 2)
+      )
 
       if (editingModelNameRef.current === name) closeEditor()
     },
@@ -572,6 +627,9 @@ const ModelRatioVisualEditorComponent = forwardRef<
       audioCompletionRatio,
       billingMode,
       billingExpr,
+      priceSchedules,
+      taskDurationMultiplier,
+      videoResolutionPrices,
       pluginBillingExpr,
       onChange,
     ]
@@ -811,7 +869,7 @@ const ModelRatioVisualEditorComponent = forwardRef<
                     count: modeCounts['per-request'],
                   },
                   {
-                    label: 'Expression',
+                    label: t('Expression'),
                     value: 'tiered_expr',
                     count: modeCounts.tiered_expr,
                   },
@@ -889,11 +947,15 @@ const ModelRatioVisualEditorComponent = forwardRef<
                       : getCellClassName(columnId)
                   }
                   onClick={(event) => {
-                    const target = event.target as HTMLElement
-                    // Clicks in the portaled row menu bubble here too; Delete
-                    // must not reopen the row it just deleted.
-                    if (!event.currentTarget.contains(target)) return
-                    if (target.closest('button, [role="checkbox"]')) return
+                    const target = event.target
+                    // The portaled action menu also bubbles React clicks to this row.
+                    if (
+                      !(target instanceof Element) ||
+                      !event.currentTarget.contains(target) ||
+                      target.closest('button, [role="checkbox"]')
+                    ) {
+                      return
+                    }
                     handleEdit(row.original)
                   }}
                 />
@@ -997,6 +1059,11 @@ export const ModelRatioVisualEditor = memo(
         nextProps.savedAudioCompletionRatio &&
       prevProps.savedBillingMode === nextProps.savedBillingMode &&
       prevProps.savedBillingExpr === nextProps.savedBillingExpr &&
+      prevProps.savedPriceSchedules === nextProps.savedPriceSchedules &&
+      prevProps.savedVideoResolutionPrices ===
+        nextProps.savedVideoResolutionPrices &&
+      prevProps.savedTaskDurationMultiplier ===
+        nextProps.savedTaskDurationMultiplier &&
       prevProps.savedPluginBillingExpr === nextProps.savedPluginBillingExpr &&
       prevProps.modelPrice === nextProps.modelPrice &&
       prevProps.modelRatio === nextProps.modelRatio &&
@@ -1008,6 +1075,9 @@ export const ModelRatioVisualEditor = memo(
       prevProps.audioCompletionRatio === nextProps.audioCompletionRatio &&
       prevProps.billingMode === nextProps.billingMode &&
       prevProps.billingExpr === nextProps.billingExpr &&
+      prevProps.priceSchedules === nextProps.priceSchedules &&
+      prevProps.taskDurationMultiplier === nextProps.taskDurationMultiplier &&
+      prevProps.videoResolutionPrices === nextProps.videoResolutionPrices &&
       prevProps.pluginBillingExpr === nextProps.pluginBillingExpr &&
       prevProps.candidateModelNames === nextProps.candidateModelNames &&
       prevProps.candidateModelsLoading === nextProps.candidateModelsLoading &&

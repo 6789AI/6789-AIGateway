@@ -46,6 +46,7 @@ export const userSchema = z.object({
   used_quota: z.number(),
   request_count: z.number(),
   group: z.string(),
+  authorized_groups: z.array(z.string()).nullish(),
   aff_code: z.string().optional(),
   aff_count: z.number().optional(),
   aff_quota: z.number().optional(),
@@ -117,6 +118,46 @@ export interface SearchUsersParams {
   sort_order?: UserSortOrder
 }
 
+export interface AffiliateLookupUser {
+  id: number
+  username: string
+  display_name: string
+  email: string
+  status: number
+  created_at: number
+  deleted_at: string | null
+}
+
+export interface AffiliateLookupOwner extends AffiliateLookupUser {
+  inviter_id: number
+}
+
+export interface AffiliateLookupInviter extends AffiliateLookupUser {
+  aff_code: string
+}
+
+export interface AffiliateLookupResult {
+  aff_code: string
+  owner: AffiliateLookupOwner | null
+  inviter: AffiliateLookupInviter | null
+  invitees: {
+    items: AffiliateLookupUser[]
+    total: number
+    page: number
+    page_size: number
+  }
+}
+
+export interface AffiliateLookupParams {
+  q: string
+  p?: number
+  page_size?: number
+}
+
+export type AffiliateLookupResponse = ApiResponse<AffiliateLookupResult> & {
+  code?: string
+}
+
 export interface UserFormData {
   username: string
   display_name: string
@@ -124,6 +165,7 @@ export interface UserFormData {
   role?: number // Only used when creating user
   quota?: number // Only used when updating user
   group?: string // Only used when updating user
+  authorized_groups?: string[] // Only used when updating user
   remark?: string // Only used when updating user
   admin_permissions?: AdminPermissionMatrix
 }
@@ -149,4 +191,8 @@ export interface ManageUserQuotaPayload {
 // Dialog Types
 // ============================================================================
 
-export type UsersDialogType = 'create' | 'update' | 'delete'
+export type UsersDialogType =
+  | 'create'
+  | 'update'
+  | 'delete'
+  | 'affiliate-lookup'

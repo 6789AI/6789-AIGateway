@@ -37,7 +37,7 @@ import {
 import { modelPricingDisplay } from '@/features/model-pricing/pricing'
 import { ModelPriceCell } from '@/features/pricing/components/model-price-cell'
 import { formatTimestampToDate } from '@/lib/format'
-import { getLobeIcon } from '@/lib/lobe-icon'
+import { getBuiltInIconKey, getLobeIcon } from '@/lib/lobe-icon'
 
 import { getNameRuleConfig } from '../constants'
 import { parseModelTags, formatEndpointsDisplay } from '../lib'
@@ -103,7 +103,12 @@ export function useModelsColumns(
         cell: ({ row }) => {
           const model = row.original
           const vendor = vendorMap.get(model.vendor_id ?? 0)
-          const iconKey = model.icon || vendor?.icon || model.model_name[0]
+          const iconKey =
+            model.icon ||
+            vendor?.icon ||
+            getBuiltInIconKey(vendor?.name) ||
+            getBuiltInIconKey(model.model_name) ||
+            model.model_name[0]
           return (
             <div className='flex max-w-[320px] min-w-0 items-start gap-2.5 py-1'>
               <span className='mt-1 flex size-6 shrink-0 items-center justify-center'>
@@ -307,11 +312,16 @@ export function useModelsColumns(
         header: t('Vendor'),
         size: 150,
         enableSorting: false,
-        cell: ({ row }) => (
-          <TruncatedCell>
-            {vendorMap.get(row.original.vendor_id ?? 0)?.name ?? '—'}
-          </TruncatedCell>
-        ),
+        cell: ({ row }) => {
+          const vendor = vendorMap.get(row.original.vendor_id ?? 0)
+          if (!vendor) return '—'
+          return (
+            <div className='flex items-center gap-2'>
+              {getLobeIcon(vendor.icon || vendor.name, 18)}
+              <TruncatedCell>{vendor.name}</TruncatedCell>
+            </div>
+          )
+        },
         meta: { mobileHidden: true },
       },
       {

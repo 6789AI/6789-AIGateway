@@ -64,11 +64,15 @@ export function CommandMenu() {
             {navGroups.map((group) => (
               <CommandGroup key={group.id || group.title} heading={group.title}>
                 {group.items.map((navItem) => {
+                  if ('customLinkKey' in navItem && navItem.customLinkKey) {
+                    return null
+                  }
                   if (navItem.url) {
                     return (
                       <CommandItem
                         key={`${navItem.title}-${navItem.url}`}
-                        value={navItem.title}
+                        value={navItem.url}
+                        keywords={[navItem.title]}
                         onSelect={() => {
                           runCommand(() => navigate({ to: navItem.url }))
                         }}

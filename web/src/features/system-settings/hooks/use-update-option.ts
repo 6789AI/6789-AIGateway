@@ -30,6 +30,7 @@ import type { UpdateOptionRequest, UpdatePasskeyDomainsRequest } from '../types'
 const STATUS_RELATED_KEYS = new Set([
   'HeaderNavModules',
   'SidebarModulesAdmin',
+  'SidebarNavColors',
   'Notice',
   'LogConsumeEnabled',
   'log_setting.user_export_enabled',
@@ -70,6 +71,14 @@ export function useUpdateOption() {
           } catch {
             /* empty */
           }
+        }
+
+        if (
+          variables.key.startsWith('global_banner.') ||
+          variables.key === 'billing_setting.free_model_banner_enabled' ||
+          variables.key.startsWith('marketing_banner.')
+        ) {
+          queryClient.invalidateQueries({ queryKey: ['global-banner'] })
         }
 
         toast.success(i18next.t('Setting updated successfully'))

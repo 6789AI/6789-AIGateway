@@ -77,8 +77,12 @@ type ModelFormValues = {
   AudioRatio: string
   AudioCompletionRatio: string
   ExposeRatioEnabled: boolean
+  FreeModelBannerEnabled: boolean
   BillingMode: string
   BillingExpr: string
+  PriceSchedules: string
+  TaskDurationMultiplier: string
+  VideoResolutionPrices: string
   PluginBillingExpr: string
 }
 
@@ -101,6 +105,9 @@ type ModelJsonFieldName =
   | 'ImageRatio'
   | 'AudioRatio'
   | 'AudioCompletionRatio'
+  | 'PriceSchedules'
+  | 'TaskDurationMultiplier'
+  | 'VideoResolutionPrices'
 
 const modelJsonFields: Array<{
   name: ModelJsonFieldName
@@ -150,6 +157,24 @@ const modelJsonFields: Array<{
     name: 'AudioCompletionRatio',
     labelKey: 'Audio completion ratio',
     descriptionKey: 'Ratio applied to audio completions for streaming models.',
+  },
+  {
+    name: 'PriceSchedules',
+    labelKey: 'Time-based price schedules',
+    descriptionKey:
+      'JSON map of model identifiers to fixed-range or weekly per-request price schedules.',
+  },
+  {
+    name: 'VideoResolutionPrices',
+    labelKey: 'Video quality prices',
+    descriptionKey:
+      'JSON map of model identifiers to video quality prices in USD.',
+  },
+  {
+    name: 'TaskDurationMultiplier',
+    labelKey: 'Video duration multiplier',
+    descriptionKey:
+      'JSON map of models that control whether fixed video prices are multiplied by duration. Missing models default to true.',
   },
 ]
 
@@ -205,6 +230,10 @@ export const ModelRatioForm = memo(function ModelRatioForm({
     control: form.control,
     compute: (values: ModelFormValues) => pricingOptions(values),
   })
+  const showBanner = useWatch({
+    control: form.control,
+    name: 'FreeModelBannerEnabled',
+  })
   const exposeRatioEnabled = useWatch({
     control: form.control,
     name: 'ExposeRatioEnabled',
@@ -218,6 +247,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
   const hasChanges =
     changeRows.length > 0 ||
     pendingEditor ||
+    showBanner !== savedValues.FreeModelBannerEnabled ||
     exposeRatioEnabled !== savedValues.ExposeRatioEnabled
 
   const enabledModelsQuery = useQuery({
@@ -314,6 +344,31 @@ export const ModelRatioForm = memo(function ModelRatioForm({
         {!isUnsetVariant && (
           <div className='flex shrink-0 flex-wrap items-center justify-end gap-2'>
             <SettingsPageActionsPortal>
+              <FormField
+                control={form.control}
+                name='FreeModelBannerEnabled'
+                render={({ field }) => (
+                  <SettingsSwitchItem className='gap-2 py-0'>
+                    <SettingsSwitchContent>
+                      <FormLabel>
+                        {t('Limited-time model activity banner')}
+                      </FormLabel>
+                      <FormDescription className='sr-only'>
+                        {t(
+                          'Show a countdown banner on every page while scheduled model promotions are active.'
+                        )}
+                      </FormDescription>
+                    </SettingsSwitchContent>
+                    <FormControl>
+                      <Switch
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                      />
+                    </FormControl>
+                  </SettingsSwitchItem>
+                )}
+              />
+
               <FormField
                 control={form.control}
                 name='ExposeRatioEnabled'
@@ -447,6 +502,9 @@ export const ModelRatioForm = memo(function ModelRatioForm({
               savedAudioCompletionRatio={savedValues.AudioCompletionRatio}
               savedBillingMode={savedValues.BillingMode}
               savedBillingExpr={savedValues.BillingExpr}
+              savedPriceSchedules={savedValues.PriceSchedules}
+              savedTaskDurationMultiplier={savedValues.TaskDurationMultiplier}
+              savedVideoResolutionPrices={savedValues.VideoResolutionPrices}
               savedPluginBillingExpr={savedValues.PluginBillingExpr}
               modelPrice={form.watch('ModelPrice')}
               modelRatio={form.watch('ModelRatio')}
@@ -458,6 +516,9 @@ export const ModelRatioForm = memo(function ModelRatioForm({
               audioCompletionRatio={form.watch('AudioCompletionRatio')}
               billingMode={form.watch('BillingMode')}
               billingExpr={form.watch('BillingExpr')}
+              priceSchedules={form.watch('PriceSchedules')}
+              taskDurationMultiplier={form.watch('TaskDurationMultiplier')}
+              videoResolutionPrices={form.watch('VideoResolutionPrices')}
               pluginBillingExpr={form.watch('PluginBillingExpr')}
               candidateModelNames={
                 isUnsetVariant ? enabledModelsQuery.data?.data : undefined
@@ -473,6 +534,11 @@ export const ModelRatioForm = memo(function ModelRatioForm({
                 const fieldMap: Record<string, keyof ModelFormValues> = {
                   'billing_setting.billing_mode': 'BillingMode',
                   'billing_setting.billing_expr': 'BillingExpr',
+                  'billing_setting.price_schedules': 'PriceSchedules',
+                  'billing_setting.video_resolution_prices':
+                    'VideoResolutionPrices',
+                  'billing_setting.task_duration_multiplier':
+                    'TaskDurationMultiplier',
                   'billing_setting.plugin_billing_expr': 'PluginBillingExpr',
                 }
                 const formField =

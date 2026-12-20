@@ -103,37 +103,46 @@ export function LogCostDisplay(props: LogCostDisplayProps) {
   return (
     <TooltipProvider>
       <div className='inline-flex w-fit items-center gap-1.5'>
-        <StatusBadge
-          type='badge'
-          variant='neutral'
-          size='lg'
-          copyable={false}
-          className='border-border/80 bg-muted/60 text-foreground rounded-md border font-semibold tabular-nums'
-        >
-          {source ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <span
-                    className='inline-flex shrink-0 cursor-help items-center'
-                    role='img'
-                    aria-label={source}
-                    tabIndex={0}
-                  >
-                    <HugeiconsIcon
-                      icon={isSubscription ? CrownIcon : Wallet01Icon}
-                      className='size-3.5'
-                      strokeWidth={2}
-                      aria-hidden='true'
-                    />
-                  </span>
-                }
-              />
-              <TooltipContent>{source}</TooltipContent>
-            </Tooltip>
-          ) : null}
-          <span className='whitespace-nowrap'>{formatLogQuota(quota)}</span>
-        </StatusBadge>
+        {props.other?.promotion_free_usage === true && props.quota === 0 ? (
+          <StatusBadge
+            label={t('Free allowance')}
+            variant='success'
+            size='sm'
+            copyable={false}
+          />
+        ) : (
+          <StatusBadge
+            type='badge'
+            variant='neutral'
+            size='lg'
+            copyable={false}
+            className='border-border/80 bg-muted/60 text-foreground rounded-md border font-semibold tabular-nums'
+          >
+            {source ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <span
+                      className='inline-flex shrink-0 cursor-help items-center'
+                      role='img'
+                      aria-label={source}
+                      tabIndex={0}
+                    >
+                      <HugeiconsIcon
+                        icon={isSubscription ? CrownIcon : Wallet01Icon}
+                        className='size-3.5'
+                        strokeWidth={2}
+                        aria-hidden='true'
+                      />
+                    </span>
+                  }
+                />
+                <TooltipContent>{source}</TooltipContent>
+              </Tooltip>
+            ) : null}
+            <span className='whitespace-nowrap'>{formatLogQuota(quota)}</span>
+          </StatusBadge>
+        )}
         {showToolSurcharge ? <ToolSurchargeMarker /> : null}
       </div>
     </TooltipProvider>

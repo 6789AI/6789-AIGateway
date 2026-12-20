@@ -45,6 +45,8 @@ const codes: Redemption[] = [11, 22, 33].map((id) => ({
   redeemed_time: 0,
   expired_time: 0,
   used_user_id: 0,
+  batch_id: '',
+  one_per_user: false,
 }))
 const columns = [{ accessorKey: 'name' }]
 const clients: QueryClient[] = []

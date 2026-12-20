@@ -31,6 +31,7 @@ import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { taskActionMapper, taskStatusMapper } from '../../lib/mappers'
+import { getTaskVideoPreviewUrl } from '../../lib/task-video-preview'
 import type { TaskLog } from '../../types'
 import { TaskDetailsDialog } from '../dialogs/task-details-dialog'
 import { PluginAuthorLink } from '../plugin-author-link'
@@ -48,6 +49,7 @@ function TaskDetailsCell(props: {
   isRoot: boolean
 }) {
   const { t } = useTranslation()
+  const videoUrl = getTaskVideoPreviewUrl(props.log)
   const [dialogOpen, setDialogOpen] = useState(false)
 
   return (
@@ -66,6 +68,16 @@ function TaskDetailsCell(props: {
           />
           {t('View details')}
         </button>
+        {videoUrl && (
+          <a
+            href={videoUrl}
+            target='_blank'
+            rel='noopener noreferrer'
+            className='text-foreground text-xs hover:underline'
+          >
+            {t('View video')}
+          </a>
+        )}
         {props.log.fail_reason ? (
           <span className='max-w-full truncate text-xs text-red-600 dark:text-red-400'>
             {translateServerText(t, props.log.fail_reason)}
@@ -218,7 +230,8 @@ export function useTaskLogsColumns(
                 className='border-border/60 bg-muted/30 !text-foreground max-w-full truncate rounded-md border px-1.5 py-0.5 font-mono'
               />
               <span className='text-muted-foreground/60 truncate text-[11px]'>
-                {t(log.platform)} · {t(taskActionMapper.getLabel(log.action))}
+                {isAdmin ? t(log.platform) : log.channel_id} ·{' '}
+                {t(taskActionMapper.getLabel(log.action))}
               </span>
             </div>
           )

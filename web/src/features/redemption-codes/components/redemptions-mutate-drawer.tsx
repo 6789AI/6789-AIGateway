@@ -1,23 +1,19 @@
 /*
 Copyright (C) 2023-2026 QuantumNous
-
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU Affero General Public License as
 published by the Free Software Foundation, either version 3 of the
 License, or (at your option) any later version.
-
 This program is distributed in the hope that it will be useful,
 but WITHOUT ANY WARRANTY; without even the implied warranty of
 MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 GNU Affero General Public License for more details.
-
 You should have received a copy of the GNU Affero General Public License
 along with this program. If not, see <https://www.gnu.org/licenses/>.
-
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { type FormEvent, useEffect, useState } from 'react'
+import { type FormEvent, useEffect, useEffectEvent, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -31,6 +27,7 @@ import {
   sideDrawerHeaderClassName,
 } from '@/components/drawer-layout'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Form,
   FormControl,
@@ -84,7 +81,6 @@ type RedemptionsMutateDrawerProps = {
   onOpenChange: (open: boolean) => void
   currentRow?: Redemption
 }
-
 export function RedemptionsMutateDrawer({
   open,
   onOpenChange,
@@ -98,84 +94,61 @@ export function RedemptionsMutateDrawer({
   const [createdCodes, setCreatedCodes] = useState<RedemptionExportData | null>(
     null
   )
-  const [redemptionLoadState, setRedemptionLoadState] = useState<
-    'idle' | 'loading' | 'ready' | 'error'
-  >('idle')
-  const [loadedRedemption, setLoadedRedemption] = useState<Redemption | null>(
-    null
-  )
-
+  const [loadResult, setLoadResult] = useState<{
+    id: number
+    value: Redemption | null
+  }>()
+  // Never enable a different row with the last record's quota.
+  if (loadResult && (!open || loadResult.id !== redemptionId)) {
+    setLoadResult(undefined)
+  }
+  const reportLoadError = useEffectEvent((error: unknown) => {
+    handleServerError(error, t('Failed to load'))
+  })
   const form = useForm<RedemptionFormValues>({
     resolver: zodResolver(getRedemptionFormSchema(t)),
     defaultValues: REDEMPTION_FORM_DEFAULT_VALUES,
   })
-
-  // Load existing data when updating
   useEffect(() => {
-    if (!open) {
-      form.reset(REDEMPTION_FORM_DEFAULT_VALUES)
-      setRedemptionLoadState('idle')
-      setLoadedRedemption(null)
-      return
-    }
-
-    if (!isUpdate || redemptionId === undefined) {
-      form.reset(REDEMPTION_FORM_DEFAULT_VALUES)
-      setRedemptionLoadState('ready')
-      setLoadedRedemption(null)
-      return
-    }
+    form.reset(REDEMPTION_FORM_DEFAULT_VALUES)
+    if (!open || redemptionId === undefined) return
 
     let ignoreResult = false
-
-    form.reset(REDEMPTION_FORM_DEFAULT_VALUES)
-    setRedemptionLoadState('loading')
-    setLoadedRedemption(null)
-
     void getRedemption(redemptionId)
       .then((result) => {
         if (ignoreResult) return
-
         if (
           !result.success ||
           !result.data ||
           result.data.id !== redemptionId
         ) {
-          setRedemptionLoadState('error')
-          handleServerError(result, t('Failed to load'))
+          setLoadResult({ id: redemptionId, value: null })
+          reportLoadError(result)
           return
         }
-
         form.reset(transformRedemptionToFormDefaults(result.data))
-        setLoadedRedemption(result.data)
-        setRedemptionLoadState('ready')
+        setLoadResult({ id: redemptionId, value: result.data })
       })
       .catch((error: unknown) => {
         if (ignoreResult) return
-
-        setRedemptionLoadState('error')
-        handleServerError(error)
+        setLoadResult({ id: redemptionId, value: null })
+        reportLoadError(error)
       })
-
     return () => {
       ignoreResult = true
     }
-  }, [open, isUpdate, redemptionId, form, t])
+  }, [open, redemptionId, form])
 
-  const isUpdateReady =
-    !isUpdate ||
-    (redemptionLoadState === 'ready' && loadedRedemption?.id === redemptionId)
-  const isLoadingRedemption = redemptionLoadState === 'loading'
-
+  const loadedRedemption = loadResult?.value
+  const isUpdateReady = !isUpdate || !!loadedRedemption
+  const isLoadingRedemption = open && isUpdate && !loadResult
   const onSubmit = async (data: RedemptionFormValues) => {
     if (isUpdate && (!currentRow || !loadedRedemption || !isUpdateReady)) {
       return
     }
-
     setIsSubmitting(true)
     try {
       const basePayload = transformFormDataToPayload(data)
-
       if (isUpdate && currentRow && loadedRedemption) {
         const quota = form.getFieldState('quota_dollars').isDirty
           ? basePayload.quota
@@ -225,7 +198,6 @@ export function RedemptionsMutateDrawer({
       setIsSubmitting(false)
     }
   }
-
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     if (!isUpdate) {
       const name = form.getValues('name')
@@ -234,15 +206,12 @@ export function RedemptionsMutateDrawer({
         form.setValue('name', formatQuota(quota), { shouldValidate: true })
       }
     }
-
     void form.handleSubmit(onSubmit)(event)
   }
-
   const handleSetExpiry = (months: number, days: number, hours: number) => {
     const newDate = addTimeToDate(months, days, hours)
     form.setValue('expired_time', newDate ?? null)
   }
-
   const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = getCurrencyLabel()
   const tokensOnly = currencyMeta.kind === 'tokens'
@@ -257,7 +226,6 @@ export function RedemptionsMutateDrawer({
   } else if (isSubmitting) {
     submitButtonLabel = t('Saving...')
   }
-
   return (
     <>
       <Sheet open={open} onOpenChange={onOpenChange}>
@@ -307,7 +275,6 @@ export function RedemptionsMutateDrawer({
                       </FormItem>
                     )}
                   />
-
                   <FormField
                     control={form.control}
                     name='quota_dollars'
@@ -338,7 +305,6 @@ export function RedemptionsMutateDrawer({
                       </FormItem>
                     )}
                   />
-
                   <FormField
                     control={form.control}
                     name='expired_time'
@@ -395,7 +361,6 @@ export function RedemptionsMutateDrawer({
                       </FormItem>
                     )}
                   />
-
                   {!isUpdate && (
                     <FormField
                       control={form.control}
@@ -427,6 +392,34 @@ export function RedemptionsMutateDrawer({
                       )}
                     />
                   )}
+                  <FormField
+                    control={form.control}
+                    name='one_per_user'
+                    render={({ field }) => (
+                      <FormItem className='flex items-start gap-3 rounded-md border p-3'>
+                        <FormControl>
+                          <Checkbox
+                            checked={field.value}
+                            onCheckedChange={(checked) =>
+                              field.onChange(checked === true)
+                            }
+                            disabled={isUpdate}
+                          />
+                        </FormControl>
+                        <div className='min-w-0 space-y-1'>
+                          <FormLabel>
+                            {t('Limit each account to one code in this batch')}
+                          </FormLabel>
+                          <FormDescription>
+                            {t(
+                              'Applies only to this batch and cannot be changed after creation.'
+                            )}
+                          </FormDescription>
+                        </div>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
                 </SideDrawerSection>
               </fieldset>
             </form>

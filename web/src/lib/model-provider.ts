@@ -17,6 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
+// Match the model boundaries used by the pricing vendor mapping.
+export const magi2ModelPattern = /(?:^|[/.:_-])magi[-_ ]?2(?:$|[-_./: ])/i
+export const tripoModelPattern =
+  /(?:^|[/.:_-])tripo(?:[ _-]?3d)?(?:$|[-_./: ])/i
+
 type ModelProvider = {
   readonly name: string
   readonly icon: string
@@ -33,6 +38,8 @@ type ModelProviderRule = ModelProvider & {
 // Match specific providers before overlapping model families: 360gpt before
 // GPT, and Perplexity's Sonar / NVIDIA's Nemotron before Llama or Mixtral.
 const MODEL_PROVIDER_RULES: readonly ModelProviderRule[] = [
+  { name: 'Sand.ai', icon: 'SandAI', pattern: magi2ModelPattern },
+  { name: 'Tripo3D', icon: 'Tripo3D', pattern: tripoModelPattern },
   { name: '360 AI', icon: 'Ai360.Color', keywords: ['360gpt', '360zhinao'] },
   {
     name: 'Perplexity',

@@ -16,6 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import {
+  DEFAULT_EMOJI_DENSITY,
+  DEFAULT_EMOJI_THEME,
+} from '@/features/global-banner'
+
 import { SettingsPage } from '../components/settings-page'
 import type { SiteSettings } from '../types'
 import {
@@ -26,6 +31,38 @@ import {
 
 const defaultSiteSettings: SiteSettings = {
   Notice: '',
+  'global_banner.enabled': false,
+  'global_banner.content': '',
+  'global_banner.background_color': '#0EA5E9',
+  'global_banner.text_color': '#082F49',
+  'global_banner.icon': 'gift',
+  'global_banner.effect_enabled': false,
+  'global_banner.effect_preset': 'glyph-ember',
+  'global_banner.effect_emoji_theme': DEFAULT_EMOJI_THEME,
+  'global_banner.effect_emoji_density': DEFAULT_EMOJI_DENSITY,
+  'global_banner.effect_color': '',
+  'global_banner.effect_highlight_color': '',
+  'global_banner.countdown_enabled': false,
+  'global_banner.countdown_end_at': 0,
+  'global_banner.link_url': '/pricing',
+  'global_banner.button_text': '',
+  'global_banner.button_color': '#FFFFFF',
+  'marketing_banner.enabled': false,
+  'marketing_banner.content': '',
+  'marketing_banner.background_color': '#A3E635',
+  'marketing_banner.text_color': '#1A2E05',
+  'marketing_banner.icon': 'megaphone',
+  'marketing_banner.effect_enabled': false,
+  'marketing_banner.effect_preset': 'glyph-ember',
+  'marketing_banner.effect_emoji_theme': DEFAULT_EMOJI_THEME,
+  'marketing_banner.effect_emoji_density': DEFAULT_EMOJI_DENSITY,
+  'marketing_banner.effect_color': '',
+  'marketing_banner.effect_highlight_color': '',
+  'marketing_banner.countdown_enabled': false,
+  'marketing_banner.countdown_end_at': 0,
+  'marketing_banner.link_url': '',
+  'marketing_banner.button_text': '',
+  'marketing_banner.button_color': '#FFFFFF',
   SystemName: 'New API',
   Logo: '',
   Footer: '',
@@ -38,6 +75,7 @@ const defaultSiteSettings: SiteSettings = {
   'legal.privacy_policy': '',
   HeaderNavModules: '',
   SidebarModulesAdmin: '',
+  SidebarNavColors: '{}',
 }
 
 export function SiteSettings() {

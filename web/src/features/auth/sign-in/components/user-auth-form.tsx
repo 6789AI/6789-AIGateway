@@ -25,9 +25,9 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import type { z } from 'zod'
 
+import { BotProtectionWidget } from '@/components/bot-protection'
 import { Dialog } from '@/components/dialog'
 import { PasswordInput } from '@/components/password-input'
-import { Turnstile } from '@/components/turnstile'
 import { Button } from '@/components/ui/button'
 import {
   Form,
@@ -44,7 +44,7 @@ import { LegalConsent } from '@/features/auth/components/legal-consent'
 import { OAuthProviders } from '@/features/auth/components/oauth-providers'
 import { loginFormSchema } from '@/features/auth/constants'
 import { useAuthRedirect } from '@/features/auth/hooks/use-auth-redirect'
-import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
+import { useBotProtection } from '@/features/auth/hooks/use-bot-protection'
 import { beginPasskeyLogin, finishPasskeyLogin } from '@/features/auth/passkey'
 import {
   requestPasskeyAssertion,
@@ -94,12 +94,7 @@ export function UserAuthForm({
     (status?.password_login_encryption_enabled ??
       status?.data?.password_login_encryption_enabled ??
       false) === true
-  const {
-    isTurnstileEnabled,
-    turnstileWidgetKey,
-    turnstileProps,
-    consumeTurnstileToken,
-  } = useTurnstile()
+  const botProtection = useBotProtection('login')
   const { handleLoginResult } = useAuthRedirect()
 
   const hasUserAgreement = Boolean(status?.user_agreement_enabled)
@@ -121,13 +116,10 @@ export function UserAuthForm({
   const hasAlternativeLogin =
     passkeyLoginEnabled || hasWeChatLogin || hasOAuthLogin
 
-  useEffect(() => {
-    if (requiresLegalConsent) {
-      setAgreedToLegal(false)
-    } else {
-      setAgreedToLegal(true)
-    }
-  }, [requiresLegalConsent])
+  // Discard prior consent if the requirement is turned off and later restored.
+  if (!requiresLegalConsent && agreedToLegal) {
+    setAgreedToLegal(false)
+  }
 
   useEffect(() => {
     detectPasskeySupport()
@@ -163,15 +155,15 @@ export function UserAuthForm({
       return
     }
 
-    const submittedTurnstileToken = consumeTurnstileToken()
-    if (submittedTurnstileToken === null) return
+    const submittedProof = botProtection.consumeProof()
+    if (submittedProof === null) return
 
     setIsLoading(true)
     try {
       const res = await login({
         username: data.username,
         password: data.password,
-        turnstile: submittedTurnstileToken,
+        bot_protection: submittedProof,
         passwordEncryptionEnabled: passwordLoginEncryptionEnabled,
       })
 
@@ -340,6 +332,7 @@ export function UserAuthForm({
       <form
         onSubmit={form.handleSubmit(onSubmit)}
         className={cn('grid gap-4', className)}
+        autoComplete='on'
         {...props}
       >
         {hasAlternativeLogin && alternativeLoginMethods}
@@ -356,6 +349,9 @@ export function UserAuthForm({
                   <FormControl>
                     <Input
                       placeholder={t('Enter your username or email')}
+                      autoComplete='username'
+                      autoCapitalize='none'
+                      spellCheck={false}
                       {...field}
                     />
                   </FormControl>
@@ -374,6 +370,7 @@ export function UserAuthForm({
                   <FormControl>
                     <PasswordInput
                       placeholder={t('Enter password')}
+                      autoComplete='current-password'
                       {...field}
                     />
                   </FormControl>
@@ -392,16 +389,26 @@ export function UserAuthForm({
             <Button
               type='submit'
               className='mt-2 w-full justify-center gap-2'
-              disabled={isLoading}
+              disabled={
+                isLoading ||
+                (requiresLegalConsent && !agreedToLegal) ||
+                (botProtection.isEnabled && !botProtection.proof)
+              }
             >
               {isLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
               {t('Sign in')}
             </Button>
 
-            {/* Turnstile */}
-            {isTurnstileEnabled && (
+            {botProtection.isEnabled && (
               <div className='mt-2'>
-                <Turnstile key={turnstileWidgetKey} {...turnstileProps} />
+                <BotProtectionWidget
+                  key={botProtection.widgetKey}
+                  provider={botProtection.provider}
+                  siteKey={botProtection.siteKey}
+                  capAPIEndpoint={botProtection.capAPIEndpoint}
+                  onVerify={botProtection.setProof}
+                  onExpire={botProtection.clearProof}
+                />
               </div>
             )}
           </>

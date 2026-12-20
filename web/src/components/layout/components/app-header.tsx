@@ -123,15 +123,13 @@ export function AppHeader({
       ) : null}
 
       {rightContent ?? (
-        <div className='ms-auto flex shrink-0 items-center gap-1 sm:gap-2'>
+        <div className='ms-auto flex min-w-0 items-center gap-1 sm:gap-2'>
           {showTopNav && (
-            <div className='me-1 hidden lg:block'>
+            <div className='me-1 hidden max-w-[50vw] min-w-0 lg:block'>
               <TopNav links={links} />
             </div>
           )}
-          {showSearch && (
-            <Search className='w-8 flex-none [&>span]:hidden sm:[&>span]:inline' />
-          )}
+          {showSearch && <Search />}
           {showNotifications && (
             <NotificationPopover
               open={notifications.popoverOpen}

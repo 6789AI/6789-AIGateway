@@ -57,7 +57,26 @@ export type ModelPricingFormValues = z.infer<
   ReturnType<typeof createModelPricingSchema>
 >
 
-export type PricingMode = 'per-token' | 'per-request' | 'tiered_expr'
+export type PricingMode =
+  | 'per-token'
+  | 'per-request'
+  | 'scheduled_price'
+  | 'tiered_expr'
+
+export type PriceSchedule = {
+  id: string
+  type: 'absolute' | 'weekly'
+  adjustment_type?: 'fixed_price' | 'discount'
+  price?: number
+  discount_rate?: number
+  start_at?: number
+  end_at?: number
+  weekdays?: number[]
+  start_minute?: number
+  end_minute?: number
+  timezone?: string
+  show_banner?: boolean
+}
 
 export type LaneKey =
   | 'completion'
@@ -81,6 +100,9 @@ export type ModelRatioData = {
   billingMode?: PricingMode
   billingExpr?: string
   requestRuleExpr?: string
+  priceSchedules?: PriceSchedule[]
+  multiplyByDuration?: boolean
+  videoResolutionPrices?: Record<string, number>
 }
 
 export function usesTaskModelPricing(

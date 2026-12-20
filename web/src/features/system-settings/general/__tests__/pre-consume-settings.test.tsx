@@ -43,6 +43,10 @@ function Fixture() {
           defaultValues={{
             QuotaForNewUser: 0,
             QuotaForInviter: 0,
+            QuotaForInviterEnabled: true,
+            QuotaForInviteeEnabled: true,
+            AffiliateRebateEnabled: false,
+            AffiliateRebatePercentage: 0,
             QuotaForInvitee: 0,
             TopUpLink: '',
             quota_setting: {

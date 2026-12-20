@@ -26,6 +26,7 @@ type BaseNavItem = {
   title: string
   badge?: string
   icon?: React.ElementType
+  tone?: 'warning'
   activeUrls?: (LinkProps['to'] | (string & {}))[]
   configUrls?: (LinkProps['to'] | (string & {}))[]
   /**
@@ -41,6 +42,8 @@ type BaseNavItem = {
  */
 export type NavLink = BaseNavItem & {
   url: LinkProps['to'] | (string & {})
+  externalUrl?: string
+  customLinkKey?: string
   items?: never
   type?: never
 }
@@ -74,6 +77,7 @@ export type NavItem = NavCollapsible | NavLink | NavChatPresets
 export type NavGroup = {
   id?: string
   title: string
+  hasCustomTitle?: boolean
   items: NavItem[]
 }
 
@@ -91,8 +95,10 @@ export type SidebarData = {
  * Top navigation link type
  */
 export type TopNavLink = {
+  id?: string
   title: string
   href: string
+  color?: string
   isActive?: boolean
   disabled?: boolean
   requiresAuth?: boolean

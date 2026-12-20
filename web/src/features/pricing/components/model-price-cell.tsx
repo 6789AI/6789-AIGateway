@@ -32,7 +32,12 @@ import {
 } from '../lib/dynamic-price'
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { withBasePricing } from '../lib/plugin-pricing'
-import { formatPrice, formatRequestPrice } from '../lib/price'
+import {
+  formatPrice,
+  formatRequestPrice,
+  getVideoResolutionPrices,
+  formatVideoResolutionPrice,
+} from '../lib/price'
 import { taskUsageUnitLabel } from '../lib/task-price-display'
 import type { PricingModel, TokenUnit } from '../types'
 
@@ -228,6 +233,19 @@ export function ModelPriceCell(props: {
           ),
         },
       ]
+      for (const { resolution } of getVideoResolutionPrices(model)) {
+        metrics.push({
+          label: resolution,
+          value: formatVideoResolutionPrice(
+            model,
+            resolution,
+            options.showRechargePrice,
+            options.priceRate,
+            options.usdExchangeRate,
+            options.selectedGroup
+          ),
+        })
+      }
       caption = `${currencyLabel} / ${t('request')}`
     }
   }

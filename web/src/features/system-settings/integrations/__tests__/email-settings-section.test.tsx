@@ -30,6 +30,12 @@ import { EmailSettingsSection } from '../email-settings-section'
 
 type EmailValues = ComponentProps<typeof EmailSettingsSection>['defaultValues']
 const defaults: EmailValues = {
+  EmailSenderProvider: 'smtp',
+  BTMailAPIURL: '',
+  BTMailFrom: '',
+  BTMailFromName: '',
+  BTMailPassword: '',
+  SMTPFromName: '',
   QuotaRemindEnabled: true,
   QuotaRemindThreshold: '0',
   EmailProvider: 'smtp',
@@ -70,6 +76,43 @@ function renderEmail(values: Partial<EmailValues> = {}) {
 afterEach(() => vi.restoreAllMocks())
 
 describe('email delivery settings', () => {
+  it('preserves separate BT Mail and SMTP drafts across provider switches', async () => {
+    const user = renderEmail({
+      BTMailAPIURL: 'https://panel.example.com',
+      BTMailFromName: 'BT Sender',
+    })
+    await user.click(screen.getByRole('radio', { name: 'BT Mail API' }))
+    const url = screen.getByDisplayValue('https://panel.example.com')
+    await user.type(url, '/send')
+    await user.type(screen.getByDisplayValue('BT Sender'), ' 2')
+    await user.click(screen.getByRole('radio', { name: 'SMTP' }))
+    expect(screen.getByDisplayValue('smtp.example.com')).toBeVisible()
+    await user.click(screen.getByRole('radio', { name: 'BT Mail API' }))
+    expect(
+      screen.getByDisplayValue('https://panel.example.com/send')
+    ).toBeVisible()
+    expect(screen.getByDisplayValue('BT Sender 2')).toBeVisible()
+  })
+  it('switches from Resend to BT Mail only after the credentials are saved', async () => {
+    const request = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = renderEmail({
+      EmailProvider: 'resend',
+      BTMailAPIURL: 'https://panel.example.com',
+      BTMailFrom: 'sender@example.com',
+    })
+    await user.click(screen.getByRole('radio', { name: 'BT Mail API' }))
+    await user.type(screen.getByLabelText('Mailbox password'), 'example')
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(3))
+    expect(request.mock.calls.map(([, data]) => data)).toEqual([
+      { key: 'BTMailPassword', value: 'example' },
+      { key: 'EmailSenderProvider', value: 'bt_mail' },
+      { key: 'EmailProvider', value: 'smtp' },
+    ])
+  })
+
   it('keeps balance notifications editable when Resend is selected', async () => {
     const request = vi
       .spyOn(api, 'put')
@@ -188,9 +231,7 @@ describe('email delivery settings', () => {
       'New API 通知'
     )
     await user.click(screen.getByRole('radio', { name: 'SMTP' }))
-    expect(
-      screen.queryByRole('textbox', { name: 'Sender name' })
-    ).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Sender name' })).toHaveValue('')
     await user.click(screen.getByRole('radio', { name: 'Resend API' }))
     expect(
       screen.getByRole('textbox', { name: 'Sender email address' })

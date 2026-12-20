@@ -83,6 +83,47 @@ export const HTTP_PROTOCOL_AUTO = 'auto'
 export const HTTP_PROTOCOL_HTTP1 = 'http1'
 export const MAX_HTTP2_CONNECTION_SHARDS = 8
 
+export const ASYNC_IMAGE_PROTOCOLS = ['ali', 'new_api', 'fluxport'] as const
+export type AsyncImageProvider = (typeof ASYNC_IMAGE_PROTOCOLS)[number]
+
+export const VIDEO_PROTOCOLS = ['openai', 'fluxport'] as const
+export type VideoProtocol = (typeof VIDEO_PROTOCOLS)[number]
+
+export const ASYNC_IMAGE_CHANNEL_TYPES = new Set([
+  1, 3, 7, 8, 17, 19, 20, 22, 24, 26, 31, 35, 40, 41, 45, 47, 48, 51, 56, 58,
+  59, 60,
+])
+
+export function supportsAsyncImageConfiguration(channelType: number): boolean {
+  return ASYNC_IMAGE_CHANNEL_TYPES.has(channelType)
+}
+
+export function supportsVideoProtocolConfiguration(
+  channelType: number
+): boolean {
+  return channelType === 1 || channelType === 55
+}
+
+export function getDefaultAsyncImageProvider(
+  channelType: number,
+  baseUrl: string | undefined
+): AsyncImageProvider {
+  if (channelType === 17) return 'ali'
+  try {
+    const hostname = new URL(baseUrl || '').hostname.toLowerCase()
+    if (hostname === 'api.ai-media.vip' || hostname === 'api.uselg.top') {
+      return 'fluxport'
+    }
+  } catch {
+    // Incomplete URLs use the New API-compatible default while editing.
+  }
+  return 'new_api'
+}
+
+function isAsyncImageProvider(value: unknown): value is AsyncImageProvider {
+  return ASYNC_IMAGE_PROTOCOLS.includes(value as AsyncImageProvider)
+}
+
 export function normalizeHttpProtocol(
   value: string | undefined | null
 ): 'auto' | 'http1' {
@@ -294,6 +335,10 @@ export const channelFormSchema = z
     claude_beta_query: z.boolean().optional(), // Anthropic: beta query passthrough
     ollama_openai_chat: z.boolean().optional(), // Ollama: OpenAI-compatible /v1/chat/completions instead of native /api/chat
     disable_task_polling_sleep: z.boolean().optional(),
+    async_image_enabled: z.boolean().optional(),
+    async_image_provider: z.enum(ASYNC_IMAGE_PROTOCOLS).optional(),
+    async_image_provider_explicit: z.boolean().optional(),
+    video_protocol: z.enum(VIDEO_PROTOCOLS).optional(),
     // Upstream model update settings (stored in settings JSON)
     upstream_model_update_check_enabled: z.boolean().optional(),
     upstream_model_update_auto_sync_enabled: z.boolean().optional(),
@@ -310,8 +355,27 @@ export const channelFormSchema = z
       .optional(),
   })
   .superRefine((data, ctx) => {
+    if (supportsVideoProtocolConfiguration(data.type) && !data.video_protocol) {
+      addRequiredIssue(ctx, 'video_protocol', 'Required')
+    }
+    if (data.async_image_enabled === true) {
+      if (!supportsAsyncImageConfiguration(data.type)) {
+        addRequiredIssue(
+          ctx,
+          'async_image_enabled',
+          'Asynchronous image generation is not supported for this channel type'
+        )
+      }
+      if (!data.async_image_provider) {
+        addRequiredIssue(
+          ctx,
+          'async_image_provider',
+          'Asynchronous image protocol is required'
+        )
+      }
+    }
     if (
-      [
+      ([
         3,
         8,
         36,
@@ -320,7 +384,9 @@ export const channelFormSchema = z
         CHANNEL_TYPE_TASK_PLUGIN,
         CHANNEL_TYPE_VLLM,
         CHANNEL_TYPE_SGLANG,
-      ].includes(data.type) &&
+      ].includes(data.type) ||
+        (supportsVideoProtocolConfiguration(data.type) &&
+          data.video_protocol === 'fluxport')) &&
       !data.base_url?.trim()
     ) {
       addRequiredIssue(
@@ -501,6 +567,10 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   claude_beta_query: false,
   ollama_openai_chat: false,
   disable_task_polling_sleep: false,
+  async_image_enabled: false,
+  async_image_provider: 'new_api',
+  async_image_provider_explicit: false,
+  video_protocol: 'openai',
   upstream_model_update_check_enabled: false,
   upstream_model_update_auto_sync_enabled: false,
   upstream_model_update_ignored_models: '',
@@ -589,6 +659,10 @@ export function transformChannelToFormDefaults(
   let claudeBetaQuery = false
   let ollamaOpenAIChat = false
   let disableTaskPollingSleep = false
+  let asyncImageEnabled = false
+  let asyncImageProviderExplicit = false
+  let asyncImageProvider: AsyncImageProvider | undefined
+  let videoProtocol = CHANNEL_FORM_DEFAULT_VALUES.video_protocol
   let upstreamModelUpdateCheckEnabled = false
   let upstreamModelUpdateAutoSyncEnabled = false
   let upstreamModelUpdateIgnoredModels = ''
@@ -616,6 +690,22 @@ export function transformChannelToFormDefaults(
       claudeBetaQuery = parsed.claude_beta_query === true
       ollamaOpenAIChat = parsed.ollama_openai_chat === true
       disableTaskPollingSleep = parsed.disable_task_polling_sleep === true
+      asyncImageEnabled = parsed.async_image_enabled === true
+      const provider = parsed.async_image_provider
+      const normalized =
+        typeof provider === 'string' ? provider.trim().toLowerCase() : ''
+      if (isAsyncImageProvider(normalized)) asyncImageProvider = normalized
+      // Never substitute a guessed protocol when editing an enabled channel.
+      asyncImageProviderExplicit = asyncImageEnabled || Boolean(provider)
+      const savedVideoProtocol: unknown = parsed.video_protocol
+      const protocol =
+        typeof savedVideoProtocol === 'string'
+          ? savedVideoProtocol.trim().toLowerCase()
+          : savedVideoProtocol
+      if (protocol != null && protocol !== '') {
+        // Leave retired protocols unselected until the operator chooses a replacement.
+        videoProtocol = VIDEO_PROTOCOLS.find((value) => value === protocol)
+      }
       upstreamModelUpdateCheckEnabled =
         parsed.upstream_model_update_check_enabled === true
       upstreamModelUpdateAutoSyncEnabled =
@@ -642,6 +732,13 @@ export function transformChannelToFormDefaults(
       // eslint-disable-next-line no-console
       console.error('Failed to parse channel settings:', error)
     }
+  }
+
+  if (!asyncImageProviderExplicit) {
+    asyncImageProvider = getDefaultAsyncImageProvider(
+      channel.type,
+      channel.base_url || undefined
+    )
   }
 
   return {
@@ -688,6 +785,10 @@ export function transformChannelToFormDefaults(
     claude_beta_query: claudeBetaQuery,
     ollama_openai_chat: ollamaOpenAIChat,
     disable_task_polling_sleep: disableTaskPollingSleep,
+    async_image_enabled: asyncImageEnabled,
+    async_image_provider: asyncImageProvider,
+    async_image_provider_explicit: asyncImageProviderExplicit,
+    video_protocol: videoProtocol,
     allow_safety_identifier: allowSafetyIdentifier,
     upstream_model_update_check_enabled: upstreamModelUpdateCheckEnabled,
     upstream_model_update_auto_sync_enabled: upstreamModelUpdateAutoSyncEnabled,
@@ -865,6 +966,24 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
 
   settingsObj.disable_task_polling_sleep =
     formData.disable_task_polling_sleep === true
+
+  if (supportsAsyncImageConfiguration(formData.type)) {
+    settingsObj.async_image_enabled = formData.async_image_enabled === true
+    settingsObj.async_image_provider = formData.async_image_provider
+  } else {
+    delete settingsObj.async_image_enabled
+    delete settingsObj.async_image_provider
+  }
+
+  if (
+    supportsVideoProtocolConfiguration(formData.type) &&
+    formData.video_protocol &&
+    VIDEO_PROTOCOLS.includes(formData.video_protocol)
+  ) {
+    settingsObj.video_protocol = formData.video_protocol
+  } else {
+    delete settingsObj.video_protocol
+  }
 
   // Upstream model update settings (for model-fetchable channel types; a
   // plugin channel shows them when its plugin can list models)
