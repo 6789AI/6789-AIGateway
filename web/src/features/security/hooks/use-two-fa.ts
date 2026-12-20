@@ -38,23 +38,39 @@ export function useTwoFA(enabled = true) {
   const [status, setStatus] = useState<TwoFAStatus>(DEFAULT_STATUS)
   const [error, setError] = useState<string>()
 
-  const fetchStatus = useCallback(async () => {
-    if (!enabled) return
-
-    try {
+  const [previousEnabled, setPreviousEnabled] = useState(enabled)
+  if (previousEnabled !== enabled) {
+    setPreviousEnabled(enabled)
+    if (enabled) {
       setLoading(true)
       setError(undefined)
-      setStatus(await get2FAStatus())
-    } catch (error) {
-      setError(AuthOperationError.from(error).message)
-    } finally {
-      setLoading(false)
     }
-  }, [enabled])
+  }
+
+  const loadStatus = useCallback(() => {
+    return get2FAStatus()
+      .then((result) => {
+        setStatus(result)
+        setError(undefined)
+      })
+      .catch((error) => {
+        setError(AuthOperationError.from(error).message)
+      })
+      .finally(() => {
+        setLoading(false)
+      })
+  }, [])
 
   useEffect(() => {
-    fetchStatus()
-  }, [fetchStatus])
+    if (enabled) void loadStatus()
+  }, [enabled, loadStatus])
+
+  const fetchStatus = useCallback(async () => {
+    if (!enabled) return
+    setLoading(true)
+    setError(undefined)
+    await loadStatus()
+  }, [enabled, loadStatus])
 
   return {
     status,

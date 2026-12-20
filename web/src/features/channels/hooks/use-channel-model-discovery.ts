@@ -44,13 +44,17 @@ export function useChannelModelDiscovery(props: ChannelModelDiscoveryProps) {
   })
   const sequence = useRef(0)
 
+  // Associate results only with the settings used for the last fetch.
+  const [requested, setRequested] = useState<ChannelModelDiscoveryRequest>()
+  if (!props.enabled && state.status !== 'idle') {
+    setRequested(undefined)
+    setState({ status: 'idle', models: [] })
+  } else if (requested && requested !== props.request) {
+    setRequested(undefined)
+    setState({ status: 'stale', models: state.models })
+  }
+
   useEffect(() => {
-    sequence.current += 1
-    setState((previous) => {
-      if (previous.status === 'idle') return previous
-      if (!props.enabled) return { status: 'idle', models: [] }
-      return { status: 'stale', models: previous.models }
-    })
     return () => {
       sequence.current += 1
     }
@@ -59,6 +63,7 @@ export function useChannelModelDiscovery(props: ChannelModelDiscoveryProps) {
   const fetch = useCallback(async () => {
     if (!props.enabled) return
     const requestSequence = ++sequence.current
+    setRequested(props.request)
     setState((previous) => ({ status: 'loading', models: previous.models }))
     try {
       const response =

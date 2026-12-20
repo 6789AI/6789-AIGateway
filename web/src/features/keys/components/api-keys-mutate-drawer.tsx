@@ -19,8 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, KeyRound, Settings2, WalletCards } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
-import { useForm, type SubmitErrorHandler } from 'react-hook-form'
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { useForm, useWatch, type SubmitErrorHandler } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -113,9 +113,10 @@ export function ApiKeysMutateDrawer({
   const { status, loading: statusLoading } = useStatus()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
-  const [initializedTarget, setInitializedTarget] = useState<string | null>(
-    null
-  )
+  const [initial, setInitial] = useState<{
+    target: string
+    values: ApiKeyFormValues
+  } | null>(null)
   const defaultUseAutoGroup = status?.default_use_auto_group === true
 
   // Fetch models
@@ -205,74 +206,61 @@ export function ApiKeysMutateDrawer({
     defaultValues: getApiKeyFormDefaultValues(defaultUseAutoGroup),
   })
 
-  // Load existing data when updating
-  useEffect(() => {
-    if (!open) {
-      form.reset(
-        getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto)
-      )
-      setInitializedTarget(null)
-      return
-    }
-    if (
-      !groupsFetched ||
-      groupsFetching ||
-      !autoGroupsFetched ||
-      autoGroupsFetching
-    ) {
-      return
-    }
-    if (isUpdate && (!apiKeyFetched || apiKeyFetching)) return
-    if (!isUpdate && statusLoading) return
-
-    const target = isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
-    if (initializedTarget === target) return
-    if (isUpdate && currentRow) {
-      if (apiKeyData?.success && apiKeyData.data) {
-        form.reset(
-          transformApiKeyToFormDefaults(
-            apiKeyData.data,
-            availableAutoGroupNames,
-            maxAutoGroups
-          )
-        )
-        setInitializedTarget(target)
-      }
-    } else {
-      form.reset(
-        getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto)
-      )
-      setInitializedTarget(target)
-    }
-  }, [
-    open,
-    isUpdate,
-    currentRow,
-    form,
-    defaultUseAutoGroup,
-    statusLoading,
-    backendHasAuto,
-    groupsFetched,
-    groupsFetching,
-    autoGroupsFetched,
-    autoGroupsFetching,
-    apiKeyData,
-    apiKeyFetched,
-    apiKeyFetching,
-    availableAutoGroupNames,
-    maxAutoGroups,
-    initializedTarget,
-  ])
-
+  // Capture defaults once per opening and target so background refetches
+  // cannot overwrite edits already made in the form.
+  const useAutoGroup = defaultUseAutoGroup && backendHasAuto
   const formTarget =
     isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
-  const isFormInitialized = initializedTarget === formTarget
-  const selectedGroup = form.watch('group')
+  const isFormInitialized = initial?.target === formTarget
+  const groupsReady =
+    groupsFetched && !groupsFetching && autoGroupsFetched && !autoGroupsFetching
+  if (!open && initial) setInitial(null)
+  if (open && !isFormInitialized && groupsReady) {
+    if (
+      isUpdate &&
+      apiKeyFetched &&
+      !apiKeyFetching &&
+      apiKeyData?.success &&
+      apiKeyData.data
+    ) {
+      setInitial({
+        target: formTarget,
+        values: transformApiKeyToFormDefaults(
+          apiKeyData.data,
+          availableAutoGroupNames,
+          maxAutoGroups
+        ),
+      })
+    } else if (!isUpdate && !statusLoading) {
+      setInitial({
+        target: formTarget,
+        values: getApiKeyFormDefaultValues(useAutoGroup),
+      })
+    }
+  }
+
+  const { reset } = form
+  const selectedGroup = useWatch({ control: form.control, name: 'group' })
+  const autoGroupsMode = useWatch({
+    control: form.control,
+    name: 'auto_groups_mode',
+  })
+  const unlimitedQuota = useWatch({
+    control: form.control,
+    name: 'unlimited_quota',
+  })
+  useEffect(() => {
+    if (!open) reset(getApiKeyFormDefaultValues(useAutoGroup))
+  }, [open, reset, useAutoGroup])
+  // Apply the loaded limits before the enabled form can be painted.
+  useLayoutEffect(() => {
+    if (initial) reset(initial.values)
+  }, [initial, reset])
 
   // Correct group after groups load: if the form value is not in available groups, fall back
   useEffect(() => {
     if (groups.length === 0) return
-    const currentGroup = selectedGroup
+    const currentGroup = form.getValues('group')
     if (currentGroup && !groups.some((g) => g.value === currentGroup)) {
       const fallback =
         groups.find((g) => g.value === 'default')?.value ??
@@ -367,8 +355,6 @@ export function ApiKeysMutateDrawer({
   const quotaPlaceholder = tokensOnly
     ? t('Enter quota in tokens')
     : t('Enter quota in {{currency}}', { currency: currencyLabel })
-  const autoGroupsMode = form.watch('auto_groups_mode')
-  const unlimitedQuota = form.watch('unlimited_quota')
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -388,7 +374,7 @@ export function ApiKeysMutateDrawer({
         <Form {...form}>
           <form
             id='api-key-form'
-            onSubmit={form.handleSubmit(onSubmit, onInvalid)}
+            onSubmit={(event) => form.handleSubmit(onSubmit, onInvalid)(event)}
             aria-busy={!isFormInitialized}
             inert={!isFormInitialized || isSubmitting ? true : undefined}
             className={sideDrawerFormClassName('gap-5')}
@@ -786,7 +772,7 @@ export function ApiKeysMutateDrawer({
           </SheetClose>
           <Button
             type='button'
-            onClick={form.handleSubmit(onSubmit, onInvalid)}
+            onClick={(event) => form.handleSubmit(onSubmit, onInvalid)(event)}
             disabled={!isFormInitialized || isSubmitting}
             className='w-full sm:w-auto'
           >

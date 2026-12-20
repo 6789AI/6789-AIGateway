@@ -160,15 +160,38 @@ func getLocalPricingSyncData() map[string]any {
 	return data
 }
 
+// Standalone policy fields may be the only data a source publishes. Validate
+// them before presenting them as selectable prices, even without a base rate.
+func validSyncPolicy(name, field string, value any) bool {
+	switch field {
+	case billing_setting.TaskDurationMultiplierField:
+		_, ok := value.(bool)
+		return ok
+	case billing_setting.PriceSchedulesField, billing_setting.VideoResolutionPricesField:
+		encoded, err := common.Marshal(map[string]any{name: value})
+		if err != nil {
+			return false
+		}
+		if field == billing_setting.PriceSchedulesField {
+			return billing_setting.ValidatePriceSchedulesJSON(string(encoded)) == nil
+		}
+		return billing_setting.ValidateVideoResolutionPricesJSON(string(encoded)) == nil
+	}
+	return true
+}
+
 // effectivePricingSyncData follows the billing engine's mode precedence. An
 // inactive expression and numeric settings covered by an active expression
 // are not separate prices and must not appear as synchronization differences.
-func effectivePricingSyncData(data map[string]any) map[string]any {
+func effectivePricingSyncData(data map[string]any, includeFields bool) map[string]any {
 	result := make(map[string]any, len(pricingSyncFields))
 	names := make(map[string]struct{})
 	for _, field := range pricingSyncFields {
 		entries := make(map[string]any)
 		for name, raw := range valueMap(data[field]) {
+			if includeFields && (raw == nil || strings.TrimSpace(name) == "" || !validSyncPolicy(name, field, raw)) {
+				continue
+			}
 			value := normalizeSyncValue(field, raw)
 			if numericPricingSyncFields[field] {
 				number, ok := value.(float64)
@@ -205,11 +228,13 @@ func effectivePricingSyncData(data map[string]any) map[string]any {
 		_, fixed := valueMap(result["model_price"])[name]
 		_, token := valueMap(result["model_ratio"])[name]
 		if !fixed && !token {
-			// A partial source can still describe a campaign or video policy.
-			// Keep these fields for comparison without inventing a base price.
+			// Field selection can import a multiplier on its own. A partial
+			// source never sets a billing mode or implies a zero base price.
 			delete(modes, name)
-			for field := range numericPricingSyncFields {
-				delete(valueMap(result[field]), name)
+			if !includeFields {
+				for field := range numericPricingSyncFields {
+					delete(valueMap(result[field]), name)
+				}
 			}
 			continue
 		}
@@ -238,6 +263,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 	var req struct {
 		dto.UpstreamRequest
 		IncludeUnchanged bool `json:"include_unchanged"`
+		IncludeFields    bool `json:"include_fields"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.SysError(common.LogText("failed to bind upstream request: %s", err.Error()))
@@ -492,7 +518,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 				BaseModelPrice         *float64                        `json:"base_model_price"`
 				BaseModelRatio         *float64                        `json:"base_model_ratio"`
 				PriceSchedules         []billing_setting.PriceSchedule `json:"price_schedules"`
-				VideoResolutionPrices  map[string]float64              `json:"video_resolution_prices"`
+				VideoResolutionPrices  map[string]*float64             `json:"video_resolution_prices"`
 				TaskDurationMultiplier *bool                           `json:"task_duration_multiplier"`
 			}
 			if err := common.Unmarshal(body.Data, &pricingItems); err != nil {
@@ -529,7 +555,16 @@ func FetchUpstreamRatios(c *gin.Context) {
 					priceSchedulesMap[item.ModelName] = item.PriceSchedules
 				}
 				if len(item.VideoResolutionPrices) > 0 {
-					videoResolutionPricesMap[item.ModelName] = item.VideoResolutionPrices
+					prices := make(map[string]float64, len(item.VideoResolutionPrices))
+					for quality, price := range item.VideoResolutionPrices {
+						if req.IncludeFields && price == nil {
+							continue
+						}
+						prices[quality] = lo.FromPtr(price)
+					}
+					if len(prices) > 0 {
+						videoResolutionPricesMap[item.ModelName] = prices
+					}
 				}
 				if item.TaskDurationMultiplier != nil {
 					taskDurationMultiplierMap[item.ModelName] = *item.TaskDurationMultiplier
@@ -547,6 +582,11 @@ func FetchUpstreamRatios(c *gin.Context) {
 				if item.QuotaType == 1 {
 					if item.ModelPrice != nil {
 						modelPriceMap[item.ModelName] = *item.ModelPrice
+					}
+					if req.IncludeFields {
+						// Even without a base price, a per-call row's token
+						// multipliers are inactive and cannot be imported.
+						continue
 					}
 				} else {
 					if item.ModelRatio != nil {
@@ -636,13 +676,10 @@ func FetchUpstreamRatios(c *gin.Context) {
 	wg.Wait()
 	close(ch)
 
-	localData := effectivePricingSyncData(getLocalPricingSyncData())
+	localData := effectivePricingSyncData(getLocalPricingSyncData(), req.IncludeFields)
 
 	var testResults []dto.TestResult
-	var successfulChannels []struct {
-		name string
-		data map[string]any
-	}
+	var successfulChannels []pricingSyncSource
 
 	for r := range ch {
 		if r.Err != "" {
@@ -656,14 +693,13 @@ func FetchUpstreamRatios(c *gin.Context) {
 				Name:   r.Name,
 				Status: "success",
 			})
-			successfulChannels = append(successfulChannels, struct {
-				name string
-				data map[string]any
-			}{name: r.Name, data: effectivePricingSyncData(r.Data)})
+			successfulChannels = append(successfulChannels, pricingSyncSource{
+				name: r.Name, data: effectivePricingSyncData(r.Data, req.IncludeFields),
+			})
 		}
 	}
 
-	differences := buildDifferences(localData, successfulChannels)
+	differences := pricingDifferences(localData, successfulChannels, req.IncludeFields)
 	type modelSyncPrices struct {
 		Current   map[string]any            `json:"current"`
 		Upstreams map[string]map[string]any `json:"upstreams"`
@@ -684,13 +720,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 	prices := make(map[string]modelSyncPrices, len(models))
 	for name := range models {
 		row := modelSyncPrices{Current: modelPricingSyncValues(localData, name), Upstreams: make(map[string]map[string]any)}
-		expressionPriority := valueMap(localData[billing_setting.BillingModeField])[name] == billing_setting.BillingModeTieredExpr
-		for _, channel := range successfulChannels {
-			if valueMap(channel.data[billing_setting.BillingModeField])[name] == billing_setting.BillingModeTieredExpr {
-				expressionPriority = true
-				break
-			}
-		}
+		expressionPriority := !req.IncludeFields && hasSyncExpression(name, localData, successfulChannels)
 		for _, channel := range successfulChannels {
 			candidate := modelPricingSyncValues(channel.data, name)
 			if expressionPriority && candidate[billing_setting.BillingModeField] != billing_setting.BillingModeTieredExpr {
@@ -699,7 +729,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 			_, hasRatio := candidate["model_ratio"]
 			_, hasPrice := candidate["model_price"]
 			_, hasExpression := candidate[billing_setting.BillingExprField]
-			if hasRatio || hasPrice || hasExpression {
+			if hasRatio || hasPrice || hasExpression || (req.IncludeFields && len(candidate) > 0) {
 				row.Upstreams[channel.name] = candidate
 			}
 		}
@@ -718,22 +748,27 @@ func FetchUpstreamRatios(c *gin.Context) {
 	})
 }
 
-func buildDifferences(localData map[string]any, successfulChannels []struct {
+type pricingSyncSource struct {
 	name string
 	data map[string]any
-}) map[string]map[string]dto.DifferenceItem {
-	differences := make(map[string]map[string]dto.DifferenceItem)
-	localData = effectivePricingSyncData(localData)
-	normalizedChannels := make([]struct {
-		name string
-		data map[string]any
-	}, 0, len(successfulChannels))
-	for _, channel := range successfulChannels {
-		channel.data = effectivePricingSyncData(channel.data)
-		normalizedChannels = append(normalizedChannels, channel)
-	}
-	successfulChannels = normalizedChannels
+}
 
+// Whole-price imports give expressions priority across providers. Field
+// selection applies that priority only within each provider's own price.
+func hasSyncExpression(name string, localData map[string]any, sources []pricingSyncSource) bool {
+	if valueMap(localData[billing_setting.BillingModeField])[name] == billing_setting.BillingModeTieredExpr {
+		return true
+	}
+	for _, source := range sources {
+		if valueMap(source.data[billing_setting.BillingModeField])[name] == billing_setting.BillingModeTieredExpr {
+			return true
+		}
+	}
+	return false
+}
+
+func pricingDifferences(localData map[string]any, successfulChannels []pricingSyncSource, includeFields bool) map[string]map[string]dto.DifferenceItem {
+	differences := make(map[string]map[string]dto.DifferenceItem)
 	allModels := make(map[string]struct{})
 
 	for _, field := range pricingSyncFields {
@@ -786,12 +821,7 @@ func buildDifferences(localData map[string]any, successfulChannels []struct {
 	}
 
 	for modelName := range allModels {
-		expressionPriority := valueMap(localData[billing_setting.BillingModeField])[modelName] == billing_setting.BillingModeTieredExpr
-		for _, channel := range successfulChannels {
-			if valueMap(channel.data[billing_setting.BillingModeField])[modelName] == billing_setting.BillingModeTieredExpr {
-				expressionPriority = true
-			}
-		}
+		expressionPriority := !includeFields && hasSyncExpression(modelName, localData, successfulChannels)
 		for _, ratioType := range pricingSyncFields {
 			if expressionPriority && numericPricingSyncFields[ratioType] {
 				continue

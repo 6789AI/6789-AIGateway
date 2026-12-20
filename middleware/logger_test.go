@@ -35,6 +35,10 @@ func TestSetUpLoggerMasksQueryCredentials(t *testing.T) {
 		{"/api/verification?turnstile=private-code", "/api/verification?turnstile=%2A%2A%2Amasked%2A%2A%2A"},
 		{"/v1/models", "/v1/models"},
 		{"/%61pi/oauth/test?code=secret&state=secret", "/api/oauth/test"},
+		{"/api/user/epay/notify?sign=private&money=10", "/api/user/epay/notify"},
+		{"/api/subscription/epay/notify?sign=private&money=10", "/api/subscription/epay/notify"},
+		{"/api/subscription/epay/return?sign=private&money=10", "/api/subscription/epay/return"},
+		{"/api/stripe/webhook?sign=private", "/api/stripe/webhook"},
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			var output bytes.Buffer

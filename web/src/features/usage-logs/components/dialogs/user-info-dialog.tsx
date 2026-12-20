@@ -22,8 +22,9 @@ import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
 import { Label } from '@/components/ui/label'
-import { formatQuota, formatCompactNumber } from '@/lib/format'
+import { formatCompactNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { formatWalletQuota } from '@/lib/wallet-quota'
 
 import { getUserInfo } from '../../api'
 import type { UserInfo } from '../../types'
@@ -38,7 +39,7 @@ function InfoItem({ label, value }: { label: string; value: string | number }) {
   return (
     <div className='space-y-1.5'>
       <Label className='text-muted-foreground text-xs'>{label}</Label>
-      <div className='text-sm font-semibold'>{value}</div>
+      <div className='text-sm font-semibold break-all'>{value}</div>
     </div>
   )
 }
@@ -48,7 +49,8 @@ export function UserInfoDialog({
   open,
   onOpenChange,
 }: UserInfoDialogProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   const [userInfo, setUserInfo] = useState<UserInfo | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const requestSequenceRef = useRef(0)
@@ -113,10 +115,19 @@ export function UserInfoDialog({
 
         {/* Balance Info */}
         <div className='grid grid-cols-2 gap-4'>
-          <InfoItem label={t('Balance')} value={formatQuota(userInfo.quota)} />
+          <InfoItem
+            label={t('Balance')}
+            value={formatWalletQuota(userInfo.quota, userInfo.quota_exact, {
+              language,
+            })}
+          />
           <InfoItem
             label={t('Used Quota')}
-            value={formatQuota(userInfo.used_quota)}
+            value={formatWalletQuota(
+              userInfo.used_quota,
+              userInfo.used_quota_exact,
+              { language }
+            )}
           />
         </div>
 
@@ -172,7 +183,11 @@ export function UserInfoDialog({
             {userInfo.aff_quota !== undefined && userInfo.aff_quota > 0 && (
               <InfoItem
                 label={t('Invitation Quota')}
-                value={formatQuota(userInfo.aff_quota)}
+                value={formatWalletQuota(
+                  userInfo.aff_quota,
+                  userInfo.aff_quota_exact,
+                  { language }
+                )}
               />
             )}
           </>

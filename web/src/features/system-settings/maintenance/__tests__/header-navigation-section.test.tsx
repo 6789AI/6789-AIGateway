@@ -95,14 +95,14 @@ describe('header navigation editor', () => {
       })
 
       const nameInput = container.querySelector<HTMLInputElement>(
-        'input[name="links.7.label"]'
+        'input[placeholder="Custom link"]'
       )
       const urlInput = container.querySelector<HTMLInputElement>(
-        'input[name="links.7.href"]'
+        'input[placeholder="https://example.com"]'
       )
-      const colorInput = container.querySelector<HTMLInputElement>(
-        'input[name="links.7.color"]'
-      )
+      const colorInput = container
+        .querySelectorAll<HTMLInputElement>('input[placeholder="#RRGGBB"]')
+        .item(HEADER_NAV_DEFAULT.links.length)
       assert.ok(nameInput)
       assert.ok(urlInput)
       assert.ok(colorInput)
@@ -147,9 +147,11 @@ describe('header navigation editor', () => {
           color?: string
         }>
       }
-      assert.equal(saved.links[6].label, 'Support')
-      assert.equal(saved.links[6].href, 'https://example.com/support')
-      assert.equal(saved.links[6].color, '#1769EE')
+      const moved = saved.links.at(-2)
+      assert.equal(moved?.label, 'Support')
+      assert.equal(moved?.href, 'https://example.com/support')
+      assert.equal(moved?.color, '#1769EE')
+      assert.equal(saved.links.at(-1)?.key, 'about')
     } finally {
       api.put = originalPut
       await act(async () => root.unmount())

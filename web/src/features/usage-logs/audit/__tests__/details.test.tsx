@@ -959,3 +959,42 @@ it('does not load scope labels for other records', async () => {
   await openDetails()
   expect(get).not.toHaveBeenCalled()
 })
+
+it('distinguishes a one-unit adjustment above the safe integer range from an unknown historical delta', async () => {
+  const i18n = createInstance()
+  await i18n.init({ lng: 'en' })
+  const params = {
+    target_user_id: 42,
+    requested_quota: 1,
+    from: 1e16,
+    to: 1e16,
+  }
+  const action = 'user.quota_add'
+  const precise = buildAuditDetails(
+    {
+      ...entry,
+      action,
+      other: {
+        op: {
+          action,
+          params: {
+            ...params,
+            from_exact: '10000000000000000',
+            to_exact: '10000000000000001',
+          },
+        },
+      },
+    },
+    i18n.t
+  )
+  expect(precise.operation?.description).toContain(
+    '$20,000,000,000 → $20,000,000,000.000002'
+  )
+  expect(precise.operation?.description).not.toContain('Quota unchanged')
+  const legacy = buildAuditDetails(
+    { ...entry, action, other: { op: { action, params } } },
+    i18n.t
+  )
+  expect(legacy.operation?.description).not.toContain('Quota unchanged')
+  expect(legacy.operation?.description).not.toContain('20,000,000,000')
+})

@@ -103,21 +103,21 @@ func TestTryReserveQuotaWithoutRedis(t *testing.T) {
 	assert.Equal(t, 55, getTokenFromDB(t, token.Id).RemainQuota)
 }
 
-func TestRedisBatchReserveNeverFallsBackToStaleDatabaseBalance(t *testing.T) {
+func TestRedisBatchReservePersistsWalletAndTokenAcrossEviction(t *testing.T) {
 	truncateTables(t)
 	resetBatchUpdateTestState(t)
-	useUserCacheMiniRedis(t)
+	server := useUserCacheMiniRedis(t)
 	common.BatchUpdateEnabled = true
 
 	user := createReserveTestUser(t, 10)
 	reserved, err := TryReserveUserQuota(user.Id, 8)
 	require.NoError(t, err)
 	assert.True(t, reserved)
-	assert.Equal(t, 10, getUserQuotaFromDB(t, user.Id), "batch delta is not flushed yet")
+	assert.Equal(t, 2, getUserQuotaFromDB(t, user.Id))
 
 	reserved, err = TryReserveUserQuota(user.Id, 3)
 	require.NoError(t, err)
-	assert.False(t, reserved, "stale DB balance must not authorize a second spend")
+	assert.False(t, reserved)
 	cachedUser, err := GetUserCache(user.Id)
 	require.NoError(t, err)
 	assert.Equal(t, 2, cachedUser.Quota)
@@ -126,10 +126,11 @@ func TestRedisBatchReserveNeverFallsBackToStaleDatabaseBalance(t *testing.T) {
 	reserved, err = TryReserveTokenQuota(token.Id, token.Key, 7, false)
 	require.NoError(t, err)
 	assert.True(t, reserved)
+	server.Del(getTokenCacheKey(token.Key))
 	reserved, err = TryReserveTokenQuota(token.Id, token.Key, 3, false)
 	require.NoError(t, err)
 	assert.False(t, reserved)
-	assert.Equal(t, 9, getTokenFromDB(t, token.Id).RemainQuota)
+	assert.Equal(t, 2, getTokenFromDB(t, token.Id).RemainQuota)
 
 	batchUpdate()
 	assert.Equal(t, 2, getUserQuotaFromDB(t, user.Id))
@@ -138,7 +139,7 @@ func TestRedisBatchReserveNeverFallsBackToStaleDatabaseBalance(t *testing.T) {
 	assert.Equal(t, 7, reloadedToken.UsedQuota)
 }
 
-func TestBatchUpdateAccumulatesTwoMaximumRequestCharges(t *testing.T) {
+func TestBatchModePersistsWalletSettlementsAndRefundsBeforeFlush(t *testing.T) {
 	truncateTables(t)
 	resetBatchUpdateTestState(t)
 	common.BatchUpdateEnabled = true
@@ -147,27 +148,30 @@ func TestBatchUpdateAccumulatesTwoMaximumRequestCharges(t *testing.T) {
 	require.NoError(t, DecreaseUserQuota(user.Id, common.MaxQuota, false))
 	require.NoError(t, DecreaseUserQuota(user.Id, common.MaxQuota, false))
 
-	batchUpdate()
 	assert.Equal(t, 100, getUserQuotaFromDB(t, user.Id))
+	require.NoError(t, IncreaseUserQuota(user.Id, 50, false))
+	assert.Equal(t, 150, getUserQuotaFromDB(t, user.Id))
+	batchUpdate()
+	assert.Equal(t, 150, getUserQuotaFromDB(t, user.Id))
 }
 
 func TestBatchUpdateAccumulatorSaturatesOverflow(t *testing.T) {
 	resetBatchUpdateTestState(t)
 
-	addNewRecord(BatchUpdateTypeUserQuota, 1, math.MaxInt)
-	addNewRecord(BatchUpdateTypeUserQuota, 1, 1)
-	batchUpdateLocks[BatchUpdateTypeUserQuota].Lock()
-	assert.Equal(t, math.MaxInt, batchUpdateStores[BatchUpdateTypeUserQuota][1])
-	batchUpdateLocks[BatchUpdateTypeUserQuota].Unlock()
+	addNewRecord(BatchUpdateTypeUsedQuota, 1, math.MaxInt)
+	addNewRecord(BatchUpdateTypeUsedQuota, 1, 1)
+	batchUpdateLocks[BatchUpdateTypeUsedQuota].Lock()
+	assert.Equal(t, math.MaxInt, batchUpdateStores[BatchUpdateTypeUsedQuota][1])
+	batchUpdateLocks[BatchUpdateTypeUsedQuota].Unlock()
 
-	batchUpdateLocks[BatchUpdateTypeUserQuota].Lock()
-	batchUpdateStores[BatchUpdateTypeUserQuota] = make(map[int]int)
-	batchUpdateLocks[BatchUpdateTypeUserQuota].Unlock()
-	addNewRecord(BatchUpdateTypeUserQuota, 1, math.MinInt)
-	addNewRecord(BatchUpdateTypeUserQuota, 1, -1)
-	batchUpdateLocks[BatchUpdateTypeUserQuota].Lock()
-	assert.Equal(t, math.MinInt, batchUpdateStores[BatchUpdateTypeUserQuota][1])
-	batchUpdateLocks[BatchUpdateTypeUserQuota].Unlock()
+	batchUpdateLocks[BatchUpdateTypeUsedQuota].Lock()
+	batchUpdateStores[BatchUpdateTypeUsedQuota] = make(map[int]int)
+	batchUpdateLocks[BatchUpdateTypeUsedQuota].Unlock()
+	addNewRecord(BatchUpdateTypeUsedQuota, 1, math.MinInt)
+	addNewRecord(BatchUpdateTypeUsedQuota, 1, -1)
+	batchUpdateLocks[BatchUpdateTypeUsedQuota].Lock()
+	assert.Equal(t, math.MinInt, batchUpdateStores[BatchUpdateTypeUsedQuota][1])
+	batchUpdateLocks[BatchUpdateTypeUsedQuota].Unlock()
 }
 
 func TestReserveFallsBackToDatabaseWhenRedisIsUnavailable(t *testing.T) {

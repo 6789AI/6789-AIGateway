@@ -614,12 +614,15 @@ export interface UserInfo {
   username: string
   display_name?: string
   quota: number
+  quota_exact?: string
   used_quota: number
+  used_quota_exact?: string
   request_count: number
   group?: string
   aff_code?: string
   aff_count?: number
   aff_quota?: number
+  aff_quota_exact?: string
   remark?: string
   free_usage_limit?: number
   free_usage_used?: number

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { KeyRound, Plus } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -89,7 +89,20 @@ export function AccessTokensCard() {
     [catalog]
   )
   const atLimit = !!list && !!catalog && list.items.length >= catalog.max_tokens
-  const now = Date.now()
+  const [clock, setClock] = useState(Date.now)
+  const now = Math.max(clock, access.list.dataUpdatedAt)
+  useEffect(() => {
+    if (!list) return
+    const nextExpiry = list.items.reduce((first, item) => {
+      const expires = item.expires_at * 1000
+      return expires > now ? Math.min(first, expires) : first
+    }, Infinity)
+    if (!Number.isFinite(nextExpiry)) return
+    // Browsers clamp an oversized timeout to 1ms. Recheck long-lived keys daily.
+    const delay = Math.min(nextExpiry - Date.now(), 86_400_000)
+    const timer = setTimeout(() => setClock(Date.now()), Math.max(0, delay))
+    return () => clearTimeout(timer)
+  }, [list, now])
 
   const confirmRevoke = async () => {
     const target = revokeTarget

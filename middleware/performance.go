@@ -1,7 +1,9 @@
 package middleware
 
 import (
+	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -10,40 +12,30 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// SystemPerformanceCheck 检查系统性能中间件
+const overloadLogKey = "system_overload"
+
+// SystemPerformanceCheck rejects new work while the gateway is overloaded.
 func SystemPerformanceCheck() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		// 仅检查 Relay 接口 (/v1, /v1beta 等)
-		// 这里简单判断路径前缀，可以根据实际路由调整
-		path := c.Request.URL.Path
-		if strings.HasPrefix(path, "/v1/messages") {
-			if err := checkSystemPerformance(); err != nil {
-				c.JSON(err.StatusCode, gin.H{
-					"error": err.ToClaudeError(),
-				})
-				c.Abort()
-				return
-			}
-		} else {
-			if err := checkSystemPerformance(); err != nil {
-				c.JSON(err.StatusCode, gin.H{
-					"error": err.ToOpenAIError(),
-				})
-				c.Abort()
-				return
-			}
-		}
-		c.Next()
-	}
+	return systemPerformanceCheck(common.GetSystemStatus)
 }
 
-// checkSystemPerformance 检查系统性能是否超过阈值
-func checkSystemPerformance() *types.NewAPIError {
-	// 过载标记在采样侧完成：CPU / 内存按容器 cgroup 配额计算，并要求连续多次
-	// 超阈值；判定时再按当前阈值复核，并忽略过期采样。
-	overload := common.CheckSystemOverload(common.GetSystemStatus(), common.GetPerformanceMonitorConfig(), time.Now())
-	if overload == nil {
-		return nil
+func systemPerformanceCheck(sample func() common.SystemStatus) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		overload := common.CheckSystemOverload(sample(), common.GetPerformanceMonitorConfig(), time.Now())
+		if overload == nil {
+			c.Next()
+			return
+		}
+
+		// This guard runs before authentication. Keep host metrics in the access log.
+		c.Set(overloadLogKey, overload)
+		c.Header("Retry-After", strconv.Itoa(int(common.SystemMonitorInterval/time.Second)))
+		c.Header("Cache-Control", "no-store")
+		err := types.NewErrorWithStatusCode(errors.New("Gateway temporarily overloaded. Please retry later."), types.ErrorCode(overload.Code), http.StatusServiceUnavailable)
+		if strings.HasPrefix(c.Request.URL.Path, "/v1/messages") {
+			c.AbortWithStatusJSON(err.StatusCode, gin.H{"error": err.ToClaudeError()})
+			return
+		}
+		c.AbortWithStatusJSON(err.StatusCode, gin.H{"error": err.ToOpenAIError()})
 	}
-	return types.NewErrorWithStatusCode(overload, types.ErrorCode(overload.Code), http.StatusServiceUnavailable)
 }

@@ -24,7 +24,6 @@ import {
   createContext,
   type ReactNode,
   useContext,
-  useEffect,
   useState,
 } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -166,9 +165,11 @@ export const WebPreviewUrl = ({
   const [inputValue, setInputValue] = useState(url)
 
   // Sync input value with context URL when it changes externally
-  useEffect(() => {
+  const [lastUrl, setLastUrl] = useState(url)
+  if (url !== lastUrl) {
+    setLastUrl(url)
     setInputValue(url)
-  }, [url])
+  }
 
   const handleChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     setInputValue(event.target.value)
@@ -212,7 +213,7 @@ export const WebPreviewBody = ({
     <div className='flex-1'>
       <iframe
         className={cn('size-full', className)}
-        sandbox='allow-scripts allow-same-origin allow-forms allow-popups allow-presentation'
+        sandbox='allow-scripts allow-forms allow-popups allow-presentation'
         src={(src ?? url) || undefined}
         title={t('Preview')}
         {...props}
@@ -238,6 +239,14 @@ export const WebPreviewConsole = ({
 }: WebPreviewConsoleProps) => {
   const { t } = useTranslation()
   const { consoleOpen, setConsoleOpen } = useWebPreview()
+  // Distinct messages can share a timestamp, and identical lines can repeat.
+  const occurrences = new Map<string, number>()
+  const entries = logs.map((log) => {
+    const id = JSON.stringify([log.timestamp.getTime(), log.level, log.message])
+    const count = occurrences.get(id) ?? 0
+    occurrences.set(id, count + 1)
+    return { log, key: `${id}:${count}` }
+  })
 
   return (
     <Collapsible
@@ -272,7 +281,7 @@ export const WebPreviewConsole = ({
           {logs.length === 0 ? (
             <p className='text-muted-foreground'>{t('No console output')}</p>
           ) : (
-            logs.map((log, index) => (
+            entries.map(({ log, key }) => (
               <div
                 className={cn(
                   'text-xs',
@@ -280,7 +289,7 @@ export const WebPreviewConsole = ({
                   log.level === 'warn' && 'text-warning',
                   log.level === 'log' && 'text-foreground'
                 )}
-                key={`${log.timestamp.getTime()}-${index}`}
+                key={key}
               >
                 <span className='text-muted-foreground'>
                   {dayjs(log.timestamp).format('HH:mm:ss')}

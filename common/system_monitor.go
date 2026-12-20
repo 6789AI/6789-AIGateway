@@ -48,7 +48,8 @@ func (o *SystemOverload) Error() string {
 var latestSystemStatus atomic.Value
 
 const (
-	systemMonitorInterval = 5 * time.Second
+	// SystemMonitorInterval is also the minimum suggested wait before retrying a rejected request.
+	SystemMonitorInterval = 5 * time.Second
 	// 连续 3 次采样（约 15 秒）仍高于阈值才判定过载，
 	// 任一采样回落到阈值以下即恢复，避免瞬时尖峰打满重试。
 	overloadConsecutiveSamples = 3
@@ -70,7 +71,7 @@ func StartSystemMonitor() {
 			if !config.Enabled {
 				detector = overloadDetector{}
 				latestSystemStatus.Store(SystemStatus{SampledAt: time.Now()})
-				time.Sleep(systemMonitorInterval)
+				time.Sleep(SystemMonitorInterval)
 				continue
 			}
 
@@ -78,7 +79,7 @@ func StartSystemMonitor() {
 			detector.mark(&status, config)
 			latestSystemStatus.Store(status)
 
-			time.Sleep(systemMonitorInterval)
+			time.Sleep(SystemMonitorInterval)
 		}
 	}()
 }

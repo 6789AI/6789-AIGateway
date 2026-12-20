@@ -1,5 +1,3 @@
-import type { QueryClient } from '@tanstack/react-query'
-
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -18,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { QueryClient } from '@tanstack/react-query'
+
 import { normalizeNavColor } from '@/lib/navigation-colors'
 import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
 
@@ -28,7 +28,6 @@ export type HeaderNavModule = 'rankings' | 'pricing'
 export const HEADER_NAV_LINK_KEYS = [
   'home',
   'console',
-  'comfyCanvas',
   'pricing',
   'rankings',
   'docs',
@@ -51,7 +50,6 @@ export const MAX_HEADER_NAV_LINKS = 20
 export type HeaderNavModules = {
   home: boolean
   console: boolean
-  comfyCanvas: boolean
   pricing: ModuleAccess
   rankings: ModuleAccess
   docs: boolean
@@ -63,7 +61,6 @@ export type HeaderNavModules = {
 const DEFAULT_HEADER_NAV_MODULES: HeaderNavModules = {
   home: true,
   console: true,
-  comfyCanvas: true,
   pricing: { enabled: true, requireAuth: false },
   rankings: { enabled: true, requireAuth: false },
   docs: true,
@@ -201,6 +198,8 @@ export function parseHeaderNavModules(raw: unknown): HeaderNavModules {
   if (!parsed) return result
 
   Object.entries(parsed).forEach(([key, value]) => {
+    // Do not carry the retired switch through the unknown-settings fallback.
+    if (key === 'comfyCanvas') return
     if (key === 'links') {
       result.links = parseHeaderNavLinks(value)
       return

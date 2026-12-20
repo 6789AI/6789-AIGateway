@@ -285,19 +285,20 @@ func createQuotaTestOperator(t *testing.T, db *gorm.DB, role int) model.User {
 func TestManageUserQuotaRecordsTopupAndAudit(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, action, content string
-		value, wantQuota            int
+		before, value, wantQuota    int
 	}{
-		{"add", "add", "user.quota_add", "Increased user quota by 500", 500, 1500},
-		{"subtract", "subtract", "user.quota_subtract", "Decreased user quota by 500", 500, 500},
-		{"override_up", "override", "user.quota_override", "Overrode user quota from 1000 to 1500", 1500, 1500},
-		{"override_down", "override", "user.quota_override", "Overrode user quota from 1000 to 500", 500, 500},
-		{"override_unchanged", "override", "user.quota_override", "Overrode user quota from 1000 to 1000", 1000, 1000},
-		{"override_zero", "override", "user.quota_override", "Overrode user quota from 1000 to 0", 0, 0},
-		{"override_negative", "override", "user.quota_override", "Overrode user quota from 1000 to -1", -1, -1},
+		{"add", "add", "user.quota_add", "Increased user quota by 500", 1000, 500, 1500},
+		{"add_above_safe_integer", "add", "user.quota_add", "Increased user quota by 1", 10_000_000_000_000_007, 1, 10_000_000_000_000_008},
+		{"subtract", "subtract", "user.quota_subtract", "Decreased user quota by 500", 1000, 500, 500},
+		{"override_up", "override", "user.quota_override", "Overrode user quota from 1000 to 1500", 1000, 1500, 1500},
+		{"override_down", "override", "user.quota_override", "Overrode user quota from 1000 to 500", 1000, 500, 500},
+		{"override_unchanged", "override", "user.quota_override", "Overrode user quota from 1000 to 1000", 1000, 1000, 1000},
+		{"override_zero", "override", "user.quota_override", "Overrode user quota from 1000 to 0", 1000, 0, 0},
+		{"override_negative", "override", "user.quota_override", "Overrode user quota from 1000 to -1", 1000, -1, -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupManageUserTestDB(t)
-			user := model.User{Username: "quota-owner", Role: common.RoleCommonUser, Quota: 1000, AffCode: "quota-owner-aff"}
+			user := model.User{Username: "quota-owner", Role: common.RoleCommonUser, Quota: tc.before, AffCode: "quota-owner-aff"}
 			require.NoError(t, db.Create(&user).Error)
 			createQuotaTestOperator(t, db, common.RoleRootUser)
 
@@ -330,7 +331,11 @@ func TestManageUserQuotaRecordsTopupAndAudit(t *testing.T) {
 			assert.Equal(t, tc.action, other.Op.Action)
 			params, err := common.Marshal(other.Op.Params)
 			require.NoError(t, err)
-			expectedParams := model.AuditFields{"target_user_id": user.Id, "target_username": user.Username, "mode": tc.mode, "requested_quota": tc.value, "from": 1000, "to": tc.wantQuota}
+			expectedParams := model.AuditFields{
+				"target_user_id": user.Id, "target_username": user.Username, "mode": tc.mode, "requested_quota": tc.value,
+				"from": tc.before, "to": tc.wantQuota,
+				"from_exact": strconv.Itoa(tc.before), "to_exact": strconv.Itoa(tc.wantQuota),
+			}
 			if tc.mode != "override" {
 				expectedParams["quota"] = tc.value
 			}
@@ -455,8 +460,8 @@ func TestManageUserQuotaTargetsAndWalletBounds(t *testing.T) {
 		{name: "peer_admin", mode: "add", value: 1, targetID: 1, targetRole: common.RoleAdminUser, operatorRole: common.RoleAdminUser, reason: "permission_denied"},
 		{name: "higher_role", mode: "override", value: 1, targetID: 1, targetRole: common.RoleRootUser, operatorRole: common.RoleAdminUser, reason: "permission_denied"},
 		{name: "read_error", mode: "add", value: 1, targetID: 1, failRead: true, reason: "database_error"},
-		{name: "add_overflow", mode: "add", before: common.MaxWalletQuota, value: 1, targetID: 1, reason: "quota_limit_exceeded"},
-		{name: "subtract_underflow", mode: "subtract", before: -common.MaxWalletQuota, value: 1, targetID: 1, reason: "quota_limit_exceeded"},
+		{name: "add_overflow", mode: "add", before: common.MaxWalletBalance, value: 1, targetID: 1, reason: "quota_limit_exceeded"},
+		{name: "subtract_underflow", mode: "subtract", before: -common.MaxWalletBalance, value: 1, targetID: 1, reason: "quota_limit_exceeded"},
 		{name: "oversized_add", mode: "add", value: common.MaxWalletQuota + 1, targetID: 1, reason: "quota_limit_exceeded"},
 		{name: "oversized_subtract", mode: "subtract", value: common.MaxWalletQuota + 1, targetID: 1, reason: "quota_limit_exceeded"},
 		{name: "oversized_override", mode: "override", value: -common.MaxWalletQuota - 1, targetID: 1, reason: "quota_limit_exceeded"},
@@ -631,7 +636,8 @@ func TestManageUserQuotaCacheUsesCommittedIntegerDifference(t *testing.T) {
 		{name: "add_preserves_reservations", mode: "add", before: 1000, cached: 900, value: 500, after: 1500, wantCached: 1400},
 		{name: "subtract_preserves_reservations", mode: "subtract", before: 1000, cached: 900, value: 500, after: 500, wantCached: 400},
 		{name: "override_preserves_reservations", mode: "override", before: 1000, cached: 900, value: 2000, after: 2000, wantCached: 1900},
-		{name: "large_odd_difference", mode: "override", before: common.MaxWalletQuota - 1, cached: common.MaxWalletQuota - 1, value: -common.MaxWalletQuota, after: -common.MaxWalletQuota, wantCached: -common.MaxWalletQuota},
+		{name: "large_add_exact", mode: "add", before: 1<<54 + 1, cached: 1<<54 - 99, value: 2, after: 1<<54 + 3, wantCached: 1<<54 - 97},
+		{name: "large_odd_difference", mode: "override", before: common.MaxSafeQuota - 1, cached: common.MaxSafeQuota - 1, value: -common.MaxWalletQuota, after: -common.MaxWalletQuota, wantCached: -common.MaxWalletQuota},
 		{name: "rollback_does_not_change_cache", mode: "subtract", before: 1000, cached: 900, value: 500, after: 1000, wantCached: 900, failUpdate: true},
 		{name: "cache_error_keeps_committed_change", mode: "add", before: 1000, value: 500, after: 1500, failCache: true},
 		{name: "missing_cache_is_not_partially_created", mode: "add", before: 1000, value: 500, after: 1500, missingCache: true},

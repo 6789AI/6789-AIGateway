@@ -121,45 +121,11 @@ func resolveTokenKey(ctx context.Context, tokenId int, taskID string) string {
 	return token.Key
 }
 
-// taskIsSubscription 判断任务是否通过订阅计费。
-func taskIsSubscription(task *model.Task) bool {
-	return task.PrivateData.BillingSource == BillingSourceSubscription && task.PrivateData.SubscriptionId > 0
-}
-
-// taskAdjustFunding 调整任务的资金来源（钱包或订阅），delta > 0 表示扣费，delta < 0 表示退还。
-func taskAdjustFunding(task *model.Task, delta int) error {
-	if taskIsSubscription(task) {
-		_, err := model.SettleUserSubscriptionDelta(task.PrivateData.SubscriptionId, int64(delta))
-		return err
+func taskSubscriptionID(task *model.Task) int {
+	if task.PrivateData.BillingSource == BillingSourceSubscription && task.PrivateData.SubscriptionId > 0 {
+		return task.PrivateData.SubscriptionId
 	}
-	if delta > 0 {
-		return model.DecreaseUserQuota(task.UserId, delta, false)
-	}
-	return model.IncreaseUserQuota(task.UserId, -delta, false)
-}
-
-// taskAdjustTokenQuota 调整任务的令牌额度，delta > 0 表示扣费，delta < 0 表示退还。
-// 需要通过 resolveTokenKey 运行时获取 key（不从 PrivateData 中读取）。
-// 令牌调整失败必须返回给账务流程，不能只记录日志后继续清除任务额度。
-func taskAdjustTokenQuota(ctx context.Context, task *model.Task, delta int) error {
-	if task.PrivateData.TokenId <= 0 || delta == 0 {
-		return nil
-	}
-	tokenKey := resolveTokenKey(ctx, task.PrivateData.TokenId, task.TaskID)
-	if tokenKey == "" {
-		return fmt.Errorf("token not found or key missing (tokenId=%d)", task.PrivateData.TokenId)
-	}
-	var err error
-	if delta > 0 {
-		err = model.DecreaseTokenQuota(task.PrivateData.TokenId, tokenKey, delta)
-	} else {
-		err = model.IncreaseTokenQuota(task.PrivateData.TokenId, tokenKey, -delta)
-	}
-	if err != nil {
-		logger.LogWarn(ctx, common.LogText("failed to adjust token quota (delta=%d, task=%s): %s", delta, task.TaskID, err.Error()))
-		return err
-	}
-	return nil
+	return 0
 }
 
 // taskBillingOther 从 task 的 BillingContext 构建日志 Other 字段。
@@ -335,30 +301,13 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 		return true
 	}
 
-	// 1. 退还资金来源（钱包或订阅）
-	if err := taskAdjustFunding(task, -quota); err != nil {
-		logger.LogWarn(ctx, common.LogText("failed to refund the funding source, task %s: %s", task.TaskID, err.Error()))
+	applied, err := task.SettleQuota(0, taskSubscriptionID(task))
+	if err != nil {
+		logger.LogError(ctx, common.LogText("task %s refund pending: %v", task.TaskID, err))
 		return false
 	}
-
-	// 2. 退还令牌额度。资金已经调整时，令牌失败必须补偿资金并保留
-	// task quota，避免下一次重试重复退款。
-	if err := taskAdjustTokenQuota(ctx, task, -quota); err != nil {
-		if rollbackErr := taskAdjustFunding(task, quota); rollbackErr != nil {
-			logger.LogError(ctx, common.LogText("task %s token refund and funding rollback failed: token=%v funding=%v", task.TaskID, err, rollbackErr))
-		}
-		return false
-	}
-
-	// 3. 先清除持久化标记，确保后续重试不会再次退款。回写失败时同时
-	// 补偿令牌和资金，保留原额度供后续重试或人工对账。
-	task.Quota = 0
-	if err := task.UpdateQuota(); err != nil {
-		task.Quota = quota
-		rollbackTokenErr := taskAdjustTokenQuota(ctx, task, quota)
-		rollbackFundingErr := taskAdjustFunding(task, quota)
-		logger.LogError(ctx, common.LogText("task %s refund persistence failed: persist=%v token=%v funding=%v", task.TaskID, err, rollbackTokenErr, rollbackFundingErr))
-		return false
+	if !applied {
+		return true
 	}
 
 	// The submit log counted the reservation as cumulative usage. Keep the
@@ -366,7 +315,7 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 	model.UpdateUserUsedQuota(task.UserId, -quota)
 	model.UpdateChannelUsedQuota(task.ChannelId, -quota)
 
-	// 4. 记录日志
+	// 记录退款日志
 	other := taskBillingOther(task)
 	other.SetPublic("task_id", task.TaskID)
 	other.SetPublic("reason", reason)
@@ -414,26 +363,8 @@ func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		reason.Error(),
 	))
 
-	// 调整资金来源
-	if err := taskAdjustFunding(task, quotaDelta); err != nil {
-		logger.LogError(ctx, common.LogText("failed to adjust funding for the difference, task %s: %s", task.TaskID, err.Error()))
-		return err
-	}
-
-	// 调整令牌额度
-	if err := taskAdjustTokenQuota(ctx, task, quotaDelta); err != nil {
-		if rollbackErr := taskAdjustFunding(task, -quotaDelta); rollbackErr != nil {
-			logger.LogError(ctx, common.LogText("task %s token adjustment and funding rollback failed: token=%v funding=%v", task.TaskID, err, rollbackErr))
-		}
-		return err
-	}
-
-	task.Quota = actualQuota
-	if err := task.UpdateQuota(); err != nil {
-		task.Quota = preConsumedQuota
-		rollbackTokenErr := taskAdjustTokenQuota(ctx, task, -quotaDelta)
-		rollbackFundingErr := taskAdjustFunding(task, -quotaDelta)
-		logger.LogError(ctx, common.LogText("task %s settlement persistence failed: persist=%v token=%v funding=%v", task.TaskID, err, rollbackTokenErr, rollbackFundingErr))
+	applied, err := task.SettleQuota(actualQuota, taskSubscriptionID(task))
+	if err != nil || !applied {
 		return err
 	}
 
@@ -476,16 +407,32 @@ func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 // 当任务成功且返回了 totalTokens 时，根据模型倍率和分组倍率重新计算实际扣费额度，
 // 与预扣费的差额进行补扣或退还。支持钱包和订阅计费来源。
 func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTokens int) bool {
-	if totalTokens <= 0 {
+	adjustment := taskTokenAdjustment(task, totalTokens)
+	if adjustment == nil {
 		return false
+	}
+	RecalculateTaskQuota(ctx, task, adjustment.quota, adjustment.reason, adjustment.clamp)
+	return true
+}
+
+type taskQuotaAdjustment struct {
+	quota  int
+	reason *common.Message
+	clamp  *common.QuotaClamp
+}
+
+// Compute the target without charging so failures can persist their billing
+// decision in the same conditional write as their terminal status.
+func taskTokenAdjustment(task *model.Task, totalTokens int) *taskQuotaAdjustment {
+	if totalTokens <= 0 {
+		return nil
 	}
 
 	modelName := taskModelName(task)
 	var modelRatio, finalGroupRatio float64
 	if billingContext := task.PrivateData.BillingContext; billingContext != nil && billingContext.Version >= model.TaskBillingContextVersion {
 		if billingContext.GroupRatio == 0 {
-			RecalculateTaskQuota(ctx, task, 0, common.NewMessage("Adjusted by the channel adaptor"))
-			return true
+			return &taskQuotaAdjustment{reason: common.NewMessage("Adjusted by the channel adaptor")}
 		}
 		modelRatio = billingContext.ModelRatio
 		finalGroupRatio = billingContext.GroupRatio
@@ -493,7 +440,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		var hasRatioSetting bool
 		modelRatio, hasRatioSetting, _ = ratio_setting.GetModelRatio(modelName)
 		if !hasRatioSetting {
-			return false
+			return nil
 		}
 
 		group := task.Group
@@ -506,7 +453,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 			}
 		}
 		if group == "" {
-			return false
+			return nil
 		}
 
 		finalGroupRatio = ratio_setting.GetGroupRatio(group)
@@ -515,7 +462,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		}
 	}
 	if modelRatio <= 0 || finalGroupRatio <= 0 {
-		return false
+		return nil
 	}
 
 	// 计算 OtherRatios 乘积（视频折扣、时长等）
@@ -533,8 +480,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		"group_ratio":      fmt.Sprintf("%.2f", finalGroupRatio),
 		"other_multiplier": fmt.Sprintf("%.4f", otherMultiplier),
 	})
-	RecalculateTaskQuota(ctx, task, actualQuota, reason, clamp)
-	return true
+	return &taskQuotaAdjustment{quota: actualQuota, reason: reason, clamp: clamp}
 }
 
 // EvaluateTaskCompletionUsage evaluates actual facts against the frozen task

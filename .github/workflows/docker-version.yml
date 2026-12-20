@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Docker image tag; the optional leading v is removed
+        description: Build the selected ref at its event SHA with this version tag
         required: true
         type: string
 
@@ -38,7 +38,7 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           fetch-depth: 1
-          ref: ${{ github.event_name == 'workflow_dispatch' && 'refs/heads/main' || github.sha }}
+          ref: ${{ github.sha }}
 
       - name: Resolve and validate version
         id: version
@@ -70,25 +70,15 @@ jobs:
             fi
           fi
 
-          VERSION="$RAW_TAG"
-          if [[ "$VERSION" == v* ]]; then
-            VERSION="${VERSION#v}"
+          ALLOW_LATEST=false
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            ALLOW_LATEST=true
           fi
-          if [[ ! "$VERSION" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
-            echo "::error::Invalid Docker tag after removing the optional v prefix: '$VERSION'"
-            exit 1
-          fi
-
-          LOWER_VERSION="${VERSION,,}"
-          if [[ "$LOWER_VERSION" =~ (^|[._-])alpha([._-]|[0-9]|$) ]]; then
-            ALIAS="alpha-latest"
-          else
-            ALIAS="latest"
-          fi
+          source .github/scripts/image-tags.sh
 
           echo "alias=$ALIAS" >> "$GITHUB_OUTPUT"
           echo "should_build=true" >> "$GITHUB_OUTPUT"
-          echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Publishing $IMAGE_NAME:$VERSION and $IMAGE_NAME:$ALIAS"
 
@@ -138,7 +128,9 @@ jobs:
           context: .
           platforms: ${{ matrix.platform }}
           push: true
-          tags: ${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.version }}-${{ matrix.arch }}
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.version }}-${{ matrix.arch }}
+            ${{ env.IMAGE_NAME }}:build-${{ github.run_id }}-${{ matrix.arch }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
@@ -176,12 +168,12 @@ jobs:
           set -euo pipefail
           docker buildx imagetools create \
             --tag "$IMAGE_NAME:$VERSION" \
-            "$IMAGE_NAME:$VERSION-amd64" \
-            "$IMAGE_NAME:$VERSION-arm64"
+            "$IMAGE_NAME:build-$GITHUB_RUN_ID-amd64" \
+            "$IMAGE_NAME:build-$GITHUB_RUN_ID-arm64"
           docker buildx imagetools create \
             --tag "$IMAGE_NAME:$ALIAS" \
-            "$IMAGE_NAME:$VERSION-amd64" \
-            "$IMAGE_NAME:$VERSION-arm64"
+            "$IMAGE_NAME:build-$GITHUB_RUN_ID-amd64" \
+            "$IMAGE_NAME:build-$GITHUB_RUN_ID-arm64"
           docker buildx imagetools inspect "$IMAGE_NAME:$VERSION"
 
       - name: Write summary

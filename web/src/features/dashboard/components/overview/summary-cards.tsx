@@ -33,6 +33,7 @@ import { formatNumber, formatQuota } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { computeTimeRange } from '@/lib/time'
 import { cn } from '@/lib/utils'
+import { formatWalletQuota } from '@/lib/wallet-quota'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { StatCard } from '../ui/stat-card'
@@ -138,13 +139,13 @@ const HEALTH_CONFIG: Record<
 }
 
 export function SummaryCards() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   const user = useAuthStore((state) => state.auth.user)
   const { status, loading } = useStatus()
 
   const summaryTimeRange = useMemo(() => computeTimeRange(1), [])
   const remainQuota = Number(user?.quota ?? 0)
-  const usedQuota = Number(user?.used_quota ?? 0)
   const requestCount = Number(user?.request_count ?? 0)
 
   const usageTrendQuery = useQuery({
@@ -165,13 +166,6 @@ export function SummaryCards() {
       ),
     staleTime: 60 * 1000,
   })
-
-  const summaryValues = useMemo(() => {
-    return {
-      usedDisplay: formatQuota(usedQuota),
-      requestCountDisplay: formatNumber(requestCount),
-    }
-  }, [requestCount, usedQuota])
 
   const currencyEnabledFromStore = isCurrencyDisplayEnabled()
   const statusCurrencyFlag =
@@ -230,7 +224,12 @@ export function SummaryCards() {
   }
 
   const items = useSummaryCardsConfig({
-    ...summaryValues,
+    usedDisplay: formatWalletQuota(
+      user?.used_quota ?? 0,
+      user?.used_quota_exact,
+      { language }
+    ),
+    requestCountDisplay: formatNumber(requestCount),
     todayUsageDisplay,
     currencyEnabled,
     currencyLabel,
@@ -305,8 +304,10 @@ export function SummaryCards() {
               </span>
             </div>
 
-            <div className='font-mono text-xl font-semibold tracking-tight sm:text-2xl'>
-              {formatQuota(remainQuota)}
+            <div className='font-mono text-xl font-semibold tracking-tight break-all sm:text-2xl'>
+              {formatWalletQuota(user?.quota ?? 0, user?.quota_exact, {
+                language,
+              })}
             </div>
 
             <div className='grid grid-cols-2 gap-2'>

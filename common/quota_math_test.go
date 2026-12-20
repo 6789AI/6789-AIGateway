@@ -129,9 +129,17 @@ func TestQuotaFromDecimalChecked(t *testing.T) {
 }
 
 func TestWalletQuotaFromDecimalStrict(t *testing.T) {
-	quota, err := WalletQuotaFromDecimalStrict(decimal.NewFromInt(4_294_500_000))
+	quota, err := TokenQuotaFromDecimalStrict(decimal.NewFromInt(4_294_500_000))
 	require.NoError(t, err)
 	assert.Equal(t, 4_294_500_000, quota)
+
+	quota, err = TokenQuotaFromDecimalStrict(decimal.NewFromInt(MaxSafeQuota + 1))
+	require.Error(t, err)
+	assert.Zero(t, quota)
+
+	quota, err = WalletQuotaFromDecimalStrict(decimal.NewFromInt(2_500_000_000))
+	require.Error(t, err)
+	assert.Zero(t, quota)
 
 	quota, err = WalletQuotaFromDecimalStrict(decimal.NewFromInt(MaxWalletQuota))
 	require.NoError(t, err)

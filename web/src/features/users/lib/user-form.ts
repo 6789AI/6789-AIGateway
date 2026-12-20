@@ -24,8 +24,8 @@ import {
   type PermissionCatalog,
   type AdminPermissionMatrix,
 } from '@/lib/admin-permissions'
-import { quotaUnitsToDollars } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
+import { walletUnits } from '@/lib/wallet-quota'
 
 import { DEFAULT_GROUP } from '../constants'
 import type { UserFormData, User } from '../types'
@@ -39,7 +39,7 @@ export const userFormSchema = z.object({
   display_name: z.string().optional(),
   password: z.string().optional(),
   role: z.number().optional(),
-  quota_dollars: z.number().min(0).optional(),
+  quota_units: z.string().optional(),
   group: z.string().optional(),
   authorized_groups: z.array(z.string()).max(32, {
     error: () => i18next.t('Maximum {{max}} groups selected', { max: 32 }),
@@ -61,7 +61,7 @@ export const USER_FORM_DEFAULT_VALUES: UserFormValues = {
   display_name: '',
   password: '',
   role: 1, // Default to common user
-  quota_dollars: 0,
+  quota_units: '',
   group: DEFAULT_GROUP,
   authorized_groups: [],
   remark: '',
@@ -134,7 +134,7 @@ export function transformUserToFormDefaults(user: User): UserFormValues {
     display_name: user.display_name,
     password: '',
     role: user.role,
-    quota_dollars: quotaUnitsToDollars(user.quota),
+    quota_units: walletUnits(user.quota, user.quota_exact)?.toString() ?? '',
     group: user.group || DEFAULT_GROUP,
     authorized_groups: excludePrimaryGroup(
       user.authorized_groups ?? [],

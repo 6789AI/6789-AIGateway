@@ -35,6 +35,7 @@ import { toIntlLocale } from '@/i18n/languages'
 
 import type { PricingSyncValues } from '../types'
 import {
+  RATIO_TYPE_OPTIONS,
   OFFICIAL_CHANNEL_ID,
   OFFICIAL_CHANNEL_NAME,
   MODELS_DEV_PRESET_ID,
@@ -45,9 +46,16 @@ import type {
   PriceAdjustment,
   AdjustedSyncPrice,
 } from './upstream-price-adjustment'
+import type { PriceSource, PriceField } from './upstream-price-fields'
 
 export type PricingSourceSelection = { model: string; source: string }
-export type PricingSourceSelections = Record<string, string>
+export type PricingSourceSelections = Record<string, PriceSource>
+export type SelectPriceField = (
+  model: string,
+  source: string,
+  field: PriceField,
+  checked: boolean
+) => void
 
 export function getUpstreamDisplayName(
   sourceName: string,
@@ -79,10 +87,15 @@ export function getSyncPriceKind(
     return 'expression'
   }
   if (typeof values?.model_price === 'number') return 'request'
-  if (typeof values?.model_ratio === 'number') return 'token'
+  if (
+    typeof values?.model_ratio === 'number' ||
+    (values && Object.keys(values).some((field) => field.endsWith('_ratio')))
+  ) {
+    return 'token'
+  }
   if (
     values?.video_resolution_prices ||
-    values?.price_schedules?.length ||
+    values?.price_schedules ||
     values?.task_duration_multiplier !== undefined
   ) {
     return 'request'
@@ -125,10 +138,17 @@ export function getSyncPriceLines(
   currency = USD_PRICING_CURRENCY
 ): Array<{ label: string; value: string }> {
   const policies: Array<{ label: string; value: string }> = []
-  if (values.price_schedules?.length) {
+  if (values.price_schedules) {
     policies.push({
       label: t('Time-based activities'),
-      value: String(values.price_schedules.length),
+      value: [
+        String(values.price_schedules.length),
+        ...values.price_schedules.map((item) =>
+          item.adjustment_type === 'discount'
+            ? `×${formatPricingNumber(item.discount_rate)}`
+            : formatSyncPriceAmount(Number(item.price), currency)
+        ),
+      ].join(' · '),
     })
   }
   if (values.task_duration_multiplier !== undefined) {
@@ -154,7 +174,18 @@ export function getSyncPriceLines(
     }
     return policies
   }
-  if (getSyncPriceKind(values) !== 'token') return []
+  if (getSyncPriceKind(values) !== 'token') return policies
+  if (values.model_ratio === undefined) {
+    return [
+      ...RATIO_TYPE_OPTIONS.flatMap(({ value, label }) => {
+        const ratio = values[value]
+        return typeof ratio === 'number'
+          ? [{ label: t(label), value: formatPricingNumber(ratio) }]
+          : []
+      }),
+      ...policies,
+    ]
+  }
   const input = Number(values.model_ratio) * 2
   const formattedInput = formatPricingNumber(input)
   const lines = [
@@ -247,6 +278,9 @@ export function describeSyncPrice(
 ): string {
   const kind = getSyncPriceKind(values)
   if (kind === 'expression') {
+    const policies = getSyncPriceLines(values, t, currency).map(
+      (line) => `${line.label}: ${line.value}`
+    )
     const parsed = getSyncExpressionPricing(
       String(values.billing_expr),
       t,
@@ -265,9 +299,12 @@ export function describeSyncPrice(
         ...(parsed.requestRuleExpr
           ? [`${t('Includes request rules')}: ${parsed.requestRuleExpr}`]
           : []),
+        ...policies,
       ].join('\n')
     }
-    return `${t('Expression pricing')}\n${values.billing_expr}`
+    return [t('Expression pricing'), values.billing_expr, ...policies].join(
+      '\n'
+    )
   }
   if (kind === 'unset') return t('Unset price')
   const unit =
@@ -285,13 +322,20 @@ export function describeSyncPrice(
 export type SyncPriceSelectionContext = {
   bulkStates: Record<
     string,
-    { selections: PricingSourceSelection[]; selectedModels: string[] }
+    {
+      selections: PricingSourceSelection[]
+      selectedModels: string[]
+      fieldCount: number
+      selectedFields: number
+    }
   >
   selectedSources: PricingSourceSelections
   adjustments: Record<string, PriceAdjustment>
   adjustedPrices: Record<string, AdjustedSyncPrice>
   currency: PricingCurrency | null
   showUnchanged: boolean
+  showFields: boolean
+  onSelectField?: SelectPriceField
   onAdjustPrices?: (models: string[], mode: PriceAdjustment) => void
   isDisabled: boolean
   onSelectPrices: (selections: PricingSourceSelection[]) => void

@@ -16,13 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
-import { getSelf } from '@/lib/api'
+import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
@@ -44,10 +47,12 @@ import {
 } from './hooks'
 import {
   getDefaultPaymentType,
+  parseTopupAmount,
   getMinTopupAmount,
   dispatchSelectedPayment,
 } from './lib'
 import type {
+  ApiResponse,
   UserWalletData,
   PaymentMethod,
   PresetAmount,
@@ -61,9 +66,7 @@ interface WalletProps {
 
 export function Wallet(props: WalletProps) {
   const { t } = useTranslation()
-  const [user, setUser] = useState<UserWalletData | null>(null)
-  const [userLoading, setUserLoading] = useState(true)
-  const [topupAmount, setTopupAmount] = useState(0)
+  const [draft, setDraft] = useState<string | null>(null)
   const [selectedPreset, setSelectedPreset] = useState<number | null>(null)
   const [selectedPaymentMethod, setSelectedPaymentMethod] =
     useState<PaymentMethod>()
@@ -73,7 +76,9 @@ export function Wallet(props: WalletProps) {
   const [paymentLoading, setPaymentLoading] = useState<string | null>(null)
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
   const [transferDialogOpen, setTransferDialogOpen] = useState(false)
-  const [billingDialogOpen, setBillingDialogOpen] = useState(false)
+  const [billingDialogOpen, setBillingDialogOpen] = useState(
+    !!props.initialShowHistory
+  )
   const [redemptionCode, setRedemptionCode] = useState('')
   const [creemDialogOpen, setCreemDialogOpen] = useState(false)
   const [selectedCreemProduct, setSelectedCreemProduct] =
@@ -82,7 +87,24 @@ export function Wallet(props: WalletProps) {
 
   const { status } = useStatus()
   const { currency } = useSystemConfig()
-  const { topupInfo, presetAmounts, loading: topupLoading } = useTopupInfo()
+  const tokenUnit =
+    currency.quotaDisplayType === 'TOKENS' ? currency.quotaPerUnit : undefined
+  const {
+    topupInfo,
+    presetAmounts,
+    loading: topupLoading,
+  } = useTopupInfo(tokenUnit)
+  const minimum = getMinTopupAmount(topupInfo, tokenUnit)
+  const amountInput = draft ?? String(minimum)
+  const topupAmount = parseTopupAmount(amountInput, tokenUnit)
+  const [previousUnit, setPreviousUnit] = useState(tokenUnit)
+  if (previousUnit !== tokenUnit) {
+    setPreviousUnit(tokenUnit)
+    setDraft(null)
+    setSelectedPreset(null)
+    setSelectedPaymentMethod(undefined)
+    setConfirmDialogOpen(false)
+  }
 
   // Calculate effective exchange rate - when display type is USD, use rate of 1
   const effectiveUsdExchangeRate = useMemo(() => {
@@ -92,6 +114,7 @@ export function Wallet(props: WalletProps) {
   }, [currency?.quotaDisplayType, currency?.usdExchangeRate])
   const {
     amount: paymentAmount,
+    creditedQuota,
     calculating,
     processing,
     calculatePaymentAmount,
@@ -109,64 +132,53 @@ export function Wallet(props: WalletProps) {
   const { processing: pancakeProcessing, processWaffoPancakePayment } =
     useWaffoPancakePayment()
 
-  // Fetch and refresh user data
-  const fetchUser = useCallback(async () => {
-    try {
-      setUserLoading(true)
-      const response = await getSelf()
-      if (response.success && response.data) {
-        setUser(response.data as UserWalletData)
-      }
-    } catch (error) {
-      // eslint-disable-next-line no-console
-      console.error('Failed to fetch user data:', error)
-    } finally {
-      setUserLoading(false)
-    }
-  }, [])
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const {
+    data: user,
+    isFetching: userLoading,
+    refetch,
+  } = useQuery({
+    queryKey: ['wallet', 'self', userId],
+    queryFn: async ({ signal }) => {
+      // A post-payment refresh must not reuse a pending pre-payment GET.
+      const { data } = await api.get<ApiResponse<UserWalletData>>(
+        '/api/user/self',
+        {
+          signal,
+          disableDuplicate: true,
+          skipErrorHandler: true,
+        }
+      )
+      return requireServerSuccess(data).data ?? null
+    },
+    initialData: null,
+    gcTime: 0,
+    retry: false,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: false,
+  })
 
-  useEffect(() => {
-    fetchUser()
-  }, [fetchUser])
+  const fetchUser = async () => {
+    await refetch({ cancelRefetch: true })
+  }
 
   useEffect(() => {
     if (props.initialShowHistory) {
-      setBillingDialogOpen(true)
       window.history.replaceState({}, '', window.location.pathname)
     }
   }, [props.initialShowHistory])
 
-  // Initialize topup amount when topup info is loaded
-  const topupAmountInitializedRef = useRef(false)
   useEffect(() => {
-    if (topupInfo && !topupAmountInitializedRef.current) {
-      topupAmountInitializedRef.current = true
-      const minTopup = getMinTopupAmount(topupInfo)
-      setTopupAmount(minTopup)
+    if (!topupInfo) return
+    void calculatePaymentAmount(minimum, getDefaultPaymentType(topupInfo))
+  }, [topupInfo, tokenUnit, minimum, calculatePaymentAmount])
 
-      // Calculate initial payment amount with default payment type
-      const defaultPaymentType = getDefaultPaymentType(topupInfo)
-      calculatePaymentAmount(minTopup, defaultPaymentType)
-    }
-  }, [topupInfo, calculatePaymentAmount])
-
-  // Get current payment type (selected or default)
-  const getCurrentPaymentType = useCallback(() => {
-    return selectedPaymentMethod?.type || getDefaultPaymentType(topupInfo)
-  }, [selectedPaymentMethod, topupInfo])
-
-  // Handle preset selection
-  const handleSelectPreset = (preset: PresetAmount) => {
-    setTopupAmount(preset.value)
-    setSelectedPreset(preset.value)
-    calculatePaymentAmount(preset.value, getCurrentPaymentType())
-  }
-
-  // Handle topup amount change
-  const handleTopupAmountChange = (amount: number) => {
-    setTopupAmount(amount)
-    setSelectedPreset(null)
-    calculatePaymentAmount(amount, getCurrentPaymentType())
+  const handleTopupAmountChange = (value: string, preset?: PresetAmount) => {
+    setDraft(value)
+    setSelectedPreset(preset?.value ?? null)
+    setConfirmDialogOpen(false)
+    const type = selectedPaymentMethod?.type || getDefaultPaymentType(topupInfo)
+    void calculatePaymentAmount(parseTopupAmount(value, tokenUnit), type)
   }
 
   // Handle payment method selection
@@ -177,14 +189,16 @@ export function Wallet(props: WalletProps) {
 
     try {
       // Validate minimum topup
-      const minTopup = getMinTopupAmount(topupInfo)
+      const minTopup = getMinTopupAmount(topupInfo, tokenUnit, method)
       if (topupAmount < minTopup) {
         return
       }
 
       // Calculate payment amount and show confirmation dialog
-      await calculatePaymentAmount(topupAmount, method.type)
-      setConfirmDialogOpen(true)
+      const quote = await calculatePaymentAmount(topupAmount, method.type, {
+        confirm: true,
+      })
+      if (quote > 0) setConfirmDialogOpen(true)
     } finally {
       setPaymentLoading(null)
     }
@@ -192,7 +206,14 @@ export function Wallet(props: WalletProps) {
 
   // Handle payment confirmation
   const handlePaymentConfirm = async () => {
-    if (!selectedPaymentMethod) return
+    if (
+      !selectedPaymentMethod ||
+      !topupAmount ||
+      !paymentAmount ||
+      calculating
+    ) {
+      return
+    }
 
     const success = await dispatchSelectedPayment(
       selectedPaymentMethod,
@@ -253,6 +274,7 @@ export function Wallet(props: WalletProps) {
     method: WaffoPayMethod,
     index: number
   ) => {
+    if (!topupAmount) return
     const loadingKey = `waffo-${index}`
     setSelectedPaymentMethod({
       name: method.name,
@@ -263,8 +285,12 @@ export function Wallet(props: WalletProps) {
     setPaymentLoading(loadingKey)
 
     try {
-      await calculatePaymentAmount(topupAmount, PAYMENT_TYPES.WAFFO)
-      setConfirmDialogOpen(true)
+      const quote = await calculatePaymentAmount(
+        topupAmount,
+        PAYMENT_TYPES.WAFFO,
+        { confirm: true }
+      )
+      if (quote > 0) setConfirmDialogOpen(true)
     } finally {
       setPaymentLoading(null)
     }
@@ -302,8 +328,11 @@ export function Wallet(props: WalletProps) {
                   topupInfo={topupInfo}
                   presetAmounts={presetAmounts}
                   selectedPreset={selectedPreset}
-                  onSelectPreset={handleSelectPreset}
-                  topupAmount={topupAmount}
+                  onSelectPreset={(preset) =>
+                    handleTopupAmountChange(String(preset.value), preset)
+                  }
+                  tokenUnit={tokenUnit}
+                  topupAmount={amountInput}
                   onTopupAmountChange={handleTopupAmountChange}
                   paymentAmount={paymentAmount}
                   calculating={calculating}
@@ -315,7 +344,13 @@ export function Wallet(props: WalletProps) {
                   redeeming={redeeming}
                   topupLink={topupInfo?.topup_link}
                   loading={topupLoading}
-                  priceRatio={(status?.price as number) || 1}
+                  priceRatio={
+                    Number(
+                      getDefaultPaymentType(topupInfo) === PAYMENT_TYPES.STRIPE
+                        ? status?.stripe_unit_price
+                        : status?.price
+                    ) || 1
+                  }
                   usdExchangeRate={effectiveUsdExchangeRate}
                   onOpenBilling={() => setBillingDialogOpen(true)}
                   creemProducts={topupInfo?.creem_products}
@@ -335,6 +370,7 @@ export function Wallet(props: WalletProps) {
                 topupInfo={topupInfo}
                 onAvailabilityChange={handleSubscriptionAvailabilityChange}
                 userQuota={user?.quota}
+                userQuotaExact={user?.quota_exact}
                 onPurchaseSuccess={fetchUser}
               />
             </div>
@@ -357,6 +393,8 @@ export function Wallet(props: WalletProps) {
         onOpenChange={setConfirmDialogOpen}
         onConfirm={handlePaymentConfirm}
         topupAmount={topupAmount}
+        tokens={tokenUnit !== undefined}
+        creditedQuota={creditedQuota}
         paymentAmount={paymentAmount}
         paymentMethod={selectedPaymentMethod}
         calculating={calculating}
@@ -370,6 +408,7 @@ export function Wallet(props: WalletProps) {
         onOpenChange={setTransferDialogOpen}
         onConfirm={handleTransfer}
         availableQuota={user?.aff_quota ?? 0}
+        availableQuotaExact={user?.aff_quota_exact}
         transferring={transferring}
       />
 

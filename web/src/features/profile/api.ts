@@ -140,7 +140,8 @@ export async function sendEmailVerification(
 export function startEmailBinding(
   email: string,
   proofToken: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  botProtectionProof?: string
 ): Promise<EmailBindingFlow> {
   return authResult(
     api.post(
@@ -148,7 +149,10 @@ export function startEmailBinding(
       { email },
       {
         ...authRequestOptions,
-        headers: { 'X-Security-Proof': proofToken },
+        headers: {
+          'X-Security-Proof': proofToken,
+          'X-Bot-Protection': botProtectionProof || undefined,
+        },
         singleUseAuthorization: true,
         signal,
       }
@@ -158,7 +162,8 @@ export function startEmailBinding(
 
 export function resendEmailBinding(
   flowToken: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  botProtectionProof?: string
 ): Promise<EmailBindingFlow> {
   return authResult(
     api.post(
@@ -166,6 +171,7 @@ export function resendEmailBinding(
       { flow_token: flowToken },
       {
         ...authRequestOptions,
+        headers: { 'X-Bot-Protection': botProtectionProof || undefined },
         singleUseAuthorization: true,
         signal,
       }

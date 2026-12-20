@@ -165,31 +165,39 @@ export function getDefaultPaymentType(topupInfo: TopupInfo | null): string {
   return DEFAULT_PAYMENT_TYPE
 }
 
-/**
- * Get minimum topup amount from topup info
- */
-export function getMinTopupAmount(topupInfo: TopupInfo | null): number {
-  if (!topupInfo) {
-    return DEFAULT_MIN_TOPUP
-  }
+// The API accepts whole recharge units or a whole multiple of quota_per_unit
+// in token mode. Never truncate an invalid draft to a different payable amount.
+export function parseTopupAmount(
+  value: string | number,
+  tokenUnit = 1
+): number {
+  const amount = Number(value)
+  if (!Number.isSafeInteger(amount) || amount <= 0) return 0
+  return Number.isSafeInteger(amount / tokenUnit) ? amount : 0
+}
 
-  if (topupInfo.enable_online_topup) {
-    return topupInfo.min_topup
+export function getMinTopupAmount(
+  topupInfo: TopupInfo | null,
+  tokenUnit = 1,
+  method: PaymentMethod | undefined = topupInfo?.pay_methods?.[0]
+): number {
+  const type = method?.type ?? getDefaultPaymentType(topupInfo)
+  const methodMinimum = method?.min_topup ?? 0
+  // Waffo checks the raw request quantity. Round up to a whole recharge unit.
+  if (isWaffoPayment(type) || isWaffoPancakePayment(type)) {
+    const limit = isWaffoPayment(type)
+      ? topupInfo?.waffo_min_topup
+      : topupInfo?.waffo_pancake_min_topup
+    return (
+      Math.ceil(
+        Math.max(limit || DEFAULT_MIN_TOPUP, methodMinimum) / tokenUnit
+      ) * tokenUnit
+    )
   }
-
-  if (topupInfo.enable_stripe_topup) {
-    return topupInfo.stripe_min_topup
-  }
-
-  if (topupInfo.enable_waffo_topup) {
-    return topupInfo.waffo_min_topup || DEFAULT_MIN_TOPUP
-  }
-
-  if (topupInfo.enable_waffo_pancake_topup) {
-    return topupInfo.waffo_pancake_min_topup || DEFAULT_MIN_TOPUP
-  }
-
-  return DEFAULT_MIN_TOPUP
+  const limit = isStripePayment(type)
+    ? topupInfo?.stripe_min_topup
+    : topupInfo?.min_topup
+  return Math.max(limit || DEFAULT_MIN_TOPUP, methodMinimum) * tokenUnit
 }
 
 /**

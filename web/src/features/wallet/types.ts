@@ -34,7 +34,10 @@ export interface ApiResponse<T = unknown> {
  */
 export type TopupInfoResponse = ApiResponse<TopupInfo>
 export type RedemptionResponse = ApiResponse<number>
-export type AmountResponse = ApiResponse<string>
+export type AmountResponse = ApiResponse<string> & {
+  /** Internal units if the group multiplier changes the amount credited. */
+  credited_quota?: number
+}
 export type PaymentResponse = ApiResponse<Record<string, unknown>> & {
   url?: string
 }
@@ -230,8 +233,10 @@ export interface UserWalletData {
   username: string
   /** Current quota balance */
   quota: number
+  quota_exact?: string
   /** Total used quota */
   used_quota: number
+  used_quota_exact?: string
   /** Total request count */
   request_count: number
   /** Total usage allowance across currently active promotions */
@@ -244,8 +249,10 @@ export interface UserWalletData {
   free_usage_active: boolean
   /** Affiliate quota earned but not yet transferred to the main balance */
   aff_quota: number
+  aff_quota_exact?: string
   /** Total affiliate quota earned (historical) */
   aff_history_quota: number
+  aff_history_quota_exact?: string
   /** Number of successful affiliate invites */
   aff_count: number
   /** User group */

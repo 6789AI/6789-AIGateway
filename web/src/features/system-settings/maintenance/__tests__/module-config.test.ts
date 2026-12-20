@@ -28,11 +28,44 @@ import {
 } from '../config.ts'
 
 describe('navigation module configuration', () => {
-  test('shows Comfy Canvas by default for legacy header configuration', () => {
-    const config = parseHeaderNavModules('{"home":true}')
+  test.each([true, false])(
+    'drops the retired header switch (%s) and row but keeps the matching custom link',
+    (enabled) => {
+      const custom = {
+        key: 'custom-canvas',
+        label: 'Canvas',
+        href: 'https://example.com/canvas',
+        enabled: true,
+        color: '#112233',
+      }
+      const config = parseHeaderNavModules(
+        JSON.stringify({
+          comfyCanvas: enabled,
+          links: [
+            { ...custom, key: 'comfyCanvas' },
+            custom,
+            { key: 'console' },
+          ],
+        })
+      )
 
-    assert.equal(config.comfyCanvas, true)
-  })
+      const saved = JSON.parse(serializeHeaderNavModules(config))
+      assert.equal(Object.hasOwn(saved, 'comfyCanvas'), false)
+      assert.deepEqual(saved.links[0], custom)
+      assert.deepEqual(
+        config.links.map((item) => item.key),
+        [
+          'custom-canvas',
+          'console',
+          'home',
+          'pricing',
+          'rankings',
+          'docs',
+          'about',
+        ]
+      )
+    }
+  )
 
   test('editing an unrelated switch keeps opaque options and the disabled links in place', () => {
     const link = {
@@ -66,12 +99,6 @@ describe('navigation module configuration', () => {
     assert.equal(savedSidebar.console.log, false)
     assert.equal(savedSidebar.console.token, false)
     assert.deepEqual(savedSidebar.customLinks.personal, [link])
-  })
-
-  test('preserves a disabled Comfy Canvas setting', () => {
-    const config = parseHeaderNavModules('{"comfyCanvas":false}')
-
-    assert.equal(config.comfyCanvas, false)
   })
 
   test('loads ordered custom links while preserving legacy built-in entries', () => {

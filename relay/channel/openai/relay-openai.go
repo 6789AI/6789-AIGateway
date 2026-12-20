@@ -123,7 +123,16 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
 
+	var hasOutput bool
+	var quotaErr *types.NewAPIError
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+		if !hasOutput {
+			if quotaErr = helper.StreamQuotaError(c, data); quotaErr != nil {
+				sr.Stop(quotaErr)
+				return
+			}
+			hasOutput = hasOpenAIStreamOutput(data)
+		}
 		if lastStreamData != "" {
 			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
 				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
@@ -144,6 +153,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput))
 
+	if quotaErr != nil {
+		return nil, quotaErr
+	}
 	info.StreamStatus.RequireTerminal()
 
 	// 处理最后的响应
@@ -250,6 +262,21 @@ func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[str
 	}
 }
 
+// Some gateways put a quota error without a type in a successful HTTP response.
+func openAIResponseError(detail *types.OpenAIError, status int) *types.NewAPIError {
+	if detail == nil {
+		return nil
+	}
+	if common.IsQuotaError(detail.Type, fmt.Sprint(detail.Code), detail.Message) {
+		if status >= 200 && status < 300 {
+			status = http.StatusBadGateway
+		}
+	} else if detail.Type == "" {
+		return nil
+	}
+	return types.WithOpenAIError(*detail, status)
+}
+
 func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
 
@@ -280,8 +307,8 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
-	if oaiError := simpleResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	if apiErr := openAIResponseError(simpleResponse.GetOpenAIError(), resp.StatusCode); apiErr != nil {
+		return nil, apiErr
 	}
 
 	info.ObserveResponseModel(simpleResponse.Model)

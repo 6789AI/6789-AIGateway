@@ -53,8 +53,10 @@ export interface UserProfile {
   authorized_groups?: string[]
   /** Current quota balance */
   quota: number
+  quota_exact?: string
   /** Total used quota */
   used_quota: number
+  used_quota_exact?: string
   /** Total request count */
   request_count: number
   /** Account status (1=启用, 2=禁用, 3=待审核, 4=已删除) */
@@ -67,8 +69,10 @@ export interface UserProfile {
   aff_count: number
   /** Affiliate quota (pending rewards) */
   aff_quota: number
+  aff_quota_exact?: string
   /** Total affiliate quota earned (historical) */
   aff_history_quota: number
+  aff_history_quota_exact?: string
   /** Invite user ID */
   invite_user_id?: number
   /** Account creation timestamp */

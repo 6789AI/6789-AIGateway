@@ -31,6 +31,7 @@ import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  type PricingValues,
   pricingOptions,
   applyPriceSyncSelections,
   pricingValuesByModel,
@@ -733,7 +734,8 @@ async function renderAdjustmentSync(
       },
     },
     c: { current: {}, upstreams: { 'Upstream(7)': { model_price: 21 } } },
-  }
+  },
+  baseline?: PricingValues
 ) {
   useSystemConfigStore.getState().setConfig({
     currency: {
@@ -757,9 +759,33 @@ async function renderAdjustmentSync(
               },
             ]
           : {
-              entries: [],
+              entries: baseline
+                ? [
+                    {
+                      model_name: 'm',
+                      version: 'baseline',
+                      configured: baseline,
+                      effective: baseline,
+                    },
+                  ]
+                : [],
               empty_version: 'empty',
-              options: pricingOptions({}),
+              options: pricingOptions(
+                Object.fromEntries(
+                  Object.entries(baseline ?? {}).map(([key, value]) => [
+                    key,
+                    JSON.stringify(
+                      key === 'billing_setting.plugin_billing_expr'
+                        ? {
+                            'media::m':
+                              baseline?.['billing_setting.plugin_billing_expr']
+                                ?.media,
+                          }
+                        : { m: value }
+                    ),
+                  ])
+                )
+              ),
             },
     },
   }))
@@ -1251,15 +1277,13 @@ it('disables both batch shortcuts when the configured exchange rate becomes inva
     })
   )
   await act(async () =>
-    useSystemConfigStore
-      .getState()
-      .setConfig({
-        currency: {
-          ...DEFAULT_CURRENCY_CONFIG,
-          quotaDisplayType: 'CNY',
-          usdExchangeRate: 0,
-        },
-      })
+    useSystemConfigStore.getState().setConfig({
+      currency: {
+        ...DEFAULT_CURRENCY_CONFIG,
+        quotaDisplayType: 'CNY',
+        usdExchangeRate: 0,
+      },
+    })
   )
   expect(
     screen.getByRole('button', { name: /Multiply by exchange rate/ })
@@ -1267,4 +1291,209 @@ it('disables both batch shortcuts when the configured exchange rate becomes inva
   expect(
     screen.getByRole('button', { name: /Divide by exchange rate/ })
   ).toBeDisabled()
+})
+
+const campaign = {
+  id: 'sale',
+  type: 'absolute' as const,
+  start_at: 100,
+  end_at: 200,
+  adjustment_type: 'discount' as const,
+  discount_rate: 0.8,
+}
+const tokenBaseline = {
+  ModelRatio: 1,
+  CompletionRatio: 2,
+  CacheRatio: 0.5,
+  AudioRatio: 4,
+  'billing_setting.plugin_billing_expr': { media: 'tier("unit", fixed(0.25))' },
+}
+const tokenPrices: PricingSyncModels = {
+  m: {
+    current: {
+      model_ratio: 1,
+      completion_ratio: 2,
+      cache_ratio: 0.5,
+      audio_ratio: 4,
+    },
+    upstreams: {
+      A: { model_ratio: 2, completion_ratio: 8, cache_ratio: 0.75 },
+      B: {
+        model_ratio: 5,
+        completion_ratio: 3,
+        cache_ratio: 0,
+        price_schedules: [campaign],
+      },
+    },
+  },
+}
+
+function field(name: string, source: string) {
+  return screen.getByRole('checkbox', {
+    name: `Select ${name} for m from ${source}`,
+  })
+}
+
+it('combines fields from different sources in one versioned change and previews the merged amount', async () => {
+  const { user, patch } = await renderAdjustmentSync(tokenPrices, tokenBaseline)
+  await user.click(
+    await screen.findByRole('checkbox', { name: 'Select individual fields' })
+  )
+  expect(api.post).toHaveBeenCalledWith(
+    '/api/ratio_sync/fetch',
+    expect.objectContaining({ include_fields: true })
+  )
+  field('Model ratio', 'A').focus()
+  await user.keyboard(' ')
+  expect(field('Model ratio', 'A')).toHaveFocus()
+  await user.click(field('Completion ratio', 'A'))
+  await user.click(field('Completion ratio', 'B'))
+  await user.click(field('Cache ratio', 'B'))
+  expect(field('Model ratio', 'A')).toBeChecked()
+  expect(field('Completion ratio', 'A')).not.toBeChecked()
+  expect(field('Completion ratio', 'B')).toBeChecked()
+  expect(
+    screen.getByRole('checkbox', { name: 'Select all prices from A' })
+  ).toBePartiallyChecked()
+  expect(
+    screen.getByRole('checkbox', { name: 'Select all prices from B' })
+  ).toBePartiallyChecked()
+  expect(screen.getByText('1/3')).toBeVisible()
+  expect(screen.getByText('2/4')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Apply Sync' }))
+  const dialog = screen.getByRole('alertdialog')
+  expect(dialog).toHaveTextContent('Model ratio · A')
+  expect(dialog).toHaveTextContent('Completion ratio · B')
+  expect(dialog).toHaveTextContent('Output: $12')
+  expect(dialog).toHaveTextContent('Audio input: $16')
+  expect(patch).not.toHaveBeenCalled()
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Confirm Changes' })
+  )
+  await waitFor(() =>
+    expect(patch).toHaveBeenCalledWith('/api/option/model_pricing', {
+      changes: [
+        {
+          model_name: 'm',
+          expected_version: 'baseline',
+          pricing: {
+            ...tokenBaseline,
+            ModelRatio: 2,
+            CompletionRatio: 3,
+            CacheRatio: 0,
+            'billing_setting.billing_mode': 'ratio',
+          },
+        },
+      ],
+    })
+  )
+})
+
+it('syncs a discount and dependent ratio alone without converting the local base amount', async () => {
+  const { user, patch } = await renderAdjustmentSync(tokenPrices, tokenBaseline)
+  await user.click(
+    await screen.findByRole('checkbox', { name: 'Select individual fields' })
+  )
+  await user.click(field('Time-based activities', 'B'))
+  await user.click(field('Completion ratio', 'B'))
+  await user.click(
+    screen.getByRole('button', { name: 'Multiply by exchange rate (× 7)' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Apply Sync' }))
+  expect(screen.getByRole('alertdialog')).toHaveTextContent('Output: $6')
+  await user.click(screen.getByRole('button', { name: 'Confirm Changes' }))
+  await waitFor(() =>
+    expect(patch).toHaveBeenCalledWith('/api/option/model_pricing', {
+      changes: [
+        {
+          model_name: 'm',
+          expected_version: 'baseline',
+          pricing: {
+            ...tokenBaseline,
+            CompletionRatio: 3,
+            'billing_setting.price_schedules': [campaign],
+          },
+        },
+      ],
+    })
+  )
+})
+
+it('selects and withdraws scheduled prices as a group and drops fixed activities when switching to tokens', async () => {
+  const { user, patch } = await renderAdjustmentSync({
+    m: {
+      current: {},
+      upstreams: {
+        A: {
+          model_price: 0.25,
+          billing_mode: 'scheduled_price',
+          price_schedules: [
+            {
+              id: 'free',
+              type: 'absolute',
+              price: 0,
+              start_at: 100,
+              end_at: 200,
+            },
+          ],
+        },
+        B: { model_ratio: 2, completion_ratio: 5 },
+      },
+    },
+  })
+  await user.click(
+    await screen.findByRole('checkbox', { name: 'Select individual fields' })
+  )
+  await user.click(field('Time-based activities', 'A'))
+  await user.click(screen.getByRole('button', { name: 'Apply Sync' }))
+  expect(screen.getByRole('alertdialog')).toHaveTextContent(
+    'Per-request: $0.25'
+  )
+  expect(screen.getByRole('alertdialog')).toHaveTextContent(
+    'Time-based activities: 1'
+  )
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  await user.click(field('Time-based activities', 'A'))
+  expect(screen.getByRole('button', { name: 'Apply Sync' })).toBeDisabled()
+  await user.click(field('Time-based activities', 'A'))
+  await user.click(field('Model ratio', 'B'))
+  expect(field('Time-based activities', 'A')).not.toBeChecked()
+  await user.click(screen.getByRole('button', { name: 'Apply Sync' }))
+  await user.click(screen.getByRole('button', { name: 'Confirm Changes' }))
+  await waitFor(() =>
+    expect(patch).toHaveBeenCalledWith('/api/option/model_pricing', {
+      changes: [
+        {
+          model_name: 'm',
+          expected_version: 'empty',
+          pricing: { ModelRatio: 2, 'billing_setting.billing_mode': 'ratio' },
+        },
+      ],
+    })
+  )
+})
+
+it('keeps standalone multipliers out of source-wide imports but offers them for mobile field selection', async () => {
+  const original = window.matchMedia
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...original(query),
+    matches: query === '(max-width: 640px)',
+  }))
+  const { user } = await renderAdjustmentSync({
+    m: {
+      current: {},
+      upstreams: { A: { completion_ratio: 3 }, B: { model_ratio: 2 } },
+    },
+  })
+  expect(
+    await screen.findByRole('checkbox', { name: 'Select all prices from A' })
+  ).toHaveAttribute('aria-disabled', 'true')
+  await user.click(
+    screen.getByRole('checkbox', { name: 'Select individual fields' })
+  )
+  await user.click(field('Completion ratio', 'A'))
+  await user.click(field('Model ratio', 'B'))
+  expect(field('Completion ratio', 'A')).toBeChecked()
+  await user.click(screen.getByRole('button', { name: 'Apply Sync' }))
+  expect(screen.getByRole('alertdialog')).toHaveTextContent('Output: $12')
 })

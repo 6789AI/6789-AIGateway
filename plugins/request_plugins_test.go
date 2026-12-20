@@ -117,10 +117,9 @@ func TestRequestFilterPlugin(t *testing.T) {
 		require.NoError(t, err)
 		_, err = plugin.ValidateConfig(json.RawMessage(`{"rules": [
 			{"id": "r1", "type": "regex", "pattern": "a+"},
-			{"id": "r2", "type": "regex", "pattern": "a(b"}
+			{"id": "r2", "type": "regex", "pattern": "internal-filter-pattern("}
 		]}`))
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), `Rule "r2" has an invalid regular expression`)
+		assert.EqualError(t, err, `Rule "r2" has an invalid regular expression`)
 	})
 
 	t.Run("without a message the host's default applies", func(t *testing.T) {
@@ -269,9 +268,8 @@ func TestRequestRedactPlugin(t *testing.T) {
 		require.True(t, found)
 		_, err := plugin.ValidateConfig(json.RawMessage(`{"rules": [{"id": "employee", "pattern": "(?i)emp-\\d{6}"}]}`))
 		require.NoError(t, err)
-		_, err = plugin.ValidateConfig(json.RawMessage(`{"rules": [{"id": "employee", "pattern": "EMP-\\d{6}"}, {"id": "r3", "pattern": "[unclosed"}]}`))
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), `Rule "r3" has an invalid regular expression`)
+		_, err = plugin.ValidateConfig(json.RawMessage(`{"rules": [{"id": "employee", "pattern": "EMP-\\d{6}"}, {"id": "r3", "pattern": "[internal-redact-pattern"}]}`))
+		assert.EqualError(t, err, `Rule "r3" has an invalid regular expression`)
 	})
 
 	t.Run("a custom rule without an id is named by its position", func(t *testing.T) {

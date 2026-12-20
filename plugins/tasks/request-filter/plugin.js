@@ -320,7 +320,7 @@ function compileRule(rule, id) {
   try {
     return { id: id, regex: new RegExp(source, insensitive ? "i" : "") };
   } catch (e) {
-    throw new Error('Rule "' + id + '" has an invalid regular expression');
+    throw new Error('Rule "' + id + '" has an invalid regular expression', { cause: e });
   }
 }
 

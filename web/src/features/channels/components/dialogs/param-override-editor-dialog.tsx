@@ -29,7 +29,6 @@ import {
   type DragEvent,
   type KeyboardEvent,
   useCallback,
-  useEffect,
   useMemo,
   useState,
 } from 'react'
@@ -493,9 +492,10 @@ const verifyJSON = (text: string): boolean => {
 }
 
 const normalizeCondition = (
-  condition: Record<string, unknown> = {}
+  condition: Record<string, unknown>,
+  id: string
 ): ParamOverrideCondition => ({
-  id: nextLocalId(),
+  id,
   path: typeof condition.path === 'string' ? condition.path : '',
   mode: CONDITION_MODE_VALUES.has(condition.mode as string)
     ? (condition.mode as string)
@@ -506,12 +506,13 @@ const normalizeCondition = (
 })
 
 const createDefaultCondition = (): ParamOverrideCondition =>
-  normalizeCondition({})
+  normalizeCondition({}, nextLocalId())
 
 const normalizeOperation = (
-  operation: Record<string, unknown> = {}
+  operation: Record<string, unknown>,
+  id = nextLocalId()
 ): ParamOverrideOperation => ({
-  id: nextLocalId(),
+  id,
   description:
     typeof operation.description === 'string' ? operation.description : '',
   path: typeof operation.path === 'string' ? operation.path : '',
@@ -521,7 +522,7 @@ const normalizeOperation = (
   value_text: toValueText(operation.value),
   prune_draft:
     operation.mode === 'prune_objects'
-      ? parsePruneObjectsDraft(toValueText(operation.value))
+      ? parsePruneObjectsDraft(toValueText(operation.value), id)
       : null,
   keep_origin: operation.keep_origin === true,
   from: typeof operation.from === 'string' ? operation.from : '',
@@ -529,7 +530,8 @@ const normalizeOperation = (
   logic: String(operation.logic || 'OR').toUpperCase() === 'AND' ? 'AND' : 'OR',
   conditions: Array.isArray(operation.conditions)
     ? (operation.conditions as Record<string, unknown>[]).map(
-        normalizeCondition
+        (condition, index) =>
+          normalizeCondition(condition, `${id}-condition-${index}`)
       )
     : [],
 })
@@ -786,7 +788,10 @@ type PruneObjectsDraft = {
   rules: PruneRule[]
 }
 
-const parsePruneObjectsDraft = (valueText: string): PruneObjectsDraft => {
+const parsePruneObjectsDraft = (
+  valueText: string,
+  operationId: string
+): PruneObjectsDraft => {
   const defaults: PruneObjectsDraft = {
     simpleMode: true,
     typeText: '',
@@ -811,13 +816,20 @@ const parsePruneObjectsDraft = (valueText: string): PruneObjectsDraft => {
         for (const [path, value] of Object.entries(
           parsed.where as Record<string, unknown>
         )) {
-          rules.push(normalizeCondition({ path, mode: 'full', value }))
+          rules.push(
+            normalizeCondition(
+              { path, mode: 'full', value },
+              `${operationId}-rule-${rules.length}`
+            )
+          )
         }
       }
       if (Array.isArray(parsed.conditions)) {
         for (const item of parsed.conditions) {
           if (item && typeof item === 'object') {
-            rules.push(normalizeCondition(item))
+            rules.push(
+              normalizeCondition(item, `${operationId}-rule-${rules.length}`)
+            )
           }
         }
       } else if (
@@ -828,7 +840,12 @@ const parsePruneObjectsDraft = (valueText: string): PruneObjectsDraft => {
         for (const [path, value] of Object.entries(
           parsed.conditions as Record<string, unknown>
         )) {
-          rules.push(normalizeCondition({ path, mode: 'full', value }))
+          rules.push(
+            normalizeCondition(
+              { path, mode: 'full', value },
+              `${operationId}-rule-${rules.length}`
+            )
+          )
         }
       }
       const typeText =
@@ -1022,6 +1039,8 @@ type EditorState = {
 }
 
 const parseInitialState = (rawValue: string): EditorState => {
+  // Derive stable keys from the saved order. Only new edits allocate fresh IDs.
+  const defaultOperations = [normalizeOperation({ mode: 'set' }, 'initial-0')]
   const text = typeof rawValue === 'string' ? rawValue : ''
   const trimmed = text.trim()
   if (!trimmed) {
@@ -1029,7 +1048,7 @@ const parseInitialState = (rawValue: string): EditorState => {
       editMode: 'visual',
       visualMode: 'operations',
       legacyValue: '',
-      operations: [createDefaultOperation()],
+      operations: defaultOperations,
       jsonText: '',
       jsonError: '',
     }
@@ -1040,7 +1059,7 @@ const parseInitialState = (rawValue: string): EditorState => {
       editMode: 'json',
       visualMode: 'operations',
       legacyValue: '',
-      operations: [createDefaultOperation()],
+      operations: defaultOperations,
       jsonText: text,
       jsonError: 'Invalid JSON format',
     }
@@ -1062,9 +1081,10 @@ const parseInitialState = (rawValue: string): EditorState => {
       operations:
         (parsed.operations as Record<string, unknown>[]).length > 0
           ? (parsed.operations as Record<string, unknown>[]).map(
-              normalizeOperation
+              (operation, index) =>
+                normalizeOperation(operation, `initial-${index}`)
             )
-          : [createDefaultOperation()],
+          : defaultOperations,
       jsonText: pretty,
       jsonError: '',
     }
@@ -1075,7 +1095,7 @@ const parseInitialState = (rawValue: string): EditorState => {
       editMode: 'visual',
       visualMode: 'legacy',
       legacyValue: pretty,
-      operations: [createDefaultOperation()],
+      operations: defaultOperations,
       jsonText: pretty,
       jsonError: '',
     }
@@ -1085,7 +1105,7 @@ const parseInitialState = (rawValue: string): EditorState => {
     editMode: 'json',
     visualMode: 'operations',
     legacyValue: '',
-    operations: [createDefaultOperation()],
+    operations: defaultOperations,
     jsonText: pretty,
     jsonError: '',
   }
@@ -1153,9 +1173,7 @@ export function ParamOverrideEditorDialog(
     'operations'
   )
   const [legacyValue, setLegacyValue] = useState('')
-  const [operations, setOperations] = useState<ParamOverrideOperation[]>([
-    createDefaultOperation(),
-  ])
+  const [operations, setOperations] = useState<ParamOverrideOperation[]>([])
   const [jsonText, setJsonText] = useState('')
   const [jsonError, setJsonError] = useState('')
   const [operationSearch, setOperationSearch] = useState('')
@@ -1171,9 +1189,12 @@ export function ParamOverrideEditorDialog(
   const [templatePresetKey, setTemplatePresetKey] =
     useState('operations_default')
 
-  // Initialize state when dialog opens
-  useEffect(() => {
-    if (!props.open) return
+  // Keep the draft while open, then re-seed it on the next open or external edit.
+  const [initialValue, setInitialValue] = useState<string | null>(null)
+  if (!props.open && initialValue !== null) {
+    setInitialValue(null)
+  } else if (props.open && initialValue !== props.value) {
+    setInitialValue(props.value)
     const state = parseInitialState(props.value)
     setEditMode(state.editMode)
     setVisualMode(state.visualMode)
@@ -1192,18 +1213,12 @@ export function ParamOverrideEditorDialog(
     } else {
       setTemplatePresetKey('operations_default')
     }
-  }, [props.open, props.value])
-
-  // Keep selectedOperationId valid
-  useEffect(() => {
-    if (operations.length === 0) {
-      setSelectedOperationId('')
-      return
-    }
-    if (!operations.some((o) => o.id === selectedOperationId)) {
-      setSelectedOperationId(operations[0].id)
-    }
-  }, [operations, selectedOperationId])
+  } else if (
+    selectedOperationId !== (operations[0]?.id ?? '') &&
+    !operations.some((operation) => operation.id === selectedOperationId)
+  ) {
+    setSelectedOperationId(operations[0]?.id ?? '')
+  }
 
   // Template preset options filtered by group
   const templatePresetOptions = useMemo(
@@ -1282,7 +1297,7 @@ export function ParamOverrideEditorDialog(
           if (next.mode !== op.mode || patch.value_text !== undefined) {
             next.prune_draft =
               next.mode === 'prune_objects'
-                ? parsePruneObjectsDraft(next.value_text)
+                ? parsePruneObjectsDraft(next.value_text, next.id)
                 : null
           }
           return next
@@ -1591,8 +1606,8 @@ export function ParamOverrideEditorDialog(
     ) {
       const nextOps =
         (parsed.operations as Record<string, unknown>[]).length > 0
-          ? (parsed.operations as Record<string, unknown>[]).map(
-              normalizeOperation
+          ? (parsed.operations as Record<string, unknown>[]).map((operation) =>
+              normalizeOperation(operation)
             )
           : [createDefaultOperation()]
       setVisualMode('operations')
@@ -1660,7 +1675,9 @@ export function ParamOverrideEditorDialog(
         .operations || []) as Record<string, unknown>[]
 
       if (mode === 'append') {
-        const appended = operationsPayload.map(normalizeOperation)
+        const appended = operationsPayload.map((operation) =>
+          normalizeOperation(operation)
+        )
         const existing =
           visualMode === 'operations'
             ? operations.filter((o) => !isOperationBlank(o))
@@ -1674,7 +1691,9 @@ export function ParamOverrideEditorDialog(
         setEditMode('visual')
         setJsonText('')
       } else {
-        const nextOps = operationsPayload.map(normalizeOperation)
+        const nextOps = operationsPayload.map((operation) =>
+          normalizeOperation(operation)
+        )
         const finalOps =
           nextOps.length > 0 ? nextOps : [createDefaultOperation()]
         setVisualMode('operations')

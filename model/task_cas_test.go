@@ -154,6 +154,32 @@ func TestUnfinishedTaskQueriesDatabaseMatrix(t *testing.T) {
 			t.Logf("database version: %s", version)
 			assert.False(t, HasUnfinishedSyncTasks())
 
+			for _, platform := range []constant.TaskPlatform{constant.TaskPlatformTripo3D, constant.TaskPlatformFluxPortVideo} {
+				t.Run("legacy_deadline_"+string(platform), func(t *testing.T) {
+					task := &Task{
+						TaskID: "legacy-poll", Platform: platform, Status: TaskStatusInProgress,
+						PrivateData: TaskPrivateData{PromotionRequestId: "promotion-hold"},
+					}
+					insertTask(t, task)
+					t.Cleanup(func() { assert.NoError(t, db.Delete(task).Error) })
+					require.NoError(t, db.Model(task).UpdateColumn("next_poll_at", nil).Error)
+					candidates := GetAllUnFinishSyncTasks(1)
+					require.Len(t, candidates, 1)
+					pending := candidates[0]
+					require.Equal(t, "promotion-hold", pending.PrivateData.PromotionRequestId)
+					stale := *pending
+					pending.Status = TaskStatusFailure
+					won, err := pending.UpdateWithStatus(TaskStatusInProgress)
+					require.NoError(t, err)
+					require.True(t, won)
+					stale.Status = TaskStatusSuccess
+					won, err = stale.UpdateWithStatus(TaskStatusInProgress)
+					require.NoError(t, err)
+					assert.False(t, won)
+					assert.Empty(t, GetAllUnFinishSyncTasks(1))
+				})
+			}
+
 			const cutoff int64 = 1_800_000_000
 			for _, status := range []TaskStatus{"", TaskStatusNotStart, TaskStatusSubmitted, TaskStatusQueued, TaskStatusInProgress, TaskStatusUnknown, TaskStatusSuccess, TaskStatusFailure} {
 				for _, progress := range []string{"99%", "100%"} {
@@ -310,6 +336,73 @@ func TestSnapshot_Roundtrip(t *testing.T) {
 // ---------------------------------------------------------------------------
 // UpdateWithStatus CAS — DB integration tests
 // ---------------------------------------------------------------------------
+
+func TestLegacyPollScheduleRejectsStaleRetry(t *testing.T) {
+	truncateTables(t)
+	task := &Task{
+		TaskID: "legacy-retry", Platform: constant.TaskPlatformTripo3D, Status: TaskStatusInProgress,
+		Data: json.RawMessage(`{"retry_same_request":true}`),
+	}
+	insertTask(t, task)
+	require.NoError(t, DB.Model(task).UpdateColumn("next_poll_at", nil).Error)
+	before := task.Snapshot()
+	stale := *task
+	claimed, err := task.ClaimTripo3DReplay()
+	require.NoError(t, err)
+	require.True(t, claimed)
+	claimed, err = stale.ClaimTripo3DReplay()
+	require.NoError(t, err)
+	assert.False(t, claimed)
+	stale.NextPollAt = task.NextPollAt + 60
+	require.NoError(t, stale.ReschedulePoll(before))
+	var got Task
+	require.NoError(t, DB.First(&got, task.ID).Error)
+	assert.Equal(t, task.NextPollAt, got.NextPollAt)
+	assert.False(t, got.Tripo3DReplayAllowed())
+
+	video := &Task{TaskID: "legacy-transient", Platform: constant.TaskPlatformFluxPortVideo, Status: TaskStatusInProgress}
+	insertTask(t, video)
+	require.NoError(t, DB.Model(video).UpdateColumn("next_poll_at", nil).Error)
+	original := video.Snapshot()
+	video.NextPollAt = time.Now().Unix() + 120
+	require.NoError(t, video.ReschedulePoll(original))
+	var rescheduled Task
+	require.NoError(t, DB.First(&rescheduled, video.ID).Error)
+	assert.Equal(t, video.NextPollAt, rescheduled.NextPollAt)
+	video.Status = TaskStatusFailure
+	won, err := video.UpdateFromSnapshot(original)
+	require.NoError(t, err)
+	assert.False(t, won)
+}
+
+func TestSQLiteTaskSnapshotsReadableByLegacyScanner(t *testing.T) {
+	truncateTables(t)
+	task := &Task{
+		TaskID: "old-reader", Status: TaskStatusInProgress,
+		Properties:  Properties{Input: "initial"},
+		PrivateData: TaskPrivateData{PollingConfig: &TaskPollingConfig{VideoProtocol: "fluxport"}},
+	}
+	insertTask(t, task)
+	for _, input := range []string{"initial", "updated"} {
+		if input != task.Properties.Input {
+			task.Properties.Input = input
+			task.PrivateData.PromotionRequestId = "reservation"
+			require.NoError(t, task.Update())
+		}
+		// Use the actual driver values. Scanning into []byte would convert
+		// TEXT and mask the failure in the previous version's type assertion.
+		var props, private any
+		require.NoError(t, DB.Model(task).Select("properties", "private_data").Where("id = ?", task.ID).Row().Scan(&props, &private))
+		require.IsType(t, []byte{}, props)
+		require.IsType(t, []byte{}, private)
+		var p Properties
+		var state TaskPrivateData
+		require.NoError(t, common.Unmarshal(props.([]byte), &p))
+		require.NoError(t, common.Unmarshal(private.([]byte), &state))
+		assert.Equal(t, task.Properties, p)
+		assert.Equal(t, task.PrivateData, state)
+	}
+}
 
 func TestTripo3DReplayRejectsStalePoll(t *testing.T) {
 	truncateTables(t)

@@ -721,6 +721,9 @@ func (a *TaskAdaptor) FetchBatchTasks(baseURL, key string, tasks []*model.Task, 
 }
 
 func (a *TaskAdaptor) FetchTask(baseURL, key string, task *model.Task, proxy string) (*http.Response, error) {
+	if a.plugin.Meta.Key == "sora" && taskcommon.IsLegacySora(task) {
+		return a.fetchLegacySora(baseURL, key, task, proxy)
+	}
 	if task != nil && task.PrivateData.Key != "" {
 		key = task.PrivateData.Key
 	}
@@ -738,6 +741,49 @@ func (a *TaskAdaptor) FetchTask(baseURL, key string, task *model.Task, proxy str
 		return nil, err
 	}
 	return a.doFetchDescriptor(baseURL, key, proxy, descriptor)
+}
+
+func (a *TaskAdaptor) fetchLegacySora(baseURL, key string, task *model.Task, proxy string) (*http.Response, error) {
+	// The poller may have already substituted the task's old key. For
+	// pre-snapshot tasks check it against the channel's actual key list.
+	if a.info.HasChannelMeta() {
+		if task.PrivateData.PollingConfig == nil && a.info.ChannelType != constant.ChannelTypeOpenAI && a.info.ChannelType != constant.ChannelTypeSora {
+			return nil, errors.New("Sora channel is no longer available")
+		}
+		key = a.info.ApiKey
+	}
+	ctx, err := a.queryContext(task, key, baseURL, proxy)
+	if err != nil {
+		return nil, err
+	}
+	// A changed channel's header overrides, signing hooks and allowed
+	// hosts have no authority over credentials saved by the old adaptor.
+	target, _ := ctx["queryUrl"].(string)
+	auth, _ := ctx["authHeader"].(string)
+	desc, err := a.plugin.CallRequestDescriptor(context.Background(), "buildQueryRequest", ctx)
+	if err != nil || desc.Method != http.MethodGet || desc.URL != target || auth == "" || desc.Headers["Authorization"] != auth {
+		return nil, errors.New("invalid Sora polling descriptor")
+	}
+	req, err := http.NewRequest(http.MethodGet, desc.URL, nil)
+	if err != nil {
+		return nil, errors.New("invalid Sora polling request")
+	}
+	req.Header.Set("Authorization", auth)
+	client, err := service.GetHttpClientWithProxySettings(proxy, a.channelSetting())
+	if err != nil {
+		return nil, err
+	}
+	pinned := *client
+	pinned.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := pinned.Do(req)
+	if err != nil {
+		return nil, errors.New("Sora polling request failed")
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		resp.Body.Close()
+		return nil, errors.New("Sora polling redirect rejected")
+	}
+	return resp, nil
 }
 
 // hookFetcher sends a driver hook's utils.fetch requests to the hosts its
@@ -966,15 +1012,21 @@ func (a *TaskAdaptor) ParseTaskResult(task *model.Task, resp *http.Response, bod
 	if common.Unmarshal(body, &decoded) == nil {
 		input = decoded
 	}
-	key, baseURL, proxy := a.queryCredentials()
-	if task != nil && task.PrivateData.Key != "" {
-		key = task.PrivateData.Key
+	hookCtx := context.Background()
+	var ctx map[string]any
+	if a.plugin.Meta.Key == "sora" && taskcommon.IsLegacySora(task) {
+		// Legacy parsing and metering need neither a key nor network access.
+		ctx = map[string]any{"taskId": task.GetUpstreamTaskID(), "model": task.Properties.OriginModelName, "upstreamModel": task.Properties.UpstreamModelName}
+	} else {
+		key, baseURL, proxy := a.queryCredentials()
+		var err error
+		ctx, err = a.queryContext(task, key, baseURL, proxy)
+		if err != nil {
+			return nil, err
+		}
+		hookCtx = pluginruntime.WithFetcher(hookCtx, a.hookFetcher(baseURL, proxy))
 	}
-	ctx, err := a.queryContext(task, key, baseURL, proxy)
-	if err != nil {
-		return nil, err
-	}
-	parsed, err := a.plugin.CallParseTaskResult(pluginruntime.WithFetcher(context.Background(), a.hookFetcher(baseURL, proxy)), ctx, input, pluginkit.HookHTTPResponse(resp))
+	parsed, err := a.plugin.CallParseTaskResult(hookCtx, ctx, input, pluginkit.HookHTTPResponse(resp))
 	if err != nil {
 		var invalid *pluginruntime.ResultError
 		if errors.As(err, &invalid) {
@@ -1107,6 +1159,12 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 	rendered["object"] = host.Object
 	delete(rendered, "task_id")
 	rendered["status"] = host.Status
+	if taskcommon.IsLegacySora(task) && task.Status == model.TaskStatusInProgress {
+		data, _ := view.Data.(map[string]any)
+		if data["status"] == "processing" || data["status"] == "pending_confirmation" || (data["status"] == "completed" && data["video_available"] == false) {
+			rendered["status"] = "processing"
+		}
+	}
 	rendered["progress"] = host.Progress
 	rendered["created_at"] = host.CreatedAt
 	rendered["model"] = host.Model
@@ -1366,6 +1424,17 @@ func (a *TaskAdaptor) queryContext(task *model.Task, key, baseURL, proxy string)
 				return nil, fmt.Errorf("plugin state is invalid")
 			}
 			ctx["state"] = state
+		}
+		if a.plugin.Meta.Key == "sora" && taskcommon.IsLegacySora(task) {
+			target, saved, err := taskcommon.LegacySoraPolling(task, baseURL, key)
+			if err != nil {
+				return nil, err
+			}
+			ctx["baseUrl"] = strings.TrimSuffix(target, "/v1/videos/"+url.PathEscape(task.GetUpstreamTaskID()))
+			ctx["queryUrl"] = target
+			ctx["apiKey"] = saved
+			ctx["authHeader"] = "Bearer " + saved
+			return ctx, nil
 		}
 		if task.PrivateData.Key != "" {
 			key = task.PrivateData.Key

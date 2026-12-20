@@ -4,7 +4,6 @@ import (
 	"errors"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
@@ -42,18 +41,19 @@ func AdjustUserQuota(userID, operatorRole int, mode string, value int) (*UserQuo
 		if operatorRole != common.RoleRootUser && operatorRole <= user.Role {
 			return ErrUserQuotaPermission
 		}
-		if user.Quota > common.MaxWalletQuota || user.Quota < -common.MaxWalletQuota {
+		// The balance ceiling leaves room for one full adjustment in either
+		// direction, including the cache delta when overriding the balance.
+		if user.Quota > common.MaxWalletBalance || user.Quota < -common.MaxWalletBalance {
 			return ErrWalletQuotaLimitExceeded
 		}
-		quota := decimal.NewFromInt(int64(value))
+		after := value
 		switch mode {
 		case "add":
-			quota = decimal.NewFromInt(int64(user.Quota)).Add(quota)
+			after = user.Quota + value
 		case "subtract":
-			quota = decimal.NewFromInt(int64(user.Quota)).Sub(quota)
+			after = user.Quota - value
 		}
-		after, err := common.WalletQuotaFromDecimalStrict(quota)
-		if err != nil {
+		if after > common.MaxWalletBalance || after < -common.MaxWalletBalance {
 			return ErrWalletQuotaLimitExceeded
 		}
 		// An unchanged override is a successful operation, including on MySQL
@@ -75,7 +75,7 @@ func AdjustUserQuota(userID, operatorRole int, mode string, value int) (*UserQuo
 	}
 
 	// Apply only the committed difference, preserving outstanding reservations.
-	// Both balances are bounded above, so their difference fits in int64.
+	// The transaction bounds both the original balance and the input.
 	delta := int64(adjustment.After) - int64(adjustment.Before)
 	if delta != 0 {
 		if err := cacheIncrUserQuota(userID, delta); err != nil {

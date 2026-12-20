@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
+import { BotProtectionWidget } from '@/components/bot-protection'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import {
@@ -35,6 +36,7 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { useBotProtection } from '@/features/auth/hooks/use-bot-protection'
 import { SecureVerificationDialog } from '@/features/auth/secure-verification'
 import {
   startEmailBinding,
@@ -69,8 +71,33 @@ interface EmailBindDialogProps {
 }
 
 export function EmailBindDialog(props: EmailBindDialogProps) {
-  const { t } = useTranslation()
   const security = useAccountSecurity()
+  const cancel = security.cancel
+  useEffect(() => {
+    if (!props.open) cancel()
+  }, [props.open, cancel])
+
+  // Keep the form, one-time challenge and codes scoped to this login session.
+  if (!props.open) return null
+  return (
+    <EmailBindingForm
+      {...props}
+      key={security.sessionKey}
+      security={security}
+    />
+  )
+}
+
+function EmailBindingForm(
+  props: EmailBindDialogProps & {
+    security: ReturnType<typeof useAccountSecurity>
+  }
+) {
+  const { t } = useTranslation()
+  const security = props.security
+  const botProtection = useBotProtection('email_verification')
+  const clearProof = botProtection.clearProof
+  const needsProof = botProtection.isEnabled && !botProtection.proof
   const [flow, setFlow] = useState<EmailBindingFlow | null>(null)
   const form = useForm<EmailBindingValues>({
     resolver: zodResolver(emailBindingSchema),
@@ -78,26 +105,6 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
   })
   const resend = useCountdown({ initialSeconds: 60 })
   const deadline = useCountdown({ initialSeconds: 600 })
-  const reset = form.reset
-  const cancel = security.cancel
-  const resetResend = resend.reset
-  const resetDeadline = deadline.reset
-
-  useEffect(() => {
-    reset(emptyEmailForm)
-    setFlow(null)
-    resetResend()
-    resetDeadline()
-  }, [security.sessionKey, reset, resetResend, resetDeadline])
-  useEffect(() => {
-    if (!props.open) {
-      cancel()
-      reset(emptyEmailForm)
-      setFlow(null)
-      resetResend()
-      resetDeadline()
-    }
-  }, [props.open, cancel, reset, resetResend, resetDeadline])
 
   const terminalFailure =
     security.error?.code === 'EMAIL_BINDING_LOCKED' ||
@@ -106,13 +113,7 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
     security.error?.code === 'EMAIL_BINDING_DELIVERY_FAILED'
   const expired = Boolean(flow && (!deadline.isActive || terminalFailure))
   const handleOpenChange = (open: boolean) => {
-    if (!open) {
-      security.cancel()
-      form.reset(emptyEmailForm)
-      setFlow(null)
-      resend.reset()
-      deadline.reset()
-    }
+    if (!open) security.cancel()
     props.onOpenChange(open)
   }
   const applyFlow = (next: EmailBindingFlow) => {
@@ -126,6 +127,8 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
   }
   const submit = async (values: EmailBindingValues) => {
     if (!flow) {
+      const botProof = botProtection.consumeProof()
+      if (botProof === null) return
       const email = values.email.trim().toLowerCase()
       const result = await security.run(async (signal) => {
         const proof = await security.verify(
@@ -135,7 +138,7 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
           },
           signal
         )
-        return startEmailBinding(email, proof, signal)
+        return startEmailBinding(email, proof, signal, botProof)
       })
       if (result) applyFlow(result)
       return
@@ -159,6 +162,7 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
       )
       return
     }
+    clearProof()
     const result = await security.run((signal) =>
       bindEmail(flow.flow_token, newCode, oldCode, signal)
     )
@@ -169,8 +173,10 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
   }
   const resendCodes = async () => {
     if (!flow || resend.isActive || expired) return
+    const botProof = botProtection.consumeProof()
+    if (botProof === null) return
     const result = await security.run((signal) =>
-      resendEmailBinding(flow.flow_token, signal)
+      resendEmailBinding(flow.flow_token, signal, botProof)
     )
     if (result) {
       applyFlow(result)
@@ -179,6 +185,7 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
   }
   const restart = () => {
     security.cancel()
+    clearProof()
     setFlow(null)
     form.setValue('newCode', '')
     form.setValue('oldCode', '')
@@ -218,7 +225,7 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
               <Button
                 type='submit'
                 form='email-bind-form'
-                disabled={security.pending}
+                disabled={security.pending || (!flow && needsProof)}
               >
                 {security.pending && (
                   <Loader2 className='size-4 animate-spin' />
@@ -232,7 +239,7 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
         <Form {...form}>
           <form
             id='email-bind-form'
-            onSubmit={form.handleSubmit(submit)}
+            onSubmit={(event) => form.handleSubmit(submit)(event)}
             className='space-y-4'
           >
             <FormField
@@ -315,19 +322,39 @@ export function EmailBindDialog(props: EmailBindDialogProps) {
                     )}
                   </p>
                 )}
-                <Button
-                  type='button'
-                  variant='outline'
-                  onClick={() => void resendCodes()}
-                  disabled={security.pending || resend.isActive || expired}
-                >
-                  {resend.isActive
-                    ? t('Resend in {{seconds}}s', {
-                        seconds: resend.secondsLeft,
-                      })
-                    : t('Resend codes')}
-                </Button>
               </>
+            )}
+            {botProtection.isEnabled &&
+              !security.pending &&
+              !resend.isActive &&
+              !expired && (
+                <div className='flex justify-center'>
+                  <BotProtectionWidget
+                    key={botProtection.widgetKey}
+                    topLayer
+                    provider={botProtection.provider}
+                    siteKey={botProtection.siteKey}
+                    capAPIEndpoint={botProtection.capAPIEndpoint}
+                    onVerify={botProtection.setProof}
+                    onExpire={clearProof}
+                  />
+                </div>
+              )}
+            {flow && (
+              <Button
+                type='button'
+                variant='outline'
+                onClick={() => void resendCodes()}
+                disabled={
+                  security.pending || resend.isActive || expired || needsProof
+                }
+              >
+                {resend.isActive
+                  ? t('Resend in {{seconds}}s', {
+                      seconds: resend.secondsLeft,
+                    })
+                  : t('Resend codes')}
+              </Button>
             )}
           </form>
         </Form>

@@ -303,3 +303,44 @@ it('commits source provider edits while preserving target providers during batch
     'beta::target': '2',
   })
 })
+
+it('applies a promotion without turning the built-in expression into a local override', () => {
+  const expr = 'tier("base", p * 2)'
+  const options = pricingOptions({
+    BillingMode: '{"builtin":"tiered_expr"}',
+    BillingExpr: JSON.stringify({ builtin: expr }),
+  })
+  const discount = {
+    id: 'sale',
+    type: 'absolute' as const,
+    adjustment_type: 'discount' as const,
+    discount_rate: 0.8,
+    start_at: 100,
+    end_at: 200,
+  }
+  const after = applyPriceSyncSelections(options, {
+    builtin: { price_schedules: [discount] },
+  })
+  const snapshot = {
+    options,
+    empty_version: 'v0',
+    entries: [
+      {
+        model_name: 'builtin',
+        configured: {},
+        effective: {
+          'billing_setting.billing_mode': 'tiered_expr',
+          'billing_setting.billing_expr': expr,
+        },
+        version: 'v1',
+      },
+    ],
+  }
+  expect(buildPricingChanges(snapshot, options, after)).toEqual([
+    {
+      model_name: 'builtin',
+      expected_version: 'v1',
+      pricing: { 'billing_setting.price_schedules': [discount] },
+    },
+  ])
+})

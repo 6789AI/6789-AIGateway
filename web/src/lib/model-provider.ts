@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-
 // Match the model boundaries used by the pricing vendor mapping.
 export const magi2ModelPattern = /(?:^|[/.:_-])magi[-_ ]?2(?:$|[-_./: ])/i
 export const tripoModelPattern =

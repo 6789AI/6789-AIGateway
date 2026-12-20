@@ -59,19 +59,20 @@ export function DateTimePicker({
   const placeholderText = placeholder ?? t('Select date')
   const calendarLocale =
     calendarLocales[i18n.language as keyof typeof calendarLocales] ?? enUS
-  const currentYear = new Date().getFullYear()
+  const [currentYear] = React.useState(() => new Date().getFullYear())
   const [open, setOpen] = React.useState(false)
   const [date, setDate] = React.useState<Date | undefined>(value)
   const [month, setMonth] = React.useState<Date | undefined>(value)
-  const [time, setTime] = React.useState<string>('00:00:00')
-
-  React.useEffect(() => {
+  const [time, setTime] = React.useState(() =>
+    value ? dayjs(value).format('HH:mm:ss') : '00:00:00'
+  )
+  const [lastValue, setLastValue] = React.useState(value)
+  if (lastValue !== value) {
+    setLastValue(value)
     setDate(value)
     setMonth(value)
-    if (value) {
-      setTime(dayjs(value).format('HH:mm:ss'))
-    }
-  }, [value])
+    if (value) setTime(dayjs(value).format('HH:mm:ss'))
+  }
 
   const handleDateSelect = (selectedDate: Date | undefined) => {
     if (selectedDate) {

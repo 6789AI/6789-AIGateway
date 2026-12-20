@@ -43,21 +43,23 @@ export function useAffiliate() {
   const { copyToClipboard } = useCopyToClipboard()
 
   // Fetch affiliate code
-  const fetchAffiliateCode = useCallback(async () => {
-    try {
-      setLoading(true)
-      const response = requireServerSuccess(await getAffiliateCode())
+  const loadAffiliateCode = useCallback(() => {
+    return getAffiliateCode()
+      .then((result) => {
+        const response = requireServerSuccess(result)
 
-      if (response.success && response.data) {
-        setAffiliateCode(response.data)
-        const link = generateAffiliateLink(response.data)
-        setAffiliateLink(link)
-      }
-    } catch (error) {
-      handleServerError(error)
-    } finally {
-      setLoading(false)
-    }
+        if (response.success && response.data) {
+          setAffiliateCode(response.data)
+          const link = generateAffiliateLink(response.data)
+          setAffiliateLink(link)
+        }
+      })
+      .catch((error) => {
+        handleServerError(error)
+      })
+      .finally(() => {
+        setLoading(false)
+      })
   }, [])
 
   // Copy affiliate link
@@ -90,8 +92,13 @@ export function useAffiliate() {
   }, [])
 
   useEffect(() => {
-    fetchAffiliateCode()
-  }, [fetchAffiliateCode])
+    void loadAffiliateCode()
+  }, [loadAffiliateCode])
+
+  const fetchAffiliateCode = useCallback(() => {
+    setLoading(true)
+    return loadAffiliateCode()
+  }, [loadAffiliateCode])
 
   return {
     affiliateCode,

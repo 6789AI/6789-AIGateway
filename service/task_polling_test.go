@@ -709,6 +709,8 @@ func TestUpdateVideoTasksSlowChannelDoesNotBlockOtherChannels(t *testing.T) {
 	slowTask := seedPollingTask(t, slowChannelID, "task_public_slow", "upstream_slow_1")
 	fastFirst := seedPollingTask(t, fastChannelID, "task_public_fast_1", "upstream_fast_parallel_1")
 	fastSecond := seedPollingTask(t, fastChannelID, "task_public_fast_2", "upstream_fast_parallel_2")
+	// Capture the expected IDs before the worker updates these task objects.
+	fastIDs := []string{fastFirst.GetUpstreamTaskID(), fastSecond.GetUpstreamTaskID()}
 
 	adaptor := &taskPollingFetchAdaptor{
 		fetched:      make(chan string, 4),
@@ -750,12 +752,14 @@ func TestUpdateVideoTasksSlowChannelDoesNotBlockOtherChannels(t *testing.T) {
 		t.Fatal("slow channel did not start blocking")
 	}
 
-	require.Eventually(t, func() bool {
-		fetchedTaskIDs := adaptor.fetchedTaskIDs()
-		return len(fetchedTaskIDs) == 2 &&
-			fetchedTaskIDs[0] == fastFirst.GetUpstreamTaskID() &&
-			fetchedTaskIDs[1] == fastSecond.GetUpstreamTaskID()
-	}, 500*time.Millisecond, 10*time.Millisecond)
+	for _, expected := range fastIDs {
+		select {
+		case id := <-adaptor.fetched:
+			require.Equal(t, expected, id)
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("fast channel blocked on the slow channel")
+		}
+	}
 
 	releaseBlockedTask()
 	require.NoError(t, <-errCh)

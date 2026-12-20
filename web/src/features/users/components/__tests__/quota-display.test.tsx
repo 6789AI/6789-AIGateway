@@ -24,11 +24,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import {
-  flexRender,
-  getCoreRowModel,
-  useReactTable,
-} from '@tanstack/react-table'
+import { flexRender, getCoreRowModel, createTable } from '@tanstack/react-table'
 import {
   act,
   cleanup,
@@ -52,8 +48,10 @@ import {
   useSystemConfigStore,
 } from '@/stores/system-config-store'
 
-import type { User } from '../../types'
+import { userSchema } from '../../types'
+import { UserQuotaDialog } from '../user-quota-dialog'
 import { useUsersColumns } from '../users-columns'
+import { UsersMutateDrawer } from '../users-mutate-drawer'
 import { UsersProvider } from '../users-provider'
 import { UsersTable } from '../users-table'
 
@@ -65,16 +63,24 @@ await i18n.init({
   initAsync: false,
 })
 
-function QuotaTable(props: { remaining: number; used: number }) {
+function QuotaTable(props: {
+  remaining: number
+  used: number
+  exact?: string
+  usedExact?: string
+}) {
   const columns = useUsersColumns().filter((column) =>
     ['quota', 'used_quota'].includes(
       column.id ?? ('accessorKey' in column ? String(column.accessorKey) : '')
     )
   )
-  const table = useReactTable({
+  const table = createTable({
+    state: { columnPinning: { left: [], right: [] } },
+    onStateChange: vi.fn(),
+    renderFallbackValue: null,
     columns,
     data: [
-      {
+      userSchema.parse({
         id: 1,
         username: 'test',
         display_name: '',
@@ -82,9 +88,11 @@ function QuotaTable(props: { remaining: number; used: number }) {
         status: 1,
         quota: props.remaining,
         used_quota: props.used,
+        quota_exact: props.exact,
+        used_quota_exact: props.usedExact,
         request_count: 0,
         group: 'default',
-      } as User,
+      }),
     ],
     getCoreRowModel: getCoreRowModel(),
   })
@@ -441,4 +449,253 @@ it('labels raw quota mode as tokens without introducing a currency symbol', () =
   expect(
     within(screen.getAllByRole('cell')[0]).getByText('200')
   ).toBeInTheDocument()
+})
+
+it('preserves adjacent large balances through the user schema and a language switch', async () => {
+  const language = createInstance()
+  await language.init({
+    lng: 'en',
+    resources: { en: { translation: {} }, fr: { translation: {} } },
+  })
+  render(
+    <I18nextProvider i18n={language}>
+      <QuotaTable
+        remaining={1e16}
+        used={1e16}
+        exact='10000000000000001'
+        usedExact='10000000000000000'
+      />
+    </I18nextProvider>
+  )
+  expect(screen.getByText('20,000,000,000.000002')).toBeVisible()
+  expect(screen.getByText('20,000,000,000')).toBeVisible()
+  await act(async () => {
+    await language.changeLanguage('fr')
+  })
+  expect(screen.getByText(/20\s000\s000\s000,000002/)).toBeVisible()
+})
+
+it('previews a one-unit adjustment and blocks empty overrides or excessive amounts', async () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'TOKENS' },
+  })
+  const user = userEvent.setup()
+  render(
+    <I18nextProvider i18n={i18n}>
+      <UserQuotaDialog
+        open
+        onOpenChange={vi.fn()}
+        userId={41}
+        currentQuota={10000000000000001n}
+        onSuccess={vi.fn()}
+      />
+    </I18nextProvider>
+  )
+  const amount = await screen.findByRole('spinbutton')
+  await user.type(amount, '1')
+  expect(
+    screen.getByText(/10,000,000,000,000,001.*= 10,000,000,000,000,002/)
+  ).toBeVisible()
+  const confirm = screen.getByRole('button', { name: 'Confirm' })
+  expect(confirm).toBeEnabled()
+  await user.click(screen.getByRole('button', { name: 'Override' }))
+  expect(confirm).toBeDisabled()
+  await user.type(amount, '0')
+  expect(confirm).toBeEnabled()
+  await user.clear(amount)
+  await user.type(amount, '2147483648')
+  expect(confirm).toBeDisabled()
+})
+
+it('does not offer an adjustment above the cumulative wallet limit', async () => {
+  useSystemConfigStore.getState().setConfig({
+    currency: { ...DEFAULT_CURRENCY_CONFIG, quotaDisplayType: 'TOKENS' },
+  })
+  render(
+    <I18nextProvider i18n={i18n}>
+      <UserQuotaDialog
+        open
+        onOpenChange={vi.fn()}
+        userId={41}
+        currentQuota={9223372034707292160n}
+        onSuccess={vi.fn()}
+      />
+    </I18nextProvider>
+  )
+  await userEvent.type(await screen.findByRole('spinbutton'), '1')
+  expect(screen.getByRole('button', { name: 'Confirm' })).toBeDisabled()
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Wallet quota limit exceeded'
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Subtract' }))
+  await userEvent.type(screen.getByRole('spinbutton'), '1')
+  expect(screen.getByText(/= 9,223,372,034,707,292,159/)).toBeVisible()
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
+  await userEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+  expect(post).toHaveBeenCalledWith('/api/user/manage', {
+    id: 41,
+    action: 'add_quota',
+    mode: 'subtract',
+    value: 1,
+  })
+})
+
+it('refreshes a dollar balance in the drawer without converting the entire wallet to a number', async () => {
+  const row = {
+    id: 42,
+    username: 'wallet',
+    display_name: 'Wallet',
+    group: 'default',
+    role: 1,
+    status: 1,
+    quota: 0,
+    used_quota: 0,
+    request_count: 0,
+  }
+  let units = 10_000_000_000_000_007n
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/group/') {
+      return { data: { success: true, data: ['default'] } }
+    }
+    if (url === '/api/authz/catalog') {
+      return { data: { success: true, data: { resources: [], roles: [] } } }
+    }
+    return {
+      data: {
+        success: true,
+        data: { ...row, quota: Number(units), quota_exact: units.toString() },
+      },
+    }
+  })
+  const post = vi.spyOn(api, 'post').mockImplementation(async () => {
+    units += 500000n
+    return { data: { success: true } }
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  clients.push(client)
+  render(
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <UsersProvider>
+          <UsersMutateDrawer open onOpenChange={vi.fn()} currentRow={row} />
+        </UsersProvider>
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+  expect(await screen.findByDisplayValue('20000000000.000014')).toHaveAttribute(
+    'readonly'
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Adjust Quota' }))
+  await userEvent.type(await screen.findByRole('spinbutton'), '1')
+  expect(screen.getByText(/= \$20,000,000,001\.000014/)).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+  expect(post).toHaveBeenCalledWith('/api/user/manage', {
+    id: 42,
+    action: 'add_quota',
+    mode: 'add',
+    value: 500000,
+  })
+  expect(await screen.findByDisplayValue('20000000001.000014')).toBeVisible()
+})
+
+it('blocks edits until the newly selected account loads and rejects mismatched details', async () => {
+  const alice = {
+    id: 42,
+    username: 'alice',
+    display_name: 'Alice',
+    group: 'default',
+    role: 1,
+    status: 1,
+    quota: 9000000,
+    quota_exact: '9000000',
+    used_quota: 0,
+    request_count: 0,
+  }
+  const bob = {
+    ...alice,
+    id: 43,
+    username: 'bob',
+    display_name: 'Bob',
+    quota: 500000,
+    quota_exact: '500000',
+  }
+  let resolve!: (row: typeof alice) => void
+  const pending = new Promise<typeof alice>((done) => {
+    resolve = done
+  })
+  let first = true
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/group/') {
+      return { data: { success: true, data: ['default'] } }
+    }
+    if (url === '/api/authz/catalog') {
+      return { data: { success: true, data: { resources: [], roles: [] } } }
+    }
+    if (url === '/api/user/42') return { data: { success: true, data: alice } }
+    if (url === '/api/user/43') {
+      if (!first) return { data: { success: true, data: bob } }
+      first = false
+      return { data: { success: true, data: await pending } }
+    }
+    throw new Error('unexpected request')
+  })
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  clients.push(client)
+  const onOpenChange = vi.fn()
+  const tree = (row?: typeof alice) => (
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <UsersProvider>
+          <UsersMutateDrawer
+            open={!!row}
+            onOpenChange={onOpenChange}
+            currentRow={row}
+          />
+        </UsersProvider>
+      </QueryClientProvider>
+    </I18nextProvider>
+  )
+  const view = render(tree(alice))
+  expect(await screen.findByDisplayValue('18.000000')).toBeVisible()
+  await userEvent.keyboard('{Escape}')
+  await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+  view.rerender(tree(undefined))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  view.rerender(tree(bob))
+  await waitFor(() => expect(get).toHaveBeenCalledWith('/api/user/43'))
+  expect(screen.queryByDisplayValue('alice')).not.toBeInTheDocument()
+  expect(screen.queryByDisplayValue('18.000000')).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Adjust Quota' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+  await act(async () => resolve(alice))
+  expect(screen.queryByDisplayValue('alice')).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+  expect(
+    screen.queryByRole('button', { name: 'Adjust Quota' })
+  ).not.toBeInTheDocument()
+  expect(post).not.toHaveBeenCalled()
+  await userEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+  expect(await screen.findByDisplayValue('bob')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled()
+  await userEvent.click(screen.getByRole('button', { name: 'Adjust Quota' }))
+  await userEvent.type(await screen.findByRole('spinbutton'), '1')
+  expect(screen.getByText(/= \$2$/)).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+  expect(post).toHaveBeenCalledWith('/api/user/manage', {
+    id: 43,
+    action: 'add_quota',
+    mode: 'add',
+    value: 500000,
+  })
 })

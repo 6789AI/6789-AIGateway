@@ -39,17 +39,32 @@ interface DeleteAccountDialogProps {
 }
 
 export function DeleteAccountDialog(props: DeleteAccountDialogProps) {
+  const security = useAccountSecurity()
+  const cancel = security.cancel
+  useEffect(() => {
+    if (!props.open) cancel()
+  }, [props.open, cancel])
+
+  if (!props.open) return null
+  return (
+    <DeleteAccountForm
+      key={JSON.stringify([security.sessionKey, props.username])}
+      {...props}
+      security={security}
+    />
+  )
+}
+
+function DeleteAccountForm(
+  props: DeleteAccountDialogProps & {
+    security: ReturnType<typeof useAccountSecurity>
+  }
+) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const confirmationId = useId()
   const [confirmation, setConfirmation] = useState('')
-  const security = useAccountSecurity()
-  const cancel = security.cancel
-
-  useEffect(() => {
-    setConfirmation('')
-    if (!props.open) cancel()
-  }, [props.open, props.username, security.sessionKey, cancel])
+  const security = props.security
 
   const handleOpenChange = (open: boolean) => {
     if (!open) {

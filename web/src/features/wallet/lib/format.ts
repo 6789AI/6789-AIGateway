@@ -81,13 +81,14 @@ export function calculatePresetPricing(
   presetValue: number,
   priceRatio: number,
   discount: number,
-  usdExchangeRate: number = 1
+  usdExchangeRate: number = 1,
+  tokenUnit?: number
 ) {
-  const originalPrice = presetValue * priceRatio
+  const originalPrice = (presetValue / (tokenUnit ?? 1)) * priceRatio
   const actualPrice = originalPrice * discount
   const savedAmount = originalPrice - actualPrice
   const hasDiscount = discount < 1.0
-  const displayValue = presetValue * usdExchangeRate
+  const displayValue = tokenUnit ? presetValue : presetValue * usdExchangeRate
 
   return {
     displayValue,

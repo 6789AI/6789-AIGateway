@@ -1,6 +1,3 @@
-import { localNavigationTarget } from '@/hooks/sidebar-module-routes'
-import { ROLE } from '@/lib/roles'
-
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -19,17 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { localNavigationTarget } from '@/hooks/sidebar-module-routes'
+import { ROLE } from '@/lib/roles'
+
 import {
   isSafeHeaderNavHref,
   parseHeaderNavLinks,
   type HeaderNavModules,
 } from '../../../lib/nav-modules'
 import type { TopNavLink } from '../types'
-
-export const comfyCanvasTopNavLink = {
-  href: 'https://comfy.6789api.top/',
-  external: true,
-} as const satisfies Pick<TopNavLink, 'href' | 'external'>
 
 type BuildTopNavLinksOptions = {
   modules: HeaderNavModules
@@ -52,11 +47,6 @@ export function buildTopNavLinks(
       title: 'Console',
       href: '/dashboard',
       enabled: options.modules.console !== false,
-    },
-    comfyCanvas: {
-      title: 'Comfy Canvas',
-      href: comfyCanvasTopNavLink.href,
-      enabled: options.modules.comfyCanvas !== false,
     },
     pricing: {
       title: 'Model Square',

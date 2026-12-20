@@ -25,7 +25,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { IconBadge } from '@/components/ui/icon-badge'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatQuota } from '@/lib/format'
+import { formatWalletQuota } from '@/lib/wallet-quota'
 
 import type { UserWalletData } from '../types'
 
@@ -44,7 +44,8 @@ export function AffiliateRewardsCard({
   complianceConfirmed = true,
   loading,
 }: AffiliateRewardsCardProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   if (loading) {
     return (
       <Card data-card-hover='false' className='bg-muted/20 py-0'>
@@ -83,15 +84,27 @@ export function AffiliateRewardsCard({
 
         <div className='grid grid-cols-3 gap-1.5 text-center'>
           {[
-            [t('Pending Transfer Rewards'), formatQuota(user?.aff_quota ?? 0)],
-            [t('Total Earned'), formatQuota(user?.aff_history_quota ?? 0)],
+            [
+              t('Pending Transfer Rewards'),
+              formatWalletQuota(user?.aff_quota ?? 0, user?.aff_quota_exact, {
+                language,
+              }),
+            ],
+            [
+              t('Total Earned'),
+              formatWalletQuota(
+                user?.aff_history_quota ?? 0,
+                user?.aff_history_quota_exact,
+                { language }
+              ),
+            ],
             [t('Invites'), String(user?.aff_count ?? 0)],
           ].map(([label, value]) => (
             <div key={label}>
               <div className='text-muted-foreground truncate text-[10px] font-medium tracking-wider uppercase'>
                 {label}
               </div>
-              <div className='mt-0.5 truncate text-sm font-semibold tabular-nums'>
+              <div className='mt-0.5 text-sm font-semibold break-all tabular-nums'>
                 {value}
               </div>
             </div>

@@ -47,6 +47,7 @@ import type {
   AdjustedSyncPrice,
 } from './upstream-price-adjustment'
 import { SyncSourceHeader } from './upstream-price-cells'
+import { hasSyncBase, priceFields } from './upstream-price-fields'
 import { useUpstreamRatioSyncColumns } from './upstream-ratio-sync-columns'
 import {
   getSyncPriceKind,
@@ -54,6 +55,7 @@ import {
   SyncPriceContext,
   type PricingSourceSelection,
   type PricingSourceSelections,
+  type SelectPriceField,
 } from './upstream-ratio-sync-helpers'
 
 export type PricingSyncRow = {
@@ -70,6 +72,7 @@ type UpstreamRatioSyncTableProps = {
   toolbar?: ReactNode
   differences: DifferencesMap
   selectedSources: PricingSourceSelections
+  onSelectField?: SelectPriceField
   isDisabled: boolean
   isSyncing: boolean
   onSelectPrices: (selections: PricingSourceSelection[]) => void
@@ -80,6 +83,7 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
   const isMobile = useMediaQuery('(max-width: 640px)')
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 })
   const [search, setSearch] = useState('')
+  const [showFields, setShowFields] = useState(false)
   const [showUnchanged, setShowUnchanged] = useState(false)
   const [kind, setKind] = useState('__all__')
   const debouncedSearch = useDebounce(search, 250)
@@ -131,33 +135,49 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
     () =>
       Object.fromEntries(
         sourceNames.map((source) => {
-          const selections = filteredRows
-            .filter(
-              (row) =>
-                row.prices.upstreams[source] &&
-                (showUnchanged ||
-                  !sameSyncPrice(
-                    row.prices.current,
-                    row.prices.upstreams[source]
-                  ) ||
-                  props.selectedSources[row.model] === source)
-            )
-            .map((row) => ({ model: row.model, source }))
+          const selections: PricingSourceSelection[] = []
+          const selectedModels: string[] = []
+          let fieldCount = 0
+          let selectedFields = 0
+          for (const row of filteredRows) {
+            const quote = row.prices.upstreams[source]
+            if (!quote) continue
+            const selection = props.selectedSources[row.model]
+            if (showFields) {
+              for (const { value } of priceFields(quote)) {
+                fieldCount++
+                if (
+                  selection === source ||
+                  (typeof selection === 'object' && selection[value] === source)
+                ) {
+                  selectedFields++
+                }
+              }
+            }
+            if (!hasSyncBase(quote)) continue
+            if (
+              !showUnchanged &&
+              selection !== source &&
+              sameSyncPrice(row.prices.current, quote)
+            ) {
+              continue
+            }
+            selections.push({ model: row.model, source })
+            if (selection === source) selectedModels.push(row.model)
+          }
           return [
             source,
-            {
-              selections,
-              selectedModels: selections
-                .filter(
-                  (selection) =>
-                    props.selectedSources[selection.model] === source
-                )
-                .map((selection) => selection.model),
-            },
+            { selections, selectedModels, fieldCount, selectedFields },
           ]
         })
       ),
-    [filteredRows, sourceNames, props.selectedSources, showUnchanged]
+    [
+      filteredRows,
+      sourceNames,
+      props.selectedSources,
+      showUnchanged,
+      showFields,
+    ]
   )
   const columns = useUpstreamRatioSyncColumns(sourceNames, isMobile)
   const { table } = useDataTable({
@@ -238,6 +258,8 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
         adjustedPrices: props.adjustedPrices ?? {},
         currency: props.currency ?? null,
         onAdjustPrices: props.onAdjustPrices,
+        showFields,
+        onSelectField: props.onSelectField,
         showUnchanged,
         isDisabled: props.isDisabled,
         onSelectPrices: props.onSelectPrices,
@@ -286,6 +308,16 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
               ))}
             </SelectContent>
           </Select>
+          {props.onSelectField && (
+            <label className='flex items-center gap-2 text-sm'>
+              <Checkbox
+                checked={showFields}
+                disabled={props.isDisabled}
+                onCheckedChange={setShowFields}
+              />
+              {t('Select individual fields')}
+            </label>
+          )}
           <label className='flex items-center gap-2 text-sm'>
             <Checkbox
               checked={showUnchanged}
@@ -301,6 +333,13 @@ export function UpstreamRatioSyncTable(props: UpstreamRatioSyncTableProps) {
             USD / {t('1M token')}
           </span>
         </div>
+        {showFields && (
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'Combine fields across sources. Unselected compatible fields keep their local values.'
+            )}
+          </p>
+        )}
         {content}
         <div className='shrink-0'>
           <DataTablePagination table={table} />

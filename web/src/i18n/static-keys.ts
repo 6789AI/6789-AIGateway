@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-
 import { TROUBLESHOOTING_ENTRIES } from '@/features/troubleshooting/catalog'
 
 // Static translation keys that don't get picked up by the t('...') regex.

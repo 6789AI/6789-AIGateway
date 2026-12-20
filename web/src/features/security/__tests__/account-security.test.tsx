@@ -707,7 +707,23 @@ it('sets a first password after verifying an existing factor without asking for 
   })
 })
 
-it('confirms both email addresses after identity verification and freezes the submitted address', async () => {
+function renderEmailBinding(protectedDelivery: boolean) {
+  let challenge: {
+    callback: (token: string) => void
+    'expired-callback': () => void
+  }
+  vi.stubGlobal('grecaptcha', {
+    render: (_target: HTMLElement, callbacks: typeof challenge) => {
+      challenge = callbacks
+      return 1
+    },
+  })
+  client.setQueryData(STATUS_QUERY_KEY, {
+    bot_protection_provider: 'recaptcha',
+    bot_protection_site_key: 'test-site',
+    bot_protection_enabled: true,
+    bot_protection_email_verification_enabled: protectedDelivery,
+  })
   vi.spyOn(api, 'get').mockResolvedValue({
     data: {
       success: true,
@@ -733,7 +749,10 @@ it('confirms both email addresses after identity verification and freezes the su
         },
       }
     }
-    if (url === '/api/oauth/email/bind/start') {
+    if (
+      url === '/api/oauth/email/bind/start' ||
+      url === '/api/oauth/email/bind/resend'
+    ) {
       return {
         data: {
           success: true,
@@ -753,13 +772,90 @@ it('confirms both email addresses after identity verification and freezes the su
   const onSuccess = vi.fn()
   const user = userEvent.setup()
   render(
-    <EmailBindDialog
-      open
-      currentEmail='old@example.com'
-      onOpenChange={vi.fn()}
-      onSuccess={onSuccess}
-    />
+    <QueryClientProvider client={client}>
+      <EmailBindDialog
+        open
+        currentEmail='old@example.com'
+        onOpenChange={vi.fn()}
+        onSuccess={onSuccess}
+      />
+    </QueryClientProvider>
   )
+  return {
+    user,
+    post,
+    onSuccess,
+    solve: (token: string) => act(() => challenge.callback(token)),
+    expire: () => act(() => challenge['expired-callback']()),
+  }
+}
+
+it('discards the email and human verification proof when the account changes', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'first', role: 1 })
+  const { user, solve } = renderEmailBinding(true)
+  await user.type(screen.getByLabelText('Email Address'), 'first@example.com')
+  solve('first-user-challenge')
+  expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
+  act(() => {
+    useAuthStore.getState().auth.setUser({ id: 2, username: 'second', role: 1 })
+  })
+  expect(screen.getByLabelText('Email Address')).toHaveValue('')
+  expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+})
+
+it('requires a fresh email challenge on each delivery but no challenge for confirming the codes', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  try {
+    const { user, post, solve, expire } = renderEmailBinding(true)
+    await user.type(screen.getByLabelText('Email Address'), 'new@example.com')
+    const submit = screen.getByRole('button', { name: 'Continue' })
+    expect(submit).toBeDisabled()
+    solve('first-challenge')
+    expect(submit).toBeEnabled()
+    expire()
+    expect(submit).toBeDisabled()
+    solve('send-challenge')
+    await user.click(submit)
+    await user.type(
+      await screen.findByLabelText('Password', { selector: 'input' }),
+      'current-password'
+    )
+    await user.click(screen.getByRole('button', { name: 'Verify' }))
+    await screen.findByLabelText('New email verification code')
+    expect(post).toHaveBeenCalledWith(
+      '/api/oauth/email/bind/start',
+      { email: 'new@example.com' },
+      expect.objectContaining({
+        headers: {
+          'X-Security-Proof': 'email-proof',
+          'X-Bot-Protection': 'send-challenge',
+        },
+        singleUseAuthorization: true,
+      })
+    )
+    act(() => {
+      vi.advanceTimersByTime(60_000)
+    })
+    const resend = screen.getByRole('button', { name: 'Resend codes' })
+    expect(resend).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Confirm email' })).toBeEnabled()
+    solve('resend-challenge')
+    await user.click(resend)
+    expect(post).toHaveBeenCalledWith(
+      '/api/oauth/email/bind/resend',
+      { flow_token: 'email-flow' },
+      expect.objectContaining({
+        headers: { 'X-Bot-Protection': 'resend-challenge' },
+        singleUseAuthorization: true,
+      })
+    )
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('confirms both email addresses after identity verification and freezes the submitted address', async () => {
+  const { user, post, onSuccess } = renderEmailBinding(false)
   await user.type(screen.getByLabelText('Email Address'), 'new@example.com')
   await user.click(screen.getByRole('button', { name: 'Continue' }))
   await user.type(

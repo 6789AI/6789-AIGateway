@@ -22,12 +22,11 @@ import { describe, test } from 'vitest'
 
 import { ROLE } from '@/lib/roles'
 
-import { buildTopNavLinks, comfyCanvasTopNavLink } from '../top-nav.config.ts'
+import { buildTopNavLinks } from '../top-nav.config.ts'
 
 const modules = {
   home: true,
   console: true,
-  comfyCanvas: true,
   pricing: { enabled: true, requireAuth: false },
   rankings: { enabled: true, requireAuth: false },
   docs: true,
@@ -73,40 +72,12 @@ describe('top navigation configuration', () => {
       )
     }
   })
-  test('opens Comfy Canvas at the requested external URL', () => {
-    assert.deepEqual(comfyCanvasTopNavLink, {
-      href: 'https://comfy.6789api.top/',
-      external: true,
-    })
-  })
 
-  test('places Comfy Canvas before Model Square', () => {
+  test('shows only the six standard destinations by default', () => {
     const links = buildTopNavLinks({ modules, isAuthed: false, translate })
-
     assert.deepEqual(
-      links.map((link) => link.title),
-      [
-        'Home',
-        'Console',
-        'Comfy Canvas',
-        'Model Square',
-        'Rankings',
-        'Docs',
-        'About',
-      ]
-    )
-  })
-
-  test('hides Comfy Canvas when its navigation module is disabled', () => {
-    const links = buildTopNavLinks({
-      modules: { ...modules, comfyCanvas: false },
-      isAuthed: false,
-      translate,
-    })
-
-    assert.equal(
-      links.some((link) => link.title === 'Comfy Canvas'),
-      false
+      links.map((link) => link.href),
+      ['/', '/dashboard', '/pricing', '/rankings', '/docs', '/about']
     )
   })
 
@@ -150,7 +121,7 @@ describe('top navigation configuration', () => {
       links.some((link) => link.title === 'Hidden'),
       false
     )
-    assert.equal(links.length, 8)
+    assert.equal(links.length, 7)
   })
 
   test('keeps route access behavior for the original pricing route', () => {

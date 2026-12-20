@@ -72,3 +72,26 @@ test('keeps the current time when the time field is emptied', () => {
   expect(onChange).not.toHaveBeenCalled()
   expect(field).toHaveValue('20:30:45')
 })
+
+test('syncs a new externally selected date without firing a user change', () => {
+  const onChange = vi.fn()
+  const { rerender } = render(
+    <DateTimePicker
+      value={new Date(2026, 9, 11, 8, 1, 2)}
+      onChange={onChange}
+    />
+  )
+  rerender(<DateTimePicker value={undefined} onChange={onChange} />)
+  expect(screen.getByText('Select date')).toBeVisible()
+  rerender(
+    <DateTimePicker
+      value={new Date(2026, 10, 25, 16, 3, 4)}
+      onChange={onChange}
+    />
+  )
+  const field = screen.getByLabelText('Time')
+  expect(field).toHaveValue('16:03:04')
+  expect(onChange).not.toHaveBeenCalled()
+  fireEvent.change(field, { target: { value: '10:04:05' } })
+  expect(onChange).toHaveBeenCalledWith(new Date(2026, 10, 25, 10, 4, 5))
+})

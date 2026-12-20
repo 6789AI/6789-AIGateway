@@ -125,7 +125,7 @@ func TestRegistrationRewardsCommitWithBindingAndFinalizeOnce(t *testing.T) {
 	assert.Equal(t, 40, inviter.AffQuota)
 	assert.Equal(t, 40, inviter.AffHistoryQuota)
 	assert.Equal(t, 20, invitee.Quota)
-	require.NoError(t, DB.Model(&inviter).Update("aff_history", common.MaxWalletQuota).Error)
+	require.NoError(t, DB.Model(&inviter).Update("aff_history", common.MaxWalletBalance).Error)
 	next := User{Username: "invite-overflow"}
 	require.ErrorIs(t, next.Insert(inviter.Id), ErrWalletQuotaLimitExceeded)
 	require.NoError(t, DB.First(&inviter, inviter.Id).Error)
@@ -239,4 +239,24 @@ func TestValidateAffiliateOptions(t *testing.T) {
 			assert.Error(t, validateOptionValue(key, value), "%s=%s", key, value)
 		}
 	}
+}
+
+func TestInvitationCreditsKeepLargeBalancesExact(t *testing.T) {
+	truncateTables(t)
+	configureRegistrationRewardsForTest(t, true, true, 40, 20, true)
+	common.QuotaForNewUser = common.MaxQuota
+	const before = 1<<54 + 1
+	inviter := User{Username: "large-inviter", AffCode: "large-parent", Quota: before, AffQuota: before, AffHistoryQuota: before}
+	require.NoError(t, DB.Create(&inviter).Error)
+	child := User{Username: "large-child"}
+	require.NoError(t, child.Insert(inviter.Id))
+	require.NoError(t, DB.First(&child, child.Id).Error)
+	assert.Equal(t, common.MaxQuota+20, child.Quota)
+
+	require.ErrorIs(t, inviter.TransferAffQuotaToQuota(common.MaxQuota+1), ErrWalletQuotaLimitExceeded)
+	require.NoError(t, inviter.TransferAffQuotaToQuota(1_000_000))
+	require.NoError(t, DB.First(&inviter, inviter.Id).Error)
+	assert.Equal(t, before+1_000_000, inviter.Quota)
+	assert.Equal(t, before+40-1_000_000, inviter.AffQuota)
+	assert.Equal(t, before+40, inviter.AffHistoryQuota)
 }

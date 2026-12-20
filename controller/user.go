@@ -360,6 +360,37 @@ func Register(c *gin.Context) {
 	return
 }
 
+// Send decimal strings alongside the existing numbers so dashboard clients
+// can display balances beyond the JavaScript safe integer range.
+type userQuotaStrings struct {
+	QuotaExact           string `json:"quota_exact"`
+	UsedQuotaExact       string `json:"used_quota_exact"`
+	AffQuotaExact        string `json:"aff_quota_exact"`
+	AffHistoryQuotaExact string `json:"aff_history_quota_exact"`
+}
+
+func exactUserQuotas(user *model.User) userQuotaStrings {
+	return userQuotaStrings{
+		QuotaExact:           strconv.Itoa(user.Quota),
+		UsedQuotaExact:       strconv.Itoa(user.UsedQuota),
+		AffQuotaExact:        strconv.Itoa(user.AffQuota),
+		AffHistoryQuotaExact: strconv.Itoa(user.AffHistoryQuota),
+	}
+}
+
+type adminUserRow struct {
+	*model.User
+	userQuotaStrings
+}
+
+func adminUserRows(users []*model.User) []adminUserRow {
+	rows := make([]adminUserRow, len(users))
+	for i, user := range users {
+		rows[i] = adminUserRow{User: user, userQuotaStrings: exactUserQuotas(user)}
+	}
+	return rows
+}
+
 func GetAllUsers(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	sortOptions := model.NewUserSortOptions(c.Query("sort_by"), c.Query("sort_order"))
@@ -370,7 +401,7 @@ func GetAllUsers(c *gin.Context) {
 	}
 
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(users)
+	pageInfo.SetItems(adminUserRows(users))
 
 	common.ApiSuccess(c, pageInfo)
 	return
@@ -400,7 +431,7 @@ func SearchUsers(c *gin.Context) {
 	}
 
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(users)
+	pageInfo.SetItems(adminUserRows(users))
 	common.ApiSuccess(c, pageInfo)
 	return
 }
@@ -411,6 +442,7 @@ func canManageTargetRole(myRole int, targetRole int) bool {
 
 type userDetailsResponse struct {
 	*model.User
+	userQuotaStrings
 	FreeUsageLimit     int  `json:"free_usage_limit"`
 	FreeUsageUsed      int  `json:"free_usage_used"`
 	FreeUsageRemaining int  `json:"free_usage_remaining"`
@@ -450,6 +482,7 @@ func GetUser(c *gin.Context) {
 		"message": "",
 		"data": &userDetailsResponse{
 			User:               user,
+			userQuotaStrings:   exactUserQuotas(user),
 			FreeUsageLimit:     promotionUsage.Limit,
 			FreeUsageUsed:      promotionUsage.Used,
 			FreeUsageRemaining: promotionUsage.Remaining,
@@ -778,6 +811,7 @@ func GetSelf(c *gin.Context) {
 // administrator-only remarks.
 func buildSelfUserData(user *model.User) map[string]any {
 	userSetting := user.GetSetting()
+	exact := exactUserQuotas(user)
 	permissions := calculateUserPermissions(user.Role)
 	permissions["admin_permissions"] = authz.Capabilities(user.Id, user.Role)
 	return map[string]any{
@@ -808,6 +842,11 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"stripe_customer":   user.StripeCustomer,
 		"sidebar_modules":   userSetting.SidebarModules, // 正确提取sidebar_modules字段
 		"permissions":       permissions,
+
+		"quota_exact":             exact.QuotaExact,
+		"used_quota_exact":        exact.UsedQuotaExact,
+		"aff_quota_exact":         exact.AffQuotaExact,
+		"aff_history_quota_exact": exact.AffHistoryQuotaExact,
 	}
 }
 

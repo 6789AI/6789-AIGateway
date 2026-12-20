@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ChevronDown } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { DataTableRowActionMenu } from '@/components/data-table'
@@ -185,7 +185,6 @@ function PricingRuleCard(
 ) {
   const { t, i18n } = useTranslation()
   const node = props.node
-  const [open, setOpen] = useState(props.first)
   const tier = node.kind === 'tier' ? node : node.yes
   const [cacheMode, setCacheMode] = useState(() =>
     getCachePricingMode(
@@ -232,9 +231,12 @@ function PricingRuleCard(
   const hasIssues = props.issues.some((issue) =>
     ids.has(issue.id.split(':')[0])
   )
-  useEffect(() => {
+  const [open, setOpen] = useState(props.first || hasIssues)
+  const [hadIssues, setHadIssues] = useState(hasIssues)
+  if (hadIssues !== hasIssues) {
+    setHadIssues(hasIssues)
     if (hasIssues) setOpen(true)
-  }, [hasIssues])
+  }
 
   return (
     <Collapsible

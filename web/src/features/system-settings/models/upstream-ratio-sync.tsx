@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckSquare, RefreshCcw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -37,7 +37,11 @@ import {
   getSitePricingCurrency,
   isValidPricingCurrency,
 } from '@/features/model-pricing/currency'
-import { applyPriceSyncSelections } from '@/features/model-pricing/pricing'
+import {
+  applyPriceSyncSelections,
+  pricingSyncValues,
+  pricingValuesByModel,
+} from '@/features/model-pricing/pricing'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   requireServerSuccess,
@@ -66,6 +70,7 @@ import {
   OFFICIAL_CHANNEL_ID,
   OPENROUTER_CHANNEL_TYPE,
   OPENROUTER_ENDPOINT,
+  RATIO_TYPE_OPTIONS,
 } from './constants'
 import { PriceAdjustmentSelect } from './price-adjustment-select'
 import {
@@ -73,10 +78,16 @@ import {
   type PriceAdjustment,
 } from './upstream-price-adjustment'
 import {
+  selectedPriceValues,
+  togglePriceField,
+  type PriceSource,
+} from './upstream-price-fields'
+import {
   describeSyncPrice,
   getSyncExpressionPricing,
   getUpstreamDisplayName,
   type PricingSourceSelection,
+  type SelectPriceField,
 } from './upstream-ratio-sync-helpers'
 import { UpstreamRatioSyncTable } from './upstream-ratio-sync-table'
 
@@ -108,13 +119,13 @@ export function UpstreamRatioSync() {
   const [channelDialogOpen, setChannelDialogOpen] = useState(false)
   const [conflictDialogOpen, setConflictDialogOpen] = useState(false)
   const [selectedChannelIds, setSelectedChannelIds] = useState<number[]>([])
-  const [channelEndpoints, setChannelEndpoints] = useState<
+  const [customEndpoints, setChannelEndpoints] = useState<
     Record<number, string>
   >({})
   const [differences, setDifferences] = useState<DifferencesMap>({})
   const [prices, setPrices] = useState<PricingSyncModels>({})
   const [selections, setSelections] = useState<
-    Record<string, { source: string; adjustment: PriceAdjustment }>
+    Record<string, { source: PriceSource; adjustment: PriceAdjustment }>
   >({})
   const selectedSources = useMemo(
     () =>
@@ -144,23 +155,20 @@ export function UpstreamRatioSync() {
     enabled: channelDialogOpen,
   })
   const channels = useMemo(() => channelsData?.data ?? [], [channelsData?.data])
-  useEffect(() => {
-    if (!channels.length) return
-    setChannelEndpoints((previous) => {
-      const next = { ...previous }
-      for (const channel of channels) {
-        next[channel.id] ??= getDefaultEndpointForChannel(channel)
-      }
-      return next
-    })
-  }, [channels])
+  const channelEndpoints = useMemo(() => {
+    const endpoints = { ...customEndpoints }
+    for (const channel of channels) {
+      endpoints[channel.id] ??= getDefaultEndpointForChannel(channel)
+    }
+    return endpoints
+  }, [channels, customEndpoints])
   const adjustedPrices = useMemo(
     () =>
       Object.fromEntries(
         Object.entries(selections).map(([model, entry]) => [
           model,
           adjustSyncPrice(
-            prices[model]?.upstreams[entry.source] ?? {},
+            selectedPriceValues(prices[model].upstreams, entry.source),
             entry.adjustment,
             rate
           ),
@@ -278,7 +286,12 @@ export function UpstreamRatioSync() {
     syncMutation.reset()
     try {
       setPricingBaseline(await getModelPricing())
-      fetchMutation.mutate({ upstreams, timeout: 10, include_unchanged: true })
+      fetchMutation.mutate({
+        upstreams,
+        timeout: 10,
+        include_unchanged: true,
+        include_fields: true,
+      })
     } catch (error) {
       handleServerError(error, t('Failed to load model pricing'))
     } finally {
@@ -293,6 +306,30 @@ export function UpstreamRatioSync() {
           if (!prices[entry.model]?.upstreams[entry.source]) continue
           if (next[entry.model]?.source === entry.source) continue
           next[entry.model] = { source: entry.source, adjustment: 'keep' }
+        }
+        return next
+      })
+    },
+    [prices]
+  )
+  const handleSelectField: SelectPriceField = useCallback(
+    (model, source, field, checked) => {
+      setSelections((previous) => {
+        const next = { ...previous }
+        const fields = togglePriceField(
+          prices[model].upstreams,
+          previous[model]?.source,
+          source,
+          field,
+          checked
+        )
+        if (Object.keys(fields).length) {
+          next[model] = {
+            source: fields,
+            adjustment: previous[model]?.adjustment ?? 'keep',
+          }
+        } else {
+          delete next[model]
         }
         return next
       })
@@ -320,43 +357,63 @@ export function UpstreamRatioSync() {
   )
   const handleApplySync = () => {
     if (!pricingBaseline || hasAdjustmentErrors) return
-    const resolutions: Record<string, PricingSyncValues> = {}
-    const conflicts: ConflictItem[] = []
+    const selectedValues: Record<string, PricingSyncValues> =
+      Object.create(null)
+    const fieldSelections = new Set<string>()
     for (const [model, entry] of Object.entries(selections)) {
       const selected = adjustedPrices[model]?.values
-      const row = prices[model]
-      if (!row || !selected) return
-      resolutions[model] = selected
-      let adjustment = t('Keep source price')
-      if (entry.adjustment === 'divide') {
-        adjustment = t('Divide by exchange rate (÷ {{rate}})', {
-          rate: String(rate),
-        })
-      }
-      if (entry.adjustment === 'multiply') {
-        adjustment = t('Multiply by exchange rate (× {{rate}})', {
-          rate: String(rate),
-        })
-      }
-      conflicts.push({
-        model,
-        channel: getUpstreamDisplayName(entry.source, t),
-        current: describeSyncPrice(row.current, t),
-        newVal: describeSyncPrice(selected, t),
-        adjustment,
-        siteVal:
-          isValidPricingCurrency(currency) &&
-          (selected.billing_mode !== 'tiered_expr' ||
-            getSyncExpressionPricing(String(selected.billing_expr), t))
-            ? describeSyncPrice(selected, t, currency)
-            : undefined,
-      })
+      if (!selected) return
+      selectedValues[model] = selected
+      if (typeof entry.source !== 'string') fieldSelections.add(model)
     }
     try {
       const after = applyPriceSyncSelections(
         pricingBaseline.options,
-        resolutions
+        selectedValues,
+        fieldSelections
       )
+      const finalValues = pricingValuesByModel(after)
+      const resolutions: Record<string, PricingSyncValues> = Object.create(null)
+      const conflicts: ConflictItem[] = []
+      for (const [model, entry] of Object.entries(selections)) {
+        const row = prices[model]
+        const selected = pricingSyncValues(finalValues.get(model) ?? {})
+        resolutions[model] = selected
+        const selection = entry.source
+        const channel =
+          typeof selection === 'string'
+            ? getUpstreamDisplayName(selection, t)
+            : RATIO_TYPE_OPTIONS.flatMap(({ value, label }) => {
+                const source = selection[value]
+                return source
+                  ? [`${t(label)} · ${getUpstreamDisplayName(source, t)}`]
+                  : []
+              }).join('\n')
+        let adjustment = t('Keep source price')
+        if (entry.adjustment === 'divide') {
+          adjustment = t('Divide by exchange rate (÷ {{rate}})', {
+            rate: String(rate),
+          })
+        }
+        if (entry.adjustment === 'multiply') {
+          adjustment = t('Multiply by exchange rate (× {{rate}})', {
+            rate: String(rate),
+          })
+        }
+        conflicts.push({
+          model,
+          channel,
+          current: describeSyncPrice(row.current, t),
+          newVal: describeSyncPrice(selected, t),
+          adjustment,
+          siteVal:
+            isValidPricingCurrency(currency) &&
+            (selected.billing_mode !== 'tiered_expr' ||
+              getSyncExpressionPricing(String(selected.billing_expr), t))
+              ? describeSyncPrice(selected, t, currency)
+              : undefined,
+        })
+      }
       // Freeze the exact save payload and its preview together. Changes to the
       // site exchange rate while this dialog is open cannot change the charge.
       setPreview({
@@ -441,6 +498,7 @@ export function UpstreamRatioSync() {
             isDisabled={isLoading}
             isSyncing={fetchMutation.isPending || loadingBaseline}
             onSelectPrices={handleSelectPrices}
+            onSelectField={handleSelectField}
             onUnselectPrices={handleUnselectPrices}
           />
         )}

@@ -17,10 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useRef } from 'react'
 import { toast } from 'sonner'
 
 import { handleServerError } from '@/lib/handle-server-error'
+import { createServerError } from '@/lib/server-error-message'
 
 import {
   calculateAmount,
@@ -59,11 +60,16 @@ const defaultPaymentAmountCalculators: PaymentAmountCalculators = {
   waffoPancake: calculateWaffoPancakeAmount,
 }
 
-export async function requestPaymentAmount(
+interface PaymentQuote {
+  amount: number
+  creditedQuota?: number
+}
+
+export async function requestPaymentQuote(
   topupAmount: number,
   paymentType: string,
   calculators: PaymentAmountCalculators = defaultPaymentAmountCalculators
-): Promise<number> {
+): Promise<PaymentQuote> {
   let calculator = calculators.regular
   if (isStripePayment(paymentType)) {
     calculator = calculators.stripe
@@ -74,34 +80,49 @@ export async function requestPaymentAmount(
   }
 
   const response = await calculator({ amount: topupAmount })
-  if (!isApiSuccess(response) || !response.data) {
-    return 0
+  if (!isApiSuccess(response)) {
+    throw createServerError(response)
   }
-
-  return Number.parseFloat(response.data)
+  const amount = Number(response.data)
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error(i18next.t('Payment request failed'))
+  }
+  return { amount, creditedQuota: response.credited_quota }
 }
 
 export function usePayment() {
-  const [amount, setAmount] = useState<number>(0)
+  const [quote, setQuote] = useState<PaymentQuote>()
   const [calculating, setCalculating] = useState(false)
   const [processing, setProcessing] = useState(false)
 
-  // Calculate payment amount
+  // An older preview must never overwrite a newer quote or open confirmation.
+  const lastQuote = useRef(0)
   const calculatePaymentAmount = useCallback(
-    async (topupAmount: number, paymentType: string) => {
+    async (
+      topupAmount: number,
+      paymentType: string,
+      options?: { confirm: boolean }
+    ) => {
+      const request = ++lastQuote.current
+      setQuote(undefined)
+      if (!Number.isSafeInteger(topupAmount) || topupAmount <= 0) {
+        setCalculating(false)
+        return 0
+      }
       try {
         setCalculating(true)
-        const calculatedAmount = await requestPaymentAmount(
-          topupAmount,
-          paymentType
-        )
-        setAmount(calculatedAmount)
-        return calculatedAmount
-      } catch {
-        setAmount(0)
+        const result = await requestPaymentQuote(topupAmount, paymentType)
+        if (request !== lastQuote.current) return 0
+        setQuote(result)
+        return result.amount
+      } catch (error) {
+        if (request !== lastQuote.current) return 0
+        if (options?.confirm) {
+          handleServerError(error, i18next.t('Payment request failed'))
+        }
         return 0
       } finally {
-        setCalculating(false)
+        if (request === lastQuote.current) setCalculating(false)
       }
     },
     []
@@ -160,11 +181,11 @@ export function usePayment() {
   )
 
   return {
-    amount,
+    amount: quote?.amount ?? 0,
+    creditedQuota: quote?.creditedQuota,
     calculating,
     processing,
     calculatePaymentAmount,
     processPayment,
-    setAmount,
   }
 }

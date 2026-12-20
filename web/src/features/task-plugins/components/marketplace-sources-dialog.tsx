@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, Trash2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -68,15 +68,18 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
     enabled: props.open,
   })
 
-  // The dialog edits a local copy so a half-typed row is never pushed to the
-  // server; it is re-seeded whenever the dialog opens with fresh server data.
-  useEffect(() => {
-    if (props.open && sourcesQuery.data) {
-      setDraft(
-        sourcesQuery.data.map((source) => ({ ...source, rowId: makeRowId() }))
-      )
-    }
-  }, [props.open, sourcesQuery.data])
+  // Keep local edits until the server supplies new rows or the dialog closes.
+  const sources = props.open ? sourcesQuery.data : undefined
+  const [draftSource, setDraftSource] = useState<MarketplaceSource[]>()
+  if (draftSource !== sources) {
+    setDraftSource(sources)
+    setDraft(
+      (sources ?? []).map((source, index) => ({
+        ...source,
+        rowId: `saved-${index}`,
+      }))
+    )
+  }
 
   const saveMutation = useMutation({
     mutationFn: updateMarketplaceSources,
@@ -174,12 +177,10 @@ export function MarketplaceSourcesDialog(props: MarketplaceSourcesDialogProps) {
           ))}
           <Button
             variant='outline'
-            onClick={() =>
-              setDraft((rows) => [
-                ...rows,
-                { name: '', index_url: '', rowId: makeRowId() },
-              ])
-            }
+            onClick={() => {
+              const row = { name: '', index_url: '', rowId: makeRowId() }
+              setDraft((rows) => [...rows, row])
+            }}
           >
             <Plus />
             {t('Add source')}

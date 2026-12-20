@@ -71,7 +71,7 @@ func grantAffiliateRewardTx(tx *gorm.DB, inviteeId int, sourceType string, sourc
 		Mul(decimal.NewFromInt(basisPoints)).
 		Div(decimal.NewFromInt(10_000)).
 		Floor()
-	rewardQuota, clamp := common.WalletQuotaFromDecimalStrict(rewardDecimal)
+	rewardQuota, clamp := common.TopUpQuotaFromDecimalStrict(rewardDecimal)
 	if clamp != nil {
 		return 0, fmt.Errorf("affiliate rebate quota is out of range: %w", clamp)
 	}
@@ -80,7 +80,7 @@ func grantAffiliateRewardTx(tx *gorm.DB, inviteeId int, sourceType string, sourc
 		rewardQuota = 1
 	}
 
-	result := tx.Model(&User{}).Where("id = ? AND aff_quota <= ? AND aff_history <= ?", invitee.InviterId, common.MaxWalletQuota-rewardQuota, common.MaxWalletQuota-rewardQuota).Updates(map[string]any{
+	result := tx.Model(&User{}).Where("id = ? AND aff_quota <= ? AND aff_history <= ?", invitee.InviterId, common.MaxWalletBalance-rewardQuota, common.MaxWalletBalance-rewardQuota).Updates(map[string]any{
 		"aff_quota":   gorm.Expr("aff_quota + ?", rewardQuota),
 		"aff_history": gorm.Expr("aff_history + ?", rewardQuota),
 	})

@@ -34,7 +34,12 @@ const (
 	SubscriptionResetCustom  = "custom"
 )
 
+// A paid order over the purchase limit needs reconciliation, not expiration
+// or a new grant on the next provider notification.
+const SubscriptionOrderPaymentReview = "payment_review"
+
 var (
+	errSubscriptionPurchaseLimit      = common.NewMessage("Purchase limit for this plan has been reached")
 	ErrSubscriptionOrderNotFound      = errors.New("subscription order not found")
 	ErrSubscriptionOrderStatusInvalid = errors.New("subscription order status invalid")
 )
@@ -512,10 +517,10 @@ func CreateUserSubscriptionFromPlanTx(tx *gorm.DB, userId int, plan *Subscriptio
 			return nil, err
 		}
 		if count >= int64(plan.MaxPurchasePerUser) {
-			return nil, common.NewMessage("Purchase limit for this plan has been reached")
+			return nil, errSubscriptionPurchaseLimit
 		}
 	}
-	nowUnix := GetDBTimestamp()
+	nowUnix := getDBTimestampTx(tx)
 	now := time.Unix(nowUnix, 0)
 	endUnix, err := calcPlanEndTime(now, plan)
 	if err != nil {
@@ -580,6 +585,14 @@ func refreshSubscriptionUserGroupCache(userId int, operation string) {
 // expectedPaymentProvider guards against cross-gateway callback attacks (empty skips the check).
 // actualPaymentMethod updates the order's PaymentMethod to reflect the real payment type used (empty skips update).
 func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedPaymentProvider string, actualPaymentMethod string) error {
+	return completeSubscriptionOrder(tradeNo, providerPayload, expectedPaymentProvider, actualPaymentMethod, nil)
+}
+
+func CompleteEpaySubscriptionOrder(tradeNo, providerPayload, actualPaymentMethod, reported string) error {
+	return completeSubscriptionOrder(tradeNo, providerPayload, PaymentProviderEpay, actualPaymentMethod, &reported)
+}
+
+func completeSubscriptionOrder(tradeNo, providerPayload, expectedPaymentProvider, actualPaymentMethod string, reported *string) error {
 	if tradeNo == "" {
 		return errors.New("tradeNo is empty")
 	}
@@ -587,6 +600,7 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 		refCol = `"trade_no"`
 	}
+	var reviewRequired bool
 	var logUserId int
 	var logPlanTitle string
 	var logMoney float64
@@ -600,42 +614,60 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 		if expectedPaymentProvider != "" && order.PaymentProvider != expectedPaymentProvider {
 			return ErrPaymentMethodMismatch
 		}
+		if reported != nil && !epayAmountMatches(order.Money, *reported) {
+			return ErrPaymentAmountMismatch
+		}
 		if order.Status == common.TopUpStatusSuccess {
 			return nil
+		}
+		if order.Status == SubscriptionOrderPaymentReview {
+			return errSubscriptionPurchaseLimit
 		}
 		if order.Status != common.TopUpStatusPending {
 			return ErrSubscriptionOrderStatusInvalid
 		}
-		plan, err := GetSubscriptionPlanById(order.PlanId)
-		if err != nil {
-			return err
-		}
-		if !plan.Enabled {
-			// still allow completion for already purchased orders
-		}
-		// 锁定用户行：并发完成同一用户的不同订单（包括多实例部署下）时，
-		// 使 CreateUserSubscriptionFromPlanTx 的 MaxPurchasePerUser 检查按用户串行。
+		// Lock before the first consistent read. A cold plan lookup before this
+		// lock would pin a stale purchase count under MySQL REPEATABLE READ.
 		var userRow User
 		if err := lockForUpdate(tx).Select("id").Where("id = ?", order.UserId).First(&userRow).Error; err != nil {
 			return err
 		}
+		// Existing paid orders remain valid if the plan was disabled.
+		plan, err := getSubscriptionPlanByIdTx(tx, order.PlanId)
+		if err != nil {
+			return err
+		}
 		subscription, err := CreateUserSubscriptionFromPlanTx(tx, order.UserId, plan, "order")
+		if errors.Is(err, errSubscriptionPurchaseLimit) {
+			// Commit this marker under the same order lock. Returning the business
+			// error inside the transaction would silently lose the paid-order state.
+			reviewRequired = true
+			order.Status = SubscriptionOrderPaymentReview
+			if providerPayload != "" {
+				order.ProviderPayload = providerPayload
+			}
+			if actualPaymentMethod != "" {
+				order.PaymentMethod = actualPaymentMethod
+			}
+			return tx.Save(&order).Error
+		}
 		if err != nil {
 			return err
 		}
 		if subscription.PrevUserGroup != "" {
 			upgradeGroup = strings.TrimSpace(subscription.UpgradeGroup)
 		}
-		if err := upsertSubscriptionTopUpTx(tx, &order); err != nil {
-			return err
-		}
 		order.Status = common.TopUpStatusSuccess
 		order.CompleteTime = common.GetTimestamp()
 		if providerPayload != "" {
 			order.ProviderPayload = providerPayload
 		}
-		if actualPaymentMethod != "" && order.PaymentMethod != actualPaymentMethod {
+		requestedMethod := order.PaymentMethod
+		if actualPaymentMethod != "" {
 			order.PaymentMethod = actualPaymentMethod
+		}
+		if err := upsertSubscriptionTopUpTx(tx, &order, requestedMethod); err != nil {
+			return err
 		}
 		if err := tx.Save(&order).Error; err != nil {
 			return err
@@ -648,6 +680,9 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 	})
 	if err != nil {
 		return err
+	}
+	if reviewRequired {
+		return errSubscriptionPurchaseLimit
 	}
 	if upgradeGroup != "" && logUserId > 0 {
 		refreshSubscriptionUserGroupCache(logUserId, common.LogText("subscription payment completion"))
@@ -662,39 +697,36 @@ func CompleteSubscriptionOrder(tradeNo string, providerPayload string, expectedP
 	return nil
 }
 
-func upsertSubscriptionTopUpTx(tx *gorm.DB, order *SubscriptionOrder) error {
+func upsertSubscriptionTopUpTx(tx *gorm.DB, order *SubscriptionOrder, requestedMethod string) error {
 	if tx == nil || order == nil {
 		return errors.New("invalid subscription order")
 	}
-	now := common.GetTimestamp()
 	var topup TopUp
-	if err := tx.Where("trade_no = ?", order.TradeNo).First(&topup).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			topup = TopUp{
-				UserId:        order.UserId,
-				Amount:        0,
-				Money:         order.Money,
-				TradeNo:       order.TradeNo,
-				PaymentMethod: order.PaymentMethod,
-				CreateTime:    order.CreateTime,
-				CompleteTime:  now,
-				Status:        common.TopUpStatusSuccess,
-			}
-			return tx.Create(&topup).Error
-		}
+	err := lockForUpdate(tx).Where("trade_no = ?", order.TradeNo).First(&topup).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		topup = TopUp{UserId: order.UserId, TradeNo: order.TradeNo}
+	} else if err != nil {
 		return err
 	}
-	topup.Money = order.Money
-	if topup.PaymentMethod == "" {
-		topup.PaymentMethod = order.PaymentMethod
-	} else if topup.PaymentMethod != order.PaymentMethod {
+	// A subscription receipt records money paid but never credits wallet quota.
+	if topup.UserId != order.UserId || topup.Amount != 0 {
 		return ErrPaymentMethodMismatch
 	}
+	if topup.PaymentProvider != "" && topup.PaymentProvider != order.PaymentProvider {
+		return ErrPaymentMethodMismatch
+	}
+	// A pending receipt can still hold the method requested at checkout.
+	if topup.PaymentMethod != "" && topup.PaymentMethod != requestedMethod && topup.PaymentMethod != order.PaymentMethod {
+		return ErrPaymentMethodMismatch
+	}
+	topup.PaymentProvider = order.PaymentProvider
+	topup.PaymentMethod = order.PaymentMethod
+	topup.Money = order.Money
 	if topup.CreateTime == 0 {
 		topup.CreateTime = order.CreateTime
 	}
-	topup.CompleteTime = now
-	topup.Status = common.TopUpStatusSuccess
+	topup.CompleteTime = order.CompleteTime
+	topup.Status = order.Status
 	return tx.Save(&topup).Error
 }
 
@@ -779,6 +811,12 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 	var chargedQuota int
 	var upgradeGroup string
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		// Lock before the first consistent read. A cold plan lookup before this
+		// lock would pin a stale purchase count under MySQL REPEATABLE READ.
+		var user User
+		if err := lockForUpdate(tx).Select("id").Where("id = ?", userId).First(&user).Error; err != nil {
+			return err
+		}
 		plan, err := getSubscriptionPlanByIdTx(tx, planId)
 		if err != nil {
 			return err
@@ -797,18 +835,13 @@ func PurchaseSubscriptionWithBalance(userId int, planId int) error {
 		if err != nil {
 			return err
 		}
-
-		var user User
-		if err := lockForUpdate(tx).Where("id = ?", userId).First(&user).Error; err != nil {
-			return err
-		}
-		if requiredQuota > 0 && user.Quota < requiredQuota {
-			return common.NewMessage("Insufficient balance")
-		}
 		if requiredQuota > 0 {
-			if err := tx.Model(&User{}).Where("id = ?", userId).
-				Update("quota", gorm.Expr("quota - ?", requiredQuota)).Error; err != nil {
+			reserved, err := reserveUserQuotaDB(tx, userId, requiredQuota)
+			if err != nil {
 				return err
+			}
+			if !reserved {
+				return common.NewMessage("Insufficient balance")
 			}
 		}
 
@@ -1435,7 +1468,7 @@ func RefundSubscriptionPreConsume(requestId string) error {
 			record.Status = "refunded"
 			return tx.Save(&record).Error
 		}
-		if err := PostConsumeUserSubscriptionDelta(record.UserSubscriptionId, -record.PreConsumed); err != nil {
+		if err := postConsumeUserSubscriptionDeltaTx(tx, record.UserSubscriptionId, -record.PreConsumed); err != nil {
 			return err
 		}
 		record.Status = "refunded"
@@ -1534,19 +1567,23 @@ func PostConsumeUserSubscriptionDelta(userSubscriptionId int, delta int64) error
 		return nil
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
-		var sub UserSubscription
-		if err := lockForUpdate(tx).
-			Where("id = ?", userSubscriptionId).
-			First(&sub).Error; err != nil {
-			return err
-		}
-		newUsed := max(sub.AmountUsed+delta, 0)
-		if sub.AmountTotal > 0 && newUsed > sub.AmountTotal {
-			return fmt.Errorf("subscription used exceeds total, used=%d total=%d", newUsed, sub.AmountTotal)
-		}
-		sub.AmountUsed = newUsed
-		return tx.Save(&sub).Error
+		return postConsumeUserSubscriptionDeltaTx(tx, userSubscriptionId, delta)
 	})
+}
+
+func postConsumeUserSubscriptionDeltaTx(tx *gorm.DB, userSubscriptionId int, delta int64) error {
+	var sub UserSubscription
+	if err := lockForUpdate(tx).
+		Where("id = ?", userSubscriptionId).
+		First(&sub).Error; err != nil {
+		return err
+	}
+	newUsed := max(sub.AmountUsed+delta, 0)
+	if sub.AmountTotal > 0 && newUsed > sub.AmountTotal {
+		return fmt.Errorf("subscription used exceeds total, used=%d total=%d", newUsed, sub.AmountTotal)
+	}
+	sub.AmountUsed = newUsed
+	return tx.Save(&sub).Error
 }
 
 // SettleUserSubscriptionDelta applies a post-request settlement delta and
@@ -1563,30 +1600,37 @@ func SettleUserSubscriptionDelta(userSubscriptionId int, delta int64) (applied i
 		return 0, nil
 	}
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		var sub UserSubscription
-		if err := lockForUpdate(tx).
-			Where("id = ?", userSubscriptionId).
-			First(&sub).Error; err != nil {
-			return err
-		}
-		charge := delta
-		if charge > 0 {
-			limit := int64(math.MaxInt64)
-			if sub.AmountTotal > 0 {
-				limit = sub.AmountTotal
-			}
-			charge = min(charge, max(limit-max(sub.AmountUsed, 0), 0))
-		}
-		newUsed := max(sub.AmountUsed+charge, 0)
-		applied = newUsed - sub.AmountUsed
-		sub.AmountUsed = newUsed
-		return tx.Save(&sub).Error
+		applied, err = settleUserSubscriptionDeltaTx(tx, userSubscriptionId, delta)
+		return err
 	})
 	if err != nil {
 		return 0, err
 	}
+	logUncoveredSubscriptionQuota(userSubscriptionId, delta, applied)
+	return applied, nil
+}
+
+func settleUserSubscriptionDeltaTx(tx *gorm.DB, userSubscriptionId int, delta int64) (int64, error) {
+	var sub UserSubscription
+	if err := lockForUpdate(tx).Where("id = ?", userSubscriptionId).First(&sub).Error; err != nil {
+		return 0, err
+	}
+	charge := delta
+	if charge > 0 {
+		limit := int64(math.MaxInt64)
+		if sub.AmountTotal > 0 {
+			limit = sub.AmountTotal
+		}
+		charge = min(charge, max(limit-max(sub.AmountUsed, 0), 0))
+	}
+	newUsed := max(sub.AmountUsed+charge, 0)
+	applied := newUsed - sub.AmountUsed
+	sub.AmountUsed = newUsed
+	return applied, tx.Save(&sub).Error
+}
+
+func logUncoveredSubscriptionQuota(userSubscriptionId int, delta, applied int64) {
 	if delta > 0 && applied < delta {
 		common.SysLog(common.LogText("subscription %d exhausted at settlement, %d quota of the final delta uncovered", userSubscriptionId, delta-applied))
 	}
-	return applied, nil
 }

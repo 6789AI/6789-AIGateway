@@ -291,3 +291,76 @@ func TestManualCompleteTopUpHonorsPerOrderRebateChoice(t *testing.T) {
 	assert.Equal(t, 100, updatedInviter.AffQuota)
 	assert.Equal(t, 100, updatedInviter.AffHistoryQuota)
 }
+
+func TestLegacyWalletCreditAndRebateLimit(t *testing.T) {
+	truncateTables(t)
+	enableAffiliateRebateForTest(t, 1000)
+	previousUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 500_000
+	t.Cleanup(func() { common.QuotaPerUnit = previousUnit })
+
+	inviter := User{Username: "limit-inviter", AffCode: "limit-inviter", Status: common.UserStatusEnabled, AffHistoryQuota: common.MaxWalletBalance - 49_999}
+	require.NoError(t, DB.Create(&inviter).Error)
+	buyer := User{Username: "limit-buyer", AffCode: "limit-buyer", Status: common.UserStatusEnabled, InviterId: inviter.Id}
+	require.NoError(t, DB.Create(&buyer).Error)
+	orders := []TopUp{
+		{TradeNo: "too-large", Amount: 5000, UserId: buyer.Id, PaymentProvider: PaymentProviderEpay, Status: common.TopUpStatusPending},
+		{TradeNo: "rebate-limit", Amount: 1, UserId: buyer.Id, PaymentProvider: PaymentProviderEpay, Status: common.TopUpStatusPending},
+	}
+	require.NoError(t, DB.Create(&orders).Error)
+	require.ErrorIs(t, ValidateTopUpQuotaCapacity(buyer.Id, 2_147_483_647), ErrInvalidTopUpQuota)
+	require.ErrorIs(t, ValidateTopUpQuotaCapacity(buyer.Id, 2_500_000_000), ErrInvalidTopUpQuota)
+	_, _, err := CompleteEpayTopUp("too-large", "alipay")
+	require.ErrorIs(t, err, ErrInvalidTopUpQuota)
+	_, err = ManualCompleteTopUp("too-large", "", true)
+	require.ErrorIs(t, err, ErrInvalidTopUpQuota)
+	_, _, err = CompleteEpayTopUp("rebate-limit", "alipay")
+	require.ErrorIs(t, err, ErrWalletQuotaLimitExceeded)
+	var pending, rewards int64
+	require.NoError(t, DB.Model(&TopUp{}).Where("status = ? AND user_id = ?", common.TopUpStatusPending, buyer.Id).Count(&pending).Error)
+	assert.EqualValues(t, 2, pending)
+	require.NoError(t, DB.Model(&AffiliateReward{}).Count(&rewards).Error)
+	assert.Zero(t, rewards)
+	require.NoError(t, DB.First(&buyer, buyer.Id).Error)
+	assert.Zero(t, buyer.Quota)
+
+	require.NoError(t, DB.Model(&inviter).Update("aff_history", common.MaxWalletBalance-50_000).Error)
+	_, credit, err := CompleteEpayTopUp("rebate-limit", "alipay")
+	require.NoError(t, err)
+	assert.Equal(t, 500_000, credit)
+	_, credit, err = CompleteEpayTopUp("rebate-limit", "alipay")
+	require.NoError(t, err)
+	assert.Zero(t, credit)
+	require.NoError(t, DB.First(&inviter, inviter.Id).Error)
+	assert.Equal(t, common.MaxWalletBalance, inviter.AffHistoryQuota)
+	assert.Equal(t, 50_000, inviter.AffQuota)
+}
+
+func TestCheckinWalletLimitAndReservedRefund(t *testing.T) {
+	truncateTables(t)
+	require.NoError(t, DB.AutoMigrate(&Checkin{}))
+	user := insertUserForPaymentGuardTest(t, 4501, common.MaxWalletBalance-10)
+	setting := operation_setting.GetCheckinSetting()
+	previous := *setting
+	t.Cleanup(func() {
+		*setting = previous
+		require.NoError(t, DB.Where("user_id = ?", user.Id).Delete(&Checkin{}).Error)
+	})
+	*setting = operation_setting.CheckinSetting{Enabled: true, MinQuota: 11, MaxQuota: 11}
+	_, err := UserCheckin(user.Id)
+	require.ErrorIs(t, err, ErrTopUpQuotaLimitExceeded)
+	claimed, err := HasCheckedInToday(user.Id)
+	require.NoError(t, err)
+	assert.False(t, claimed)
+	setting.MinQuota, setting.MaxQuota = 10, 10
+	_, err = UserCheckin(user.Id)
+	require.NoError(t, err)
+	require.NoError(t, DB.First(user, user.Id).Error)
+	assert.Equal(t, common.MaxWalletBalance, user.Quota)
+	// A task reserved before the check-in can still return its full hold.
+	require.NoError(t, IncreaseUserQuota(user.Id, common.MaxQuota, true))
+	require.ErrorIs(t, IncreaseUserQuota(user.Id, 1, true), ErrWalletQuotaLimitExceeded)
+	require.NoError(t, DB.First(user, user.Id).Error)
+	assert.Equal(t, common.MaxWalletBalance+common.MaxQuota, user.Quota)
+	require.ErrorIs(t, ValidateTopUpQuotaCapacity(user.Id, 1), ErrTopUpQuotaLimitExceeded)
+}

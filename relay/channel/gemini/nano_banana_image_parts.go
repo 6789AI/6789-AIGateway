@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	_ "image/jpeg"
 	"image/png"
 	"io"
 	"mime/multipart"
@@ -22,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	_ "golang.org/x/image/webp"
 )
 
 type nanoBananaInlineImageBudget int64
@@ -67,7 +69,7 @@ func nanoBananaImageParts(c *gin.Context, request dto.ImageRequest, capabilities
 			return nil, errors.New("Nano Banana 3 hard-mask edits preserve input dimensions and do not accept 4K or 8K output size")
 		}
 		maskSize := len(mask.InlineData.Data)
-		mask.InlineData.Data, err = nanoBananaBinaryMask(mask.InlineData)
+		mask.InlineData.Data, err = nanoBananaBinaryMask(mask.InlineData, images[0].InlineData)
 		if err != nil {
 			return nil, err
 		}
@@ -351,7 +353,7 @@ func nanoBananaImageMIME(mimeType string) string {
 
 // nanoBananaBinaryMask preserves an opaque grayscale Google mask. For OpenAI's
 // alpha mask, only fully transparent pixels become editable white pixels.
-func nanoBananaBinaryMask(inline *dto.GeminiInlineData) (string, error) {
+func nanoBananaBinaryMask(inline, base *dto.GeminiInlineData) (string, error) {
 	if inline.MimeType != "image/png" {
 		return "", errors.New("mask must be a lossless PNG")
 	}
@@ -366,6 +368,17 @@ func nanoBananaBinaryMask(inline *dto.GeminiInlineData) (string, error) {
 	const maxMaskPixels = 2048 * 2048
 	if config.Width < 1 || config.Height < 1 || config.Width > maxMaskPixels/config.Height {
 		return "", errors.New("mask exceeds the 2K pixel limit for Nano Banana 3")
+	}
+	// Read only the base image header. Google resolves file_uri and HEIF/HEIC inputs.
+	if base != nil && base.MimeType != "image/heic" && base.MimeType != "image/heif" {
+		reader := base64.NewDecoder(base64.StdEncoding, strings.NewReader(base.Data))
+		dimensions, _, err := image.DecodeConfig(reader)
+		if err != nil {
+			return "", errors.New("cannot read base image dimensions for Nano Banana 3 hard-mask edit")
+		}
+		if dimensions.Width != config.Width || dimensions.Height != config.Height {
+			return "", fmt.Errorf("mask dimensions must match the base image (mask %dx%d, base %dx%d)", config.Width, config.Height, dimensions.Width, dimensions.Height)
+		}
 	}
 	mask, err := png.Decode(bytes.NewReader(encoded))
 	if err != nil {

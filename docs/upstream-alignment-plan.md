@@ -39,7 +39,7 @@
 
 | 原有数据 | 保留内容 | 合并规则 |
 | --- | --- | --- |
-| `HeaderNavModules` | 内置按钮、`comfyCanvas`、`links[]` 的名称、链接、开关、顺序、颜色，以及定价和排行榜登录要求 | 自定义条目按稳定 key 匹配，禁止用默认列表覆盖 |
+| `HeaderNavModules` | 内置按钮、`links[]` 的名称、链接、开关、顺序、颜色，以及定价和排行榜登录要求 | 自定义条目按稳定 key 匹配，禁止用默认列表覆盖 |
 | `SidebarModulesAdmin` | 四组模块开关、`moduleLabels`、`customLinks`、故障查询、兑换码充值 | 保持原有分组结构，补入新版审计与账号安全入口，只补缺失字段 |
 | `SidebarNavColors`、`users.setting.sidebar_modules` | 路由颜色、用户个人显隐 | 继续叠加站点开关和用户角色。重命名后颜色页、菜单和编辑器显示同一名称 |
 

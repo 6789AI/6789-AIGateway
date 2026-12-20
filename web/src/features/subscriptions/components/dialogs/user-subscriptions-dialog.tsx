@@ -106,8 +106,14 @@ function SubscriptionStatusBadge(props: {
 }
 
 export function UserSubscriptionsDialog(props: Props) {
+  const userId = props.user?.id
+  if (!props.open || !userId) return null
+  return <UserSubscriptionsContent key={userId} {...props} />
+}
+
+function UserSubscriptionsContent(props: Props) {
   const { t } = useTranslation()
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [creating, setCreating] = useState(false)
   const [plans, setPlans] = useState<PlanRecord[]>([])
   const [subs, setSubs] = useState<UserSubscriptionRecord[]>([])
@@ -131,37 +137,34 @@ export function UserSubscriptionsDialog(props: Props) {
     return map
   }, [plans])
 
-  const loadData = useCallback(async () => {
-    if (!props.user?.id) return
-    setLoading(true)
-    try {
-      const [plansRes, subsRes] = await Promise.all([
-        getAdminPlans(),
-        getUserSubscriptions(props.user.id),
-      ])
-      if (plansRes.success) {
-        setPlans(plansRes.data || [])
-      } else {
-        handleServerError(plansRes)
-      }
-      if (subsRes.success) {
-        setSubs(subsRes.data || [])
-      } else {
-        handleServerError(subsRes)
-      }
-    } catch (error) {
-      handleServerError(error, t('Loading failed'))
-    } finally {
-      setLoading(false)
-    }
-  }, [props.user?.id, t])
+  const userId = props.user?.id
+  const loadData = useCallback(() => {
+    if (!userId) return
+    return Promise.all([getAdminPlans(), getUserSubscriptions(userId)])
+      .then(([plansRes, subsRes]) => {
+        if (plansRes.success) {
+          setPlans(plansRes.data || [])
+        } else {
+          handleServerError(plansRes)
+        }
+        if (subsRes.success) {
+          setSubs(subsRes.data || [])
+        } else {
+          handleServerError(subsRes)
+        }
+      })
+      .catch((error) => handleServerError(error, t('Loading failed')))
+      .finally(() => setLoading(false))
+  }, [userId, t])
 
   useEffect(() => {
-    if (props.open && props.user?.id) {
-      setSelectedPlanId('')
-      loadData()
-    }
-  }, [props.open, props.user?.id, loadData])
+    void loadData()
+  }, [loadData])
+
+  const reload = () => {
+    setLoading(true)
+    return loadData()
+  }
 
   const handleCreate = async () => {
     if (!props.user?.id || !selectedPlanId) {
@@ -176,7 +179,7 @@ export function UserSubscriptionsDialog(props: Props) {
       if (res.success) {
         toast.success(getServerMessage(res.data) || t('Added successfully'))
         setSelectedPlanId('')
-        await loadData()
+        await reload()
         props.onSuccess?.()
       } else {
         handleServerError(res)
@@ -195,7 +198,7 @@ export function UserSubscriptionsDialog(props: Props) {
         const res = await invalidateUserSubscription(confirmAction.subId)
         if (res.success) {
           toast.success(getServerMessage(res.data) || t('Has been invalidated'))
-          await loadData()
+          await reload()
           props.onSuccess?.()
         } else {
           handleServerError(res)
@@ -204,7 +207,7 @@ export function UserSubscriptionsDialog(props: Props) {
         const res = await deleteUserSubscription(confirmAction.subId)
         if (res.success) {
           toast.success(t('Deleted'))
-          await loadData()
+          await reload()
           props.onSuccess?.()
         } else {
           handleServerError(res)
@@ -231,7 +234,7 @@ export function UserSubscriptionsDialog(props: Props) {
             count: res.data?.reset_count || 0,
           })
         )
-        await loadData()
+        await reload()
         props.onSuccess?.()
       } else {
         handleServerError(res)

@@ -151,14 +151,14 @@ func TestRedeemCreditsQuotaExactlyOnce(t *testing.T) {
 
 func TestRedeemRejectsWalletOverflow(t *testing.T) {
 	userId, key := setupRedeemFixture(t, 11)
-	require.NoError(t, DB.Model(&User{}).Where("id = ?", userId).Update("quota", common.MaxWalletQuota-10).Error)
+	require.NoError(t, DB.Model(&User{}).Where("id = ?", userId).Update("quota", common.MaxWalletBalance-10).Error)
 
 	_, err := Redeem(key, userId)
 	require.ErrorIs(t, err, ErrRedeemFailed)
 
 	var user User
 	require.NoError(t, DB.First(&user, "id = ?", userId).Error)
-	assert.Equal(t, common.MaxWalletQuota-10, user.Quota)
+	assert.Equal(t, common.MaxWalletBalance-10, user.Quota)
 
 	var redemption Redemption
 	require.NoError(t, DB.First(&redemption, "key = ?", key).Error)

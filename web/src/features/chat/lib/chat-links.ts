@@ -84,6 +84,23 @@ export function detectChatLinkType(url: string): ChatLinkType {
   return 'custom-protocol'
 }
 
+// External chat presets need their own origin for sign-in, storage and media.
+// Never give a scriptable frame access to the gateway's own origin.
+export function chatFrameSandbox(src: string, gatewayOrigin: string): string {
+  const permissions =
+    'allow-scripts allow-forms allow-downloads allow-popups allow-presentation'
+  if (!HTTP_REGEX.test(src)) return permissions
+  try {
+    const target = new URL(src)
+    if (target.origin !== new URL(gatewayOrigin).origin) {
+      return `${permissions} allow-same-origin`
+    }
+  } catch {
+    return permissions
+  }
+  return permissions
+}
+
 export function chatLinkRequiresApiKey(url: string): boolean {
   return (
     url.includes('{key}') ||

@@ -31,7 +31,6 @@ import { useAuthStore } from '@/stores/auth-store'
  * {
  *   home: true,
  *   console: true,
- *   comfyCanvas: true,
  *   pricing: { enabled: true, requireAuth: false },
  *   rankings: { enabled: true, requireAuth: false },
  *   docs: true,

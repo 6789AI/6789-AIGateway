@@ -31,8 +31,8 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
-	if oaiError := responsesResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	if apiErr := openAIResponseError(responsesResponse.GetOpenAIError(), resp.StatusCode); apiErr != nil {
+		return nil, apiErr
 	}
 
 	info.ObserveResponseModel(responsesResponse.Model)
@@ -76,6 +76,8 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	accumulator := service.NewResponsesUsageAccumulator(info)
 
+	var hasOutput bool
+	var quotaErr *types.NewAPIError
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
 		// 检查当前数据是否包含 completed 状态和 usage 信息
@@ -84,6 +86,23 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			logger.LogError(c, common.LogText("failed to unmarshal stream response: %s", err.Error()))
 			sr.Error(err)
 			return
+		}
+		if streamResponse.Delta != "" || streamResponse.Type == dto.ResponsesOutputTypeItemDone ||
+			(streamResponse.Response != nil && len(streamResponse.Response.Output) > 0) {
+			hasOutput = true
+		}
+		if !hasOutput {
+			if quotaErr = helper.StreamQuotaError(c, data); quotaErr != nil {
+				// Once response.created has been sent, finish the stream here.
+				// StreamErrorData skips failures already recorded by sr.Stop.
+				if c.Writer.Written() {
+					if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {
+						sr.Error(err)
+					}
+				}
+				sr.Stop(quotaErr)
+				return
+			}
 		}
 		if streamResponse.Response != nil {
 			data = string(rewriteSGLangResponsesCreatedAt(info, []byte(data), "response.created_at", streamResponse.Response.CreatedAt))
@@ -101,6 +120,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 	info.StreamStatus.RequireTerminal()
+	if quotaErr != nil {
+		return nil, quotaErr
+	}
 	return accumulator.Finish(), nil
 }
 

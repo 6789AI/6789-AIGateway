@@ -1,6 +1,7 @@
 package model
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -121,6 +122,9 @@ func TestCompleteEpayTopUpRollsBackWhenUserDoesNotExist(t *testing.T) {
 
 	_, _, err := CompleteEpayTopUp(topUp.TradeNo, "alipay")
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	completion, err := ManualCompleteTopUp(topUp.TradeNo, "", true)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	assert.Zero(t, completion)
 
 	stored := GetTopUpByTradeNo(topUp.TradeNo)
 	require.NotNil(t, stored)
@@ -181,6 +185,73 @@ func TestCompleteSubscriptionOrder_RejectsMismatchedPaymentProvider(t *testing.T
 
 	topUp := GetTopUpByTradeNo("sub-guard-order")
 	assert.Nil(t, topUp)
+}
+
+func TestCompleteSubscriptionOrder_RecordsActualPaymentOnWalletReceipt(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		name := "new receipt"
+		if existing {
+			name = "pending receipt"
+		}
+		t.Run(name, func(t *testing.T) {
+			truncateTables(t)
+			const trade = "sub-epay-receipt"
+			user := insertUserForPaymentGuardTest(t, 203, 100)
+			plan := insertSubscriptionPlanForPaymentGuardTest(t, 302)
+			insertSubscriptionOrderForPaymentGuardTest(t, trade, user.Id, plan.Id, PaymentProviderEpay)
+			require.NoError(t, DB.Model(&SubscriptionOrder{}).Where("trade_no = ?", trade).Update("payment_method", "alipay").Error)
+			if existing {
+				receipt := &TopUp{TradeNo: trade, UserId: user.Id, PaymentMethod: "alipay", Status: common.TopUpStatusPending}
+				require.NoError(t, receipt.Insert())
+			}
+
+			require.NoError(t, CompleteSubscriptionOrder(trade, "", PaymentProviderEpay, "wxpay"))
+			require.NoError(t, CompleteSubscriptionOrder(trade, "", PaymentProviderEpay, "wxpay"))
+			order := GetSubscriptionOrderByTradeNo(trade)
+			require.NotNil(t, order)
+			receipt := GetTopUpByTradeNo(trade)
+			require.NotNil(t, receipt)
+			assert.Equal(t, common.TopUpStatusSuccess, receipt.Status)
+			assert.Equal(t, PaymentProviderEpay, receipt.PaymentProvider)
+			assert.Equal(t, "wxpay", receipt.PaymentMethod)
+			assert.Equal(t, order.PaymentMethod, receipt.PaymentMethod)
+			assert.Equal(t, order.Money, receipt.Money)
+			assert.Zero(t, receipt.Amount)
+			assert.Equal(t, 100, getUserQuotaForPaymentGuardTest(t, user.Id))
+			assert.EqualValues(t, 1, countUserSubscriptionsForPaymentGuardTest(t, user.Id))
+		})
+	}
+}
+
+func TestCompleteSubscriptionOrder_RejectsConflictingWalletReceipt(t *testing.T) {
+	const userID = 204
+	for _, tc := range []struct {
+		name    string
+		receipt TopUp
+	}{
+		{"different provider", TopUp{UserId: userID, PaymentProvider: PaymentProviderStripe}},
+		{"unrelated method", TopUp{UserId: userID, PaymentMethod: "bank"}},
+		{"different buyer", TopUp{UserId: userID + 1}},
+		{"wallet top-up", TopUp{UserId: userID, Amount: 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncateTables(t)
+			const trade = "sub-receipt-conflict"
+			insertUserForPaymentGuardTest(t, userID, 0)
+			plan := insertSubscriptionPlanForPaymentGuardTest(t, 303)
+			insertSubscriptionOrderForPaymentGuardTest(t, trade, userID, plan.Id, PaymentProviderEpay)
+			tc.receipt.TradeNo = trade
+			tc.receipt.Status = common.TopUpStatusPending
+			require.NoError(t, tc.receipt.Insert())
+
+			require.ErrorIs(t, CompleteSubscriptionOrder(trade, "", PaymentProviderEpay, "wxpay"), ErrPaymentMethodMismatch)
+			order := GetSubscriptionOrderByTradeNo(trade)
+			require.NotNil(t, order)
+			assert.Equal(t, common.TopUpStatusPending, order.Status)
+			assert.Equal(t, common.TopUpStatusPending, getTopUpStatusForPaymentGuardTest(t, trade))
+			assert.Zero(t, countUserSubscriptionsForPaymentGuardTest(t, userID))
+		})
+	}
 }
 
 func TestExpireSubscriptionOrder_RejectsMismatchedPaymentProvider(t *testing.T) {
@@ -248,24 +319,27 @@ func TestRechargeEpayKeepsRedisAndDatabaseCreditInSync(t *testing.T) {
 	common.QuotaPerUnit = 5
 	t.Cleanup(func() { common.QuotaPerUnit = oldQuotaPerUnit })
 
-	user := insertUserForPaymentGuardTest(t, 502, 7)
+	// An odd BIGINT above 2^53 detects float rounding on either side of the cache.
+	const before = 10_000_000_000_000_007
+	user := insertUserForPaymentGuardTest(t, 502, before)
+	require.NoError(t, ValidateTopUpQuotaCapacity(user.Id, 10))
 	require.NoError(t, populateUserCache(*user))
 	order := createEpayTestOrder(t, user.Id, "EPAYTESTREDISSYNC", PaymentProviderEpay, common.TopUpStatusPending)
 
 	alreadyDone, err := RechargeEpay(order.TradeNo, "alipay", "127.0.0.1")
 	require.NoError(t, err)
 	assert.False(t, alreadyDone)
-	assert.Equal(t, 17, getUserQuotaForPaymentGuardTest(t, user.Id))
+	assert.Equal(t, before+10, getUserQuotaForPaymentGuardTest(t, user.Id))
 	cached, err := cacheGetUserBase(user.Id)
 	require.NoError(t, err)
-	assert.Equal(t, 17, cached.Quota)
+	assert.Equal(t, before+10, cached.Quota)
 
 	alreadyDone, err = RechargeEpay(order.TradeNo, "alipay", "127.0.0.1")
 	require.NoError(t, err)
 	assert.True(t, alreadyDone)
 	cached, err = cacheGetUserBase(user.Id)
 	require.NoError(t, err)
-	assert.Equal(t, 17, cached.Quota)
+	assert.Equal(t, before+10, cached.Quota)
 }
 
 func TestRechargeEpayUpdatesPaymentMethodToActual(t *testing.T) {
@@ -346,16 +420,22 @@ func TestRechargeEpayEnforcesFinalWalletQuotaLimit(t *testing.T) {
 		wantStatus   string
 	}{
 		{
-			name:         "allows exact highest representable wallet balance",
-			currentQuota: common.MaxWalletQuota - 1_000_000,
-			wantQuota:    common.MaxWalletQuota,
+			name:         "credit crosses the old single-request ceiling",
+			currentQuota: common.MaxQuota - 1,
+			wantQuota:    common.MaxQuota + 999_999,
+			wantStatus:   common.TopUpStatusSuccess,
+		},
+		{
+			name:         "allows exact funding limit",
+			currentQuota: common.MaxWalletBalance - 1_000_000,
+			wantQuota:    common.MaxWalletBalance,
 			wantStatus:   common.TopUpStatusSuccess,
 		},
 		{
 			name:         "rejects balance above wallet quota domain",
-			currentQuota: common.MaxWalletQuota - 999_999,
+			currentQuota: common.MaxWalletBalance - 999_999,
 			wantErr:      true,
-			wantQuota:    common.MaxWalletQuota - 999_999,
+			wantQuota:    common.MaxWalletBalance - 999_999,
 			wantStatus:   common.TopUpStatusPending,
 		},
 	}
@@ -376,4 +456,124 @@ func TestRechargeEpayEnforcesFinalWalletQuotaLimit(t *testing.T) {
 			assert.Equal(t, tc.wantStatus, getTopUpStatusForPaymentGuardTest(t, order.TradeNo))
 		})
 	}
+}
+
+func TestTopUpReplaySingleCreditBoundary(t *testing.T) {
+	order := TopUp{PaymentProvider: PaymentProviderCreem, Amount: 2_147_483_646}
+	credit, err := topUpQuota(&order)
+	require.NoError(t, err)
+	assert.Equal(t, 2_147_483_646, credit)
+	order.Amount++
+	credit, err = topUpQuota(&order)
+	require.ErrorIs(t, err, ErrInvalidTopUpQuota)
+	assert.Zero(t, credit)
+}
+
+func TestTopUpRechecksCapacityAfterCheckout(t *testing.T) {
+	truncateTables(t)
+	oldUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 500_000
+	t.Cleanup(func() { common.QuotaPerUnit = oldUnit })
+
+	user := insertUserForPaymentGuardTest(t, 507, common.MaxWalletBalance-1_000_000)
+	require.NoError(t, ValidateTopUpQuotaCapacity(user.Id, 1_000_000))
+	first := createEpayTestOrder(t, user.Id, "CHECKOUT-A", PaymentProviderEpay, common.TopUpStatusPending)
+	second := createEpayTestOrder(t, user.Id, "CHECKOUT-B", PaymentProviderEpay, common.TopUpStatusPending)
+	_, credited, err := CompleteEpayTopUp(first.TradeNo, "alipay")
+	require.NoError(t, err)
+	assert.Equal(t, 1_000_000, credited)
+	_, _, err = CompleteEpayTopUp(second.TradeNo, "alipay")
+	require.ErrorIs(t, err, ErrTopUpQuotaLimitExceeded)
+	assert.Equal(t, common.TopUpStatusPending, getTopUpStatusForPaymentGuardTest(t, second.TradeNo))
+	_, credited, err = CompleteEpayTopUp(first.TradeNo, "alipay")
+	require.NoError(t, err)
+	assert.Zero(t, credited)
+	assert.Equal(t, common.MaxWalletBalance, getUserQuotaForPaymentGuardTest(t, user.Id))
+}
+
+func TestLegacyPendingTopUpGuards(t *testing.T) {
+	oldUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 500_000
+	t.Cleanup(func() { common.QuotaPerUnit = oldUnit })
+
+	for _, tc := range []struct {
+		name     string
+		provider string
+		method   string
+		amount   int64
+		finished int64
+		wantErr  error
+	}{
+		{"unattributed", "", "alipay", 2, 0, ErrPaymentMethodMismatch},
+		{"ambiguous units", "", PaymentMethodCreem, 2, 0, ErrPaymentMethodMismatch},
+		{"unknown provider", "unverified", "alipay", 2, 0, ErrPaymentMethodMismatch},
+		{"subscription receipt", PaymentProviderBalance, PaymentMethodBalance, 2, 0, ErrPaymentMethodMismatch},
+		{"pending with completion time", PaymentProviderEpay, "alipay", 2, 100, ErrTopUpStatusInvalid},
+		{"over single credit limit", PaymentProviderEpay, "alipay", 4295, 0, ErrInvalidTopUpQuota},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncateTables(t)
+			enableAffiliateRebateForTest(t, 1000)
+			inviter := User{Username: "legacy-parent", AffCode: "p", Status: common.UserStatusEnabled}
+			require.NoError(t, DB.Create(&inviter).Error)
+			buyer := User{Username: "legacy-buyer", AffCode: "b", Status: common.UserStatusEnabled, InviterId: inviter.Id, Quota: 31}
+			require.NoError(t, DB.Create(&buyer).Error)
+			order := TopUp{
+				UserId: buyer.Id, TradeNo: "legacy-pending", Amount: tc.amount, Money: 10,
+				PaymentProvider: tc.provider, PaymentMethod: tc.method, Status: common.TopUpStatusPending,
+				CompleteTime: tc.finished,
+			}
+			require.NoError(t, order.Insert())
+
+			alreadyDone, err := RechargeEpayCallback(order.TradeNo, "alipay", "", "10.00")
+			assert.ErrorIs(t, err, tc.wantErr)
+			assert.False(t, alreadyDone)
+			result, err := ManualCompleteTopUp(order.TradeNo, "", true)
+			assert.ErrorIs(t, err, tc.wantErr)
+			assert.Zero(t, result)
+			assert.Equal(t, 31, getUserQuotaForPaymentGuardTest(t, buyer.Id))
+			unchanged := GetTopUpByTradeNo(order.TradeNo)
+			require.NotNil(t, unchanged)
+			assert.Equal(t, order, *unchanged)
+			var rewards, logs int64
+			require.NoError(t, DB.Model(&AffiliateReward{}).Count(&rewards).Error)
+			require.NoError(t, DB.Model(&Log{}).Where("type = ?", LogTypeTopup).Count(&logs).Error)
+			assert.Zero(t, rewards)
+			assert.Zero(t, logs)
+		})
+	}
+}
+
+func TestManualTopUpLegacySuccessAndRollback(t *testing.T) {
+	truncateTables(t)
+	oldUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 500_000
+	t.Cleanup(func() { common.QuotaPerUnit = oldUnit })
+	user := insertUserForPaymentGuardTest(t, 508, common.MaxWalletBalance)
+	paid := createEpayTestOrder(t, user.Id, "paid-before-provider", "", common.TopUpStatusSuccess)
+	result, err := ManualCompleteTopUp(paid.TradeNo, "", false)
+	require.NoError(t, err)
+	assert.Zero(t, result)
+
+	pending := createEpayTestOrder(t, user.Id, "wallet-at-limit", PaymentProviderEpay, common.TopUpStatusPending)
+	result, err = ManualCompleteTopUp(pending.TradeNo, "", false)
+	require.ErrorIs(t, err, ErrTopUpQuotaLimitExceeded)
+	assert.Zero(t, result)
+	assert.Equal(t, common.TopUpStatusPending, getTopUpStatusForPaymentGuardTest(t, pending.TradeNo))
+	assert.Equal(t, common.MaxWalletBalance, getUserQuotaForPaymentGuardTest(t, user.Id))
+}
+
+func TestLegacyTopUpInvalidUnitRemainsPending(t *testing.T) {
+	truncateTables(t)
+	oldUnit := common.QuotaPerUnit
+	t.Cleanup(func() { common.QuotaPerUnit = oldUnit })
+	user := insertUserForPaymentGuardTest(t, 509, 10)
+	pending := createEpayTestOrder(t, user.Id, "unusable-unit", PaymentProviderEpay, common.TopUpStatusPending)
+	for _, unit := range []float64{math.NaN(), math.Inf(1), -1, 0} {
+		common.QuotaPerUnit = unit
+		_, err := RechargeEpayCallback(pending.TradeNo, "alipay", "", "10.00")
+		require.ErrorIs(t, err, ErrInvalidTopUpQuota)
+	}
+	assert.Equal(t, common.TopUpStatusPending, getTopUpStatusForPaymentGuardTest(t, pending.TradeNo))
+	assert.Equal(t, 10, getUserQuotaForPaymentGuardTest(t, user.Id))
 }

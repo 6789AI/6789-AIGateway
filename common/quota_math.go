@@ -8,15 +8,23 @@ import (
 )
 
 // Quota conversions are centralized here so every billing path shares one
-// saturation + logging policy. Single-request charges stay bounded to int32;
-// top-ups and wallet-priced purchases use a JavaScript-safe 64-bit domain.
+// saturation + logging policy. Per-operation bounds do not limit the
+// accumulated BIGINT balances in users.quota, aff_quota and aff_history.
 const (
-	MaxQuota       = math.MaxInt32
-	MinQuota       = math.MinInt32
-	MaxWalletQuota = 1<<53 - 1
+	MaxQuota = math.MaxInt32
+	MinQuota = math.MinInt32
+	// Single non-payment wallet operation (e.g. a redemption or check-in).
+	MaxWalletQuota = MaxQuota
+	// Pre-rc.53 settlement treats a single credit equal to MaxQuota as saturated.
+	MaxTopUpQuota = MaxQuota - 1
+	// Keep one maximum reservation refundable after a concurrent credit.
+	// Balance arithmetic must stay integral, including above 2^53.
+	MaxWalletBalance = math.MaxInt64 - MaxQuota
+	// JavaScript-safe API token allowance.
+	MaxSafeQuota = 1<<53 - 1
 )
 
-// ValidateWalletQuota enforces the upper bound shared by wallet mutations.
+// ValidateWalletQuota bounds a single wallet mutation, not the balance.
 // Negative balances remain valid because billing can temporarily overdraw a
 // wallet; callers that accept credits must apply their own positive check.
 func ValidateWalletQuota(quota int) error {
@@ -41,7 +49,7 @@ const (
 // therefore clamped. It is surfaced to billing callers so the event can be
 // recorded on the related consume/task log for admin auditing.
 type QuotaClamp struct {
-	Op       string         `json:"op"`       // "QuotaFromFloat" | "QuotaRound" | "QuotaFromDecimal" | "WalletQuotaFromDecimal"
+	Op       string         `json:"op"`       // Name of the quota conversion that saturated.
 	Kind     QuotaClampKind `json:"kind"`     // "overflow" | "underflow" | "nan"
 	Original float64        `json:"original"` // best-effort pre-clamp value (decimal -> float64 approx)
 	Clamped  int            `json:"clamped"`  // the saturated result actually used
@@ -167,9 +175,22 @@ func QuotaFromDecimalStrict(d decimal.Decimal) (int, error) {
 	return strictQuota(QuotaFromDecimalChecked(d))
 }
 
-// WalletQuotaFromDecimalStrict converts wallet and top-up values within the
-// JavaScript-safe integer range, which is also exactly representable by float64.
+// TopUpQuotaFromDecimalStrict protects order replay through the old
+// settlement path, including rebates computed from those orders.
+func TopUpQuotaFromDecimalStrict(d decimal.Decimal) (int, error) {
+	f, _ := d.Round(0).Float64()
+	return strictQuota(saturateQuotaBounded(f, "TopUpQuotaFromDecimal", MaxTopUpQuota, -MaxTopUpQuota))
+}
+
+// WalletQuotaFromDecimalStrict bounds a single wallet-priced purchase.
 func WalletQuotaFromDecimalStrict(d decimal.Decimal) (int, error) {
 	f, _ := d.Round(0).Float64()
 	return strictQuota(saturateQuotaBounded(f, "WalletQuotaFromDecimal", MaxWalletQuota, -MaxWalletQuota))
+}
+
+// TokenQuotaFromDecimalStrict preserves the API token allowance range
+// independently of the limits on money credited to a user's wallet.
+func TokenQuotaFromDecimalStrict(d decimal.Decimal) (int, error) {
+	f, _ := d.Round(0).Float64()
+	return strictQuota(saturateQuotaBounded(f, "TokenQuotaFromDecimal", MaxSafeQuota, -MaxSafeQuota))
 }

@@ -16,7 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useId, useState, type ComponentProps } from 'react'
+import {
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Input } from '@/components/ui/input'
@@ -79,17 +86,21 @@ export function PricingAmountInput({
   const error = invalid
     ? t('The converted price must be a finite, non-negative number.')
     : ''
+  const inputRef = useRef<HTMLInputElement>(null)
+  useLayoutEffect(() => {
+    inputRef.current?.setCustomValidity(error)
+  }, [error, grouped])
+  useImperativeHandle<HTMLInputElement | null, HTMLInputElement | null>(
+    props.ref,
+    () => inputRef.current
+  )
   const Control = grouped ? InputGroupInput : Input
 
   return (
     <>
       <Control
         {...props}
-        ref={(element) => {
-          element?.setCustomValidity(error)
-          if (typeof props.ref === 'function') return props.ref(element)
-          if (props.ref) props.ref.current = element
-        }}
+        ref={inputRef}
         data-pricing-amount=''
         type='text'
         inputMode='decimal'

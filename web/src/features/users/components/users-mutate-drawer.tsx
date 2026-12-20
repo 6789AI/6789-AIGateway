@@ -31,6 +31,8 @@ import {
   sideDrawerFormClassName,
   sideDrawerHeaderClassName,
 } from '@/components/drawer-layout'
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
 import { PasswordInput } from '@/components/password-input'
 import { PasswordStrength } from '@/components/password-strength'
 import { PermissionMatrix } from '@/components/permission-matrix'
@@ -73,13 +75,13 @@ import {
   normalizeAdminPermissions,
   type AdminPermissionMatrix,
 } from '@/lib/admin-permissions'
-import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
-import { formatQuota, parseQuotaFromDollars } from '@/lib/format'
+import { getCurrencyLabel } from '@/lib/currency'
 import { handleServerError } from '@/lib/handle-server-error'
 import { accountPasswordSchema } from '@/lib/password-policy'
 import { ROLE } from '@/lib/roles'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { formatWalletQuota, walletUnits } from '@/lib/wallet-quota'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -109,12 +111,26 @@ type UsersMutateDrawerProps = {
   currentRow?: User
 }
 
-export function UsersMutateDrawer({
+export function UsersMutateDrawer(props: UsersMutateDrawerProps) {
+  // Every opening owns its form, permissions, and any pending quota confirmation.
+  // Keep the sheet itself mounted so closing it can restore focus.
+  const key = props.open ? (props.currentRow?.id ?? 'create') : 'closed'
+  return (
+    <Sheet open={props.open} onOpenChange={(open) => props.onOpenChange(open)}>
+      <SheetContent className={sideDrawerContentClassName('sm:max-w-[600px]')}>
+        <UserEditor key={key} {...props} />
+      </SheetContent>
+    </Sheet>
+  )
+}
+
+function UserEditor({
   open,
   onOpenChange,
   currentRow,
 }: UsersMutateDrawerProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   const isUpdate = !!currentRow
   const { triggerRefresh, requestVerification } = useUsers()
   const currentUser = useAuthStore((s) => s.auth.user)
@@ -145,45 +161,48 @@ export function UsersMutateDrawer({
     defaultValues: USER_FORM_DEFAULT_VALUES,
   })
 
-  // Load existing data when updating
+  const userId = currentRow?.id
+  const [details, setDetails] = useState<'loading' | 'ready' | 'error'>(
+    'loading'
+  )
+  const canEdit = open && (!isUpdate || details === 'ready')
+
   useEffect(() => {
+    if (!open || userId === undefined || details !== 'loading') return
     let active = true
-    if (open && isUpdate && currentRow) {
-      // For update, fetch fresh data
-      getUser(currentRow.id)
-        .then((result) => {
-          if (!active) return
-          if (result.success && result.data) {
-            loadedPermissions.current = result.data.admin_permissions
-            form.reset(transformUserToFormDefaults(result.data))
-          } else {
-            handleServerError(result, t('Failed to load'))
-          }
-        })
-        .catch((error) => {
-          if (active) handleServerError(error, t('Failed to load'))
-        })
-    } else if (open && !isUpdate) {
-      // For create, reset to defaults
-      form.reset(USER_FORM_DEFAULT_VALUES)
-    }
+    getUser(userId)
+      .then((result) => {
+        if (!active) return
+        if (!result.success || result.data?.id !== userId) {
+          setDetails('error')
+          handleServerError(result, t('Failed to load'))
+          return
+        }
+        loadedPermissions.current = result.data.admin_permissions
+        form.reset(transformUserToFormDefaults(result.data))
+        setDetails('ready')
+      })
+      .catch((error) => {
+        if (!active) return
+        setDetails('error')
+        handleServerError(error, t('Failed to load'))
+      })
     return () => {
       active = false
     }
-  }, [open, isUpdate, currentRow, form, t])
+  }, [open, userId, details, form, t])
 
-  const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = getCurrencyLabel()
-  const tokensOnly = currencyMeta.kind === 'tokens'
 
   const [currentQuotaRaw, selectedRole, primaryGroup] = useWatch({
     control: form.control,
-    name: ['quota_dollars', 'role', 'group'],
+    name: ['quota_units', 'role', 'group'],
   })
   const canEditAdminPermissions = currentUser?.role === ROLE.SUPER_ADMIN
   const targetIsAdmin = (selectedRole ?? currentRow?.role ?? 0) >= ROLE.ADMIN
 
   const onSubmit = async (data: UserFormValues) => {
+    if (!canEdit) return
     if (!isUpdate || data.password) {
       if (!accountPasswordSchema.safeParse(data.password ?? '').success) {
         form.setError('password', {
@@ -271,50 +290,38 @@ export function UsersMutateDrawer({
     }
   }
 
-  const refreshUserData = async () => {
-    if (!currentRow) return
-    try {
-      const result = requireServerSuccess(await getUser(currentRow.id))
-      if (result.success && result.data) {
-        loadedPermissions.current = result.data.admin_permissions
-        form.reset(transformUserToFormDefaults(result.data))
-      }
-      triggerRefresh()
-    } catch (error) {
-      handleServerError(error, t('Failed to load'))
-    }
+  const refreshUserData = () => {
+    setDetails('loading')
+    triggerRefresh()
   }
 
   return (
     <>
-      <Sheet
-        open={open}
-        onOpenChange={(v) => {
-          onOpenChange(v)
-          if (!v) {
-            form.reset()
-          }
-        }}
-      >
-        <SheetContent
-          className={sideDrawerContentClassName('sm:max-w-[600px]')}
-        >
-          <SheetHeader className={sideDrawerHeaderClassName()}>
-            <SheetTitle>
-              {isUpdate ? t('Update') : t('Create')} {t('User')}
-            </SheetTitle>
-            <SheetDescription>
-              {isUpdate
-                ? t('Update the user by providing necessary info.')
-                : t('Add a new user by providing necessary info.')}
-            </SheetDescription>
-          </SheetHeader>
-          <Form {...form}>
-            <form
-              id='user-form'
-              onSubmit={(event) => form.handleSubmit(onSubmit)(event)}
-              className={sideDrawerFormClassName()}
-            >
+      <SheetHeader className={sideDrawerHeaderClassName()}>
+        <SheetTitle>
+          {isUpdate ? t('Update') : t('Create')} {t('User')}
+        </SheetTitle>
+        <SheetDescription>
+          {isUpdate
+            ? t('Update the user by providing necessary info.')
+            : t('Add a new user by providing necessary info.')}
+        </SheetDescription>
+      </SheetHeader>
+      {open && isUpdate && details === 'loading' && <LoadingState />}
+      {open && isUpdate && details === 'error' && (
+        <ErrorState
+          title={t('Failed to load')}
+          onRetry={() => setDetails('loading')}
+        />
+      )}
+      {canEdit && (
+        <Form {...form}>
+          <form
+            id='user-form'
+            onSubmit={(event) => form.handleSubmit(onSubmit)(event)}
+            className={sideDrawerFormClassName()}
+          >
+            <fieldset className='contents' disabled={isSubmitting}>
               {/* Basic Information */}
               <SideDrawerSection>
                 <h3 className='text-sm font-medium'>
@@ -496,7 +503,7 @@ export function UsersMutateDrawer({
 
                   <FormField
                     control={form.control}
-                    name='quota_dollars'
+                    name='quota_units'
                     render={({ field }) => (
                       <FormItem>
                         <FormLabel>
@@ -507,11 +514,9 @@ export function UsersMutateDrawer({
                         <div className='flex gap-2'>
                           <FormControl>
                             <Input
-                              value={
-                                tokensOnly
-                                  ? String(field.value || 0)
-                                  : (field.value || 0).toFixed(6)
-                              }
+                              value={formatWalletQuota(undefined, field.value, {
+                                plain: true,
+                              })}
                               readOnly
                               className='flex-1'
                             />
@@ -526,7 +531,9 @@ export function UsersMutateDrawer({
                           </Button>
                         </div>
                         <FormDescription>
-                          {formatQuota(parseQuotaFromDollars(field.value || 0))}
+                          {formatWalletQuota(undefined, field.value, {
+                            language,
+                          })}
                         </FormDescription>
                         <FormMessage />
                       </FormItem>
@@ -635,26 +642,30 @@ export function UsersMutateDrawer({
                   </div>
                 </SideDrawerSection>
               )}
-            </form>
-          </Form>
-          <SheetFooter className={sideDrawerFooterClassName()}>
-            <SheetClose render={<Button variant='outline' />}>
-              {t('Close')}
-            </SheetClose>
-            <Button form='user-form' type='submit' disabled={isSubmitting}>
-              {isSubmitting ? t('Saving...') : t('Save changes')}
-            </Button>
-          </SheetFooter>
-        </SheetContent>
-      </Sheet>
+            </fieldset>
+          </form>
+        </Form>
+      )}
+      <SheetFooter className={sideDrawerFooterClassName()}>
+        <SheetClose render={<Button variant='outline' />}>
+          {t('Close')}
+        </SheetClose>
+        <Button
+          form='user-form'
+          type='submit'
+          disabled={!canEdit || isSubmitting}
+        >
+          {isSubmitting ? t('Saving...') : t('Save changes')}
+        </Button>
+      </SheetFooter>
 
       {/* Adjust Quota Dialog */}
-      {currentRow && (
+      {canEdit && currentRow && (
         <UserQuotaDialog
           open={quotaDialogOpen}
           onOpenChange={setQuotaDialogOpen}
           userId={currentRow.id}
-          currentQuota={parseQuotaFromDollars(currentQuotaRaw || 0)}
+          currentQuota={walletUnits(undefined, currentQuotaRaw)}
           onSuccess={refreshUserData}
         />
       )}

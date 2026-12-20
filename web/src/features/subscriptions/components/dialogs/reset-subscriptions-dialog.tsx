@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -36,9 +36,7 @@ export function ResetSubscriptionsDialog() {
   const plan = currentRow?.plan
   const planLabel = plan?.title || (plan?.id ? `#${plan.id}` : '-')
 
-  useEffect(() => {
-    if (isOpen) setAdvanceResetTime(true)
-  }, [isOpen])
+  if (!isOpen && !advanceResetTime) setAdvanceResetTime(true)
 
   const handleConfirm = async () => {
     if (!plan?.id) return

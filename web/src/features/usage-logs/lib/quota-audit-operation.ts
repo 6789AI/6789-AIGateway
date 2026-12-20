@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { formatLogQuota } from '@/lib/format'
+import { formatWalletQuota, walletUnits } from '@/lib/wallet-quota'
 
 type Translate = (key: string, opts?: Record<string, unknown>) => string
 
@@ -36,8 +36,9 @@ const QUOTA_OPERATIONS: Record<string, { label: string; named: string }> = {
 }
 
 function quotaText(value: unknown, t: Translate): string {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return formatLogQuota(value)
+  const units = walletUnits(value)
+  if (units !== null) {
+    return formatWalletQuota(units, undefined, { precise: true })
   }
   if (typeof value === 'string' && value.trim()) return value
   return t('Not recorded')
@@ -73,9 +74,11 @@ export function buildQuotaAuditOperation(
   const summary = id
     ? t('{{operation}} (ID: {{id}})', { operation: headline, id })
     : headline
+  const from = walletUnits(params.from, params.from_exact) ?? params.from
+  const to = walletUnits(params.to, params.to_exact) ?? params.to
   let requested = params.requested_quota ?? params.quota
   if (requested === undefined && success && action === 'user.quota_override') {
-    requested = params.to
+    requested = to
   }
   const amount = quotaText(requested, t)
   let description = t('Requested quota: {{quota}}', { quota: amount })
@@ -91,14 +94,12 @@ export function buildQuotaAuditOperation(
     { label: t('Requested quota'), value: amount },
   ]
   if (success) {
-    const before = quotaText(params.from, t)
-    const after = quotaText(params.to, t)
+    const before = quotaText(from, t)
+    const after = quotaText(to, t)
     const unchanged =
-      params.from !== undefined &&
-      params.from !== null &&
-      params.from !== '' &&
-      params.from === params.to &&
-      (typeof params.from === 'string' || typeof params.from === 'number')
+      from === to &&
+      (typeof from === 'bigint' ||
+        (typeof from === 'string' && from.trim() !== ''))
     let change = `${before} → ${after}`
     if (unchanged) change = `${t('Quota unchanged')} · ${change}`
     description = `${description} · ${change}`

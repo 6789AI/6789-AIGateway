@@ -21,7 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatQuota } from '@/lib/format'
+import { formatWalletQuota } from '@/lib/wallet-quota'
 
 import type { UserWalletData } from '../types'
 
@@ -31,7 +31,8 @@ interface WalletStatsCardProps {
 }
 
 export function WalletStatsCard(props: WalletStatsCardProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   if (props.loading) {
     return (
       <div className='bg-border grid grid-cols-2 gap-px overflow-hidden rounded-lg border sm:grid-cols-4'>
@@ -58,14 +59,22 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
   }[] = [
     {
       label: t('Current Balance'),
-      value: formatQuota(props.user?.quota ?? 0),
+      value: formatWalletQuota(
+        props.user?.quota ?? 0,
+        props.user?.quota_exact,
+        { language }
+      ),
       description: t('Remaining quota'),
       icon: WalletCards,
       tone: 'success',
     },
     {
       label: t('Total Usage'),
-      value: formatQuota(props.user?.used_quota ?? 0),
+      value: formatWalletQuota(
+        props.user?.used_quota ?? 0,
+        props.user?.used_quota_exact,
+        { language }
+      ),
       description: t('Total consumed quota'),
       icon: BarChart3,
       tone: 'info',

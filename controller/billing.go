@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"math/big"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -42,8 +44,11 @@ func GetSubscription(c *gin.Context) {
 		})
 		return
 	}
-	quota := remainQuota + usedQuota
-	amount := float64(quota)
+	// The two signed balances can sum past int64. Add exactly before the
+	// single conversion to the OpenAI-compatible floating-point amount.
+	total := big.NewInt(int64(remainQuota))
+	total.Add(total, big.NewInt(int64(usedQuota)))
+	amount, _ := total.Float64()
 	// OpenAI 兼容接口中的 *_USD 字段含义保持“额度单位”对应值：
 	// 我们将其解释为以“站点展示类型”为准：
 	// - USD: 直接除以 QuotaPerUnit

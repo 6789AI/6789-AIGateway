@@ -33,7 +33,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { getCurrencyDisplay } from '@/lib/currency'
-import { formatQuota } from '@/lib/format'
+import { formatWalletQuota } from '@/lib/wallet-quota'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
@@ -48,7 +48,8 @@ import { UserQuotaCell } from './user-quota-cell'
 import { UserStatusIndicator } from './user-status-indicator'
 
 export function useUsersColumns(): ColumnDef<User>[] {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   const currencyConfig = useSystemConfigStore((state) => state.config.currency)
   const { meta: currency } = getCurrencyDisplay()
   const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
@@ -213,7 +214,14 @@ export function useUsersColumns(): ColumnDef<User>[] {
         header: `${t('Available Balance')} (${quotaUnit})`,
         cell: ({ row }) => {
           const user = row.original
-          return <UserQuotaCell remaining={user.quota} used={user.used_quota} />
+          return (
+            <UserQuotaCell
+              remaining={user.quota}
+              used={user.used_quota}
+              remainingExact={user.quota_exact}
+              usedExact={user.used_quota_exact}
+            />
+          )
         },
         size: 180,
         minSize: 160,
@@ -283,7 +291,11 @@ export function useUsersColumns(): ColumnDef<User>[] {
                   {t('Invited {{count}} users', { count: affCount })} ·{' '}
                   {t('Earnings')}:{' '}
                   <span className='tabular-nums'>
-                    {formatQuota(affHistoryQuota)}
+                    {formatWalletQuota(
+                      affHistoryQuota,
+                      user.aff_history_quota_exact,
+                      { language }
+                    )}
                   </span>
                 </LongText>
               )}
@@ -321,8 +333,8 @@ export function useUsersColumns(): ColumnDef<User>[] {
         meta: { pinned: 'right' as const },
       },
     ],
-    // formatQuota reads the currency configuration from the store.
+    // formatWalletQuota reads the currency configuration from the store.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [t, quotaUnit, currencyConfig]
+    [t, language, quotaUnit, currencyConfig]
   )
 }

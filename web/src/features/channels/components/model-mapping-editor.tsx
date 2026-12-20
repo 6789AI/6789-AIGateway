@@ -158,6 +158,8 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
       }
       setRows((previousRows) => {
         const remainingRows = [...previousRows]
+        const existingIds = new Set(previousRows.map((row) => row.id))
+        let nextId = 0
         const mapped = entries.map(([from, to], index) => {
           const toString = String(to)
           const existingIndex = remainingRows.findIndex(
@@ -174,8 +176,9 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
               to: toString,
             }
           }
+          while (existingIds.has(`parsed-${nextId}`)) nextId++
           return {
-            id: createRowId(),
+            id: `parsed-${nextId++}`,
             from,
             to: toString,
           }
@@ -196,20 +199,20 @@ export function ModelMappingEditor(props: ModelMappingEditorProps) {
     }
   }
 
-  const syncExternalValue = useEffectEvent(() => {
-    lastEmittedRef.current = props.value
+  // Only replace the draft when the external value changes, not on language changes.
+  const [previousValue, setPreviousValue] = useState<string>()
+  if (previousValue !== props.value) {
+    setPreviousValue(props.value)
     setJsonValue(props.value)
     parseJsonToRows(props.value)
-  })
+  }
+  useEffect(() => {
+    lastEmittedRef.current = props.value
+  }, [props.value])
 
   const commit = () => {
     props.onCommit?.(lastEmittedRef.current)
   }
-
-  // Only replace the draft when the external value changes, not on language changes.
-  useEffect(() => {
-    syncExternalValue()
-  }, [props.value])
 
   // A freshly added row exists one commit after the click, so focus it once
   // its inputs are rendered.

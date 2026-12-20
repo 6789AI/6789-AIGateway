@@ -26,14 +26,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { Reorder } from 'motion/react'
-import {
-  useState,
-  useMemo,
-  useEffect,
-  useCallback,
-  memo,
-  type ReactNode,
-} from 'react'
+import { useState, useMemo, useCallback, memo, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { AutoGroupOrderItem } from '@/components/auto-group-order-item'
@@ -82,6 +75,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
+import { useSettingDraft } from '../hooks/use-setting-draft'
 import { safeJsonParse } from '../utils/json-parser'
 import { GroupSpecialUsableRulesEditor } from './group-special-usable-editor'
 
@@ -171,7 +165,7 @@ function buildGroupPricingRows(
   ])
 
   return [...names].map((name) => ({
-    _id: createGroupPricingId(),
+    _id: `saved_${name}`,
     name,
     ratio: String(normalizeRatio(ratioMap[name])),
     topupRatio: Object.hasOwn(topupMap, name) ? String(topupMap[name]) : '',
@@ -492,23 +486,25 @@ function GroupPricingTable({
     buildGroupPricingRows(groupRatio, userUsableGroups, topupGroupRatio)
   )
 
-  useEffect(() => {
-    const incomingSignature = sourceGroupPricingSignature(
-      groupRatio,
-      userUsableGroups,
-      topupGroupRatio
-    )
-    setRows((currentRows) => {
-      if (groupPricingSignature(currentRows) === incomingSignature) {
-        return currentRows
-      }
-      return buildGroupPricingRows(
+  const incomingSignature = useMemo(
+    () =>
+      sourceGroupPricingSignature(
         groupRatio,
         userUsableGroups,
         topupGroupRatio
+      ),
+    [groupRatio, userUsableGroups, topupGroupRatio]
+  )
+  const [previousSignature, setPreviousSignature] = useState(incomingSignature)
+  if (previousSignature !== incomingSignature) {
+    setPreviousSignature(incomingSignature)
+    // Keep draft decimals and row identities when the parent echoes our edits.
+    if (groupPricingSignature(rows) !== incomingSignature) {
+      setRows(
+        buildGroupPricingRows(groupRatio, userUsableGroups, topupGroupRatio)
       )
-    })
-  }, [groupRatio, userUsableGroups, topupGroupRatio])
+    }
+  }
 
   const emitRows = useCallback(
     (nextRows: GroupPricingRow[]) => {
@@ -1157,19 +1153,14 @@ function GroupOverrideDialog({
   baseRatioByName,
 }: GroupOverrideDialogProps) {
   const { t } = useTranslation()
-  const [targetGroup, setTargetGroup] = useState<string | null>(null)
-  const [ratio, setRatio] = useState('')
-
-  useEffect(() => {
-    if (!open) {
-      setTargetGroup(null)
-      setRatio('')
-      return
-    }
-
-    setTargetGroup(editData?.targetGroup ?? null)
-    setRatio(editData ? String(editData.ratio) : '')
-  }, [editData, open])
+  const current = open ? editData : undefined
+  const [targetGroup, setTargetGroup] = useSettingDraft(
+    current,
+    (entry) => entry?.targetGroup ?? null
+  )
+  const [ratio, setRatio] = useSettingDraft(current, (entry) =>
+    entry ? String(entry.ratio) : ''
+  )
 
   const baseRatio = targetGroup ? baseRatioByName.get(targetGroup) : undefined
 

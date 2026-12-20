@@ -30,6 +30,49 @@ func CovertMjpActionToModelName(mjAction string) string {
 	return modelName
 }
 
+func midjourneyAcceptedCode(code int) bool {
+	return code == 1 || code == 21 || code == 22
+}
+
+// IsMidjourneyQuotaError also recognizes a chained MjProxy's balance check.
+// Only use this on upstream failures, never on locally generated errors.
+func IsMidjourneyQuotaError(details ...string) bool {
+	for _, detail := range details {
+		// A provider can escape a nested error message as Unicode in JSON.
+		if strings.Contains(detail, `\u`) {
+			var decoded any
+			if common.UnmarshalJsonStr(detail, &decoded) == nil {
+				detail = fmt.Sprint(decoded)
+			}
+		}
+		if common.IsQuotaError(detail) || strings.Contains(strings.ToLower(detail), "quota_not_enough") {
+			return true
+		}
+	}
+	return false
+}
+
+// PublicMidjourneyTask projects a copy for the relay and the user's drawing
+// history. Stored tasks retain the original diagnostics for the admin view.
+func PublicMidjourneyTask(task model.Midjourney) *model.Midjourney {
+	rejected := !midjourneyAcceptedCode(task.Code)
+	failed := task.Status == "FAILURE" || task.FailReason != "" || (task.Status != "SUCCESS" && rejected)
+	if failed && IsMidjourneyQuotaError(task.FailReason, task.Description, task.Properties, task.MjId, task.State, task.Buttons) {
+		task.Description = common.UpstreamQuotaErrorMessage
+		task.FailReason = common.UpstreamQuotaErrorMessage
+		// A rejected submission can carry error text in result instead of an ID.
+		if rejected || IsMidjourneyQuotaError(task.MjId) {
+			task.MjId = ""
+		}
+		task.Properties, task.Buttons, task.State, task.PromptEn = "", "", "", ""
+		task.ImageUrl, task.VideoUrl, task.VideoUrls = "", "", ""
+		return &task
+	}
+	task.FailReason = common.PublicErrorText(task.FailReason)
+	task.Description = common.PublicErrorText(task.Description)
+	return &task
+}
+
 // PrepareMidjourneyTaskBilling sets the durable refund marker before the task is inserted.
 func PrepareMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.Midjourney, quota int, shouldBill bool) (bool, error) {
 	if task == nil {
@@ -278,7 +321,7 @@ func RecordMidjourneyPolicyResponse(c *gin.Context, response *dto.MidjourneyResp
 	if response == nil {
 		response = MidjourneyErrorWithStatusCodeWrapper(constant.MjErrorUnknown, "empty_response", http.StatusBadGateway)
 	}
-	accepted := requestErr == nil && response.StatusCode == http.StatusOK && (response.Response.Code == 1 || response.Response.Code == 21 || response.Response.Code == 22)
+	accepted := requestErr == nil && response.StatusCode == http.StatusOK && midjourneyAcceptedCode(response.Response.Code)
 	if accepted {
 		properties, _ := response.Response.Properties.(map[string]any)
 		if properties["status"] != "FAILURE" {
@@ -294,6 +337,17 @@ func RecordMidjourneyPolicyResponse(c *gin.Context, response *dto.MidjourneyResp
 	}
 	state.AddEvent(event)
 	return false
+}
+
+// A direct provider callback bypasses the gateway's public task view.
+func removeMidjourneyNotifyHook[V any](params map[string]V) bool {
+	before := len(params)
+	for key := range params {
+		if strings.EqualFold(key, "notifyHook") || strings.EqualFold(key, "notify_hook") || strings.EqualFold(key, "notify-hook") {
+			delete(params, key)
+		}
+	}
+	return len(params) != before
 }
 
 func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestURL string) (*dto.MidjourneyResponseWithStatusCode, []byte, error) {
@@ -312,7 +366,7 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 			delete(mapResult, "accountFilter")
 		}
 		if !setting.MjNotifyEnabled {
-			delete(mapResult, "notifyHook")
+			removeMidjourneyNotifyHook(mapResult)
 		}
 		//req, err := http.NewRequest(c.Request.Method, fullRequestURL, requestBody)
 		// make new request with mapResult
@@ -333,6 +387,12 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 	req, err := http.NewRequest(c.Request.Method, fullRequestURL, strings.NewReader(string(reqBody)))
 	if err != nil {
 		return MidjourneyErrorWithStatusCodeWrapper(constant.MjErrorUnknown, "create_request_failed", http.StatusInternalServerError), nullBytes, err
+	}
+	if !setting.MjNotifyEnabled && req.URL.RawQuery != "" {
+		query := req.URL.Query()
+		if removeMidjourneyNotifyHook(query) {
+			req.URL.RawQuery = query.Encode()
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	// 使用带有超时的 context 创建新的请求
@@ -377,6 +437,11 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 		if err != nil {
 			err2 := common.Unmarshal(responseBody, &midjourneyUploadsResponse)
 			if err2 != nil {
+				if IsMidjourneyQuotaError(string(responseBody)) {
+					failure := MidjourneyErrorWithStatusCodeWrapper(constant.MjRequestError, common.UpstreamQuotaErrorMessage, statusCode)
+					failure.UpstreamQuotaError = true
+					return failure, responseBody, err
+				}
 				return MidjourneyErrorWithStatusCodeWrapper(constant.MjErrorUnknown, "unmarshal_response_body_failed", statusCode), responseBody, err
 			}
 		}
@@ -384,8 +449,11 @@ func DoMidjourneyHttpRequest(c *gin.Context, timeout time.Duration, fullRequestU
 	//for k, v := range resp.Header {
 	//	c.Writer.Header().Set(k, v[0])
 	//}
+	properties, _ := midjResponse.Properties.(map[string]any)
+	failed := statusCode != http.StatusOK || !midjourneyAcceptedCode(midjResponse.Code) || properties["status"] == "FAILURE"
 	return &dto.MidjourneyResponseWithStatusCode{
-		StatusCode: statusCode,
-		Response:   midjResponse,
+		StatusCode:         statusCode,
+		Response:           midjResponse,
+		UpstreamQuotaError: failed && IsMidjourneyQuotaError(midjResponse.Description, midjResponse.Result, string(responseBody)),
 	}, responseBody, nil
 }

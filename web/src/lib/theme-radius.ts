@@ -16,14 +16,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 
 export function resolveThemeRadiusPx(
-  cssVariable = '--radius-md'
+  cssVariable = '--radius-md',
+  element?: HTMLDivElement
 ): number | undefined {
   if (typeof document === 'undefined') return undefined
 
-  const probe = document.createElement('div')
+  const probe = element ?? document.createElement('div')
   probe.style.borderRadius = `var(${cssVariable})`
   probe.style.pointerEvents = 'none'
   probe.style.position = 'absolute'
@@ -43,8 +44,10 @@ export function useThemeRadiusPx(
 ): number | undefined {
   const [radius, setRadius] = useState<number | undefined>()
 
-  useEffect(() => {
-    setRadius(resolveThemeRadiusPx(cssVariable))
+  const probe = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    probe.current ??= document.createElement('div')
+    setRadius(resolveThemeRadiusPx(cssVariable, probe.current))
   }, [cssVariable, refreshKey])
 
   return radius

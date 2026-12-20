@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -11,9 +13,19 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"net/http"
-	"net/http/httptest"
 )
+
+// Raw config fixtures use the same normalization as a whole-price sync request.
+func buildDifferences(local map[string]any, channels []struct {
+	name string
+	data map[string]any
+}) map[string]map[string]dto.DifferenceItem {
+	sources := make([]pricingSyncSource, len(channels))
+	for i, channel := range channels {
+		sources[i] = pricingSyncSource{name: channel.name, data: effectivePricingSyncData(channel.data, false)}
+	}
+	return pricingDifferences(effectivePricingSyncData(local, false), sources, false)
+}
 
 func TestPricingSyncExpressionPriority(t *testing.T) {
 	expression := `tier("base", p * 2 + c * 8 + cr * 0)`
@@ -173,4 +185,105 @@ func TestPricingSyncRetainsCampaignsAndExplicitVideoFlags(t *testing.T) {
 	assert.NotContains(t, diffs["video"], "price_schedules")
 	assert.Equal(t, false, diffs["video"]["task_duration_multiplier"].Upstreams["new"])
 	assert.Equal(t, map[string]any{"720p": 0.0}, diffs["video"]["video_resolution_prices"].Upstreams["new"])
+}
+
+func TestPricingSyncFieldSelectionAcrossSources(t *testing.T) {
+	before := config.GlobalConfig.ExportAllConfigs()
+	oldRatios := ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() {
+		config.UpdateConfigFromMap(config.GlobalConfig.Get("billing_setting"), map[string]string{
+			"billing_mode": before["billing_setting.billing_mode"],
+			"billing_expr": before["billing_setting.billing_expr"],
+		})
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(oldRatios))
+	})
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"field-equal":2}`))
+	config.UpdateConfigFromMap(config.GlobalConfig.Get("billing_setting"), map[string]string{
+		"billing_mode": `{"field-local":"tiered_expr"}`,
+		"billing_expr": `{"field-local":"tier(\"base\", p * 3)"}`,
+	})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/ratio_config" {
+			_, _ = w.Write([]byte(`{"success":true,"data":{
+				"billing_mode":{"field-mixed":"tiered_expr","field-invalid":"tiered_expr","field-empty":"ratio"},
+				"billing_expr":{"field-mixed":"tier(\"base\", p * 2)","field-invalid":" "},
+				"model_ratio":{"field-mixed":8,"field-invalid":0,"field-equal":2},
+				"cache_ratio":{"field-partial":0,"field-mixed":9,"field-empty":-1},
+				"task_duration_multiplier":{"field-empty":"false"},
+				"video_resolution_prices":{"field-empty":{"720p":null}},
+				"price_schedules":{"field-empty":"bad","field-promo":[{"type":"absolute","start_at":100,"end_at":200,"adjustment_type":"discount","discount_rate":0.8}]}
+			}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true,"data":[
+			{"model_name":"field-mixed","model_ratio":37.5,"completion_ratio":1},
+			{"model_name":"field-local","model_ratio":0},
+			{"model_name":"field-partial","completion_ratio":4},
+			{"model_name":"field-video","task_duration_multiplier":false,"video_resolution_prices":{"2k":0}},
+			{"model_name":"field-fixed","quota_type":1,"base_model_price":0.25,"model_price":0,"cache_ratio":1},
+			{"model_name":"field-empty","quota_type":1,"cache_ratio":1,"video_resolution_prices":{"2k":null}}
+		]}`))
+	}))
+	defer server.Close()
+
+	for _, tc := range []struct {
+		fields    bool
+		unchanged bool
+	}{
+		{},
+		{fields: true},
+		{fields: true, unchanged: true},
+	} {
+		body := map[string]any{
+			"include_fields":    tc.fields,
+			"include_unchanged": tc.unchanged,
+			"upstreams": []map[string]any{
+				{"name": "A", "base_url": server.URL, "endpoint": "/ratio_config"},
+				{"name": "B", "base_url": server.URL, "endpoint": "/pricing"},
+			},
+		}
+		var response struct {
+			Success bool
+			Data    struct {
+				Prices map[string]struct {
+					Current   map[string]any
+					Upstreams map[string]map[string]any
+				}
+				Differences map[string]map[string]dto.DifferenceItem
+			}
+		}
+		recorder := modelManagementRequest(t, FetchUpstreamRatios, http.MethodPost, "/api/ratio_sync/fetch", body, &response)
+		require.True(t, response.Success, recorder.Body.String())
+		prices, diffs := response.Data.Prices, response.Data.Differences
+		assert.NotContains(t, prices, "field-invalid")
+		assert.NotContains(t, prices, "field-empty")
+		assert.NotContains(t, diffs, "field-equal")
+		if tc.unchanged {
+			assert.Equal(t, 2.0, prices["field-equal"].Upstreams["A"]["model_ratio"])
+			continue
+		}
+		assert.NotContains(t, prices, "field-equal")
+		assert.Equal(t, map[string]any{"billing_mode": "tiered_expr", "billing_expr": `tier("base", p * 2)`}, prices["field-mixed"].Upstreams["A"])
+		if !tc.fields {
+			assert.NotContains(t, prices["field-mixed"].Upstreams, "B")
+			assert.NotContains(t, prices, "field-local")
+			assert.NotContains(t, prices, "field-partial")
+			assert.NotContains(t, prices, "field-video")
+			assert.NotContains(t, prices, "field-promo")
+			continue
+		}
+		assert.Equal(t, map[string]any{"billing_mode": "ratio", "model_ratio": 37.5, "completion_ratio": 1.0}, prices["field-mixed"].Upstreams["B"])
+		assert.Equal(t, 37.5, diffs["field-mixed"]["model_ratio"].Upstreams["B"])
+		assert.Equal(t, map[string]bool{"A": true, "B": false}, diffs["field-mixed"]["model_ratio"].Confidence)
+		assert.Equal(t, "tiered_expr", prices["field-local"].Current["billing_mode"])
+		assert.Equal(t, 0.0, prices["field-local"].Upstreams["B"]["model_ratio"])
+		assert.Equal(t, map[string]map[string]any{"A": {"cache_ratio": 0.0}, "B": {"completion_ratio": 4.0}}, prices["field-partial"].Upstreams)
+		assert.Equal(t, map[string]any{"task_duration_multiplier": false, "video_resolution_prices": map[string]any{"2k": 0.0}}, prices["field-video"].Upstreams["B"])
+		assert.Equal(t, map[string]any{"billing_mode": "ratio", "model_price": 0.25}, prices["field-fixed"].Upstreams["B"])
+		assert.Equal(t, map[string]any{"price_schedules": []any{map[string]any{
+			"type": "absolute", "start_at": 100.0, "end_at": 200.0,
+			"adjustment_type": "discount", "discount_rate": 0.8,
+		}}}, prices["field-promo"].Upstreams["A"])
+	}
 }

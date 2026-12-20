@@ -165,11 +165,17 @@ function CustomProviderIcon(props: { iconUrl?: string }) {
 }
 
 export function UserBindingDialog(props: Props) {
+  const userId = props.userId
+  if (!props.open || !userId) return null
+  return <UserBindingContent key={userId} {...props} />
+}
+
+function UserBindingContent(props: Props) {
   const { t } = useTranslation()
   const { requestVerification, verificationActive } = useUsers()
   const [user, setUser] = useState<User | null>(null)
   const [oauthBindings, setOauthBindings] = useState<CustomOAuthBinding[]>([])
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [showBoundOnly, setShowBoundOnly] = useState(true)
   const [unbindTarget, setUnbindTarget] = useState<BindingItem | null>(null)
   const [unbinding, setUnbinding] = useState(false)
@@ -178,40 +184,37 @@ export function UserBindingDialog(props: Props) {
     enabled: props.open && !!props.userId,
   })
 
-  const fetchData = useCallback(async () => {
-    if (!props.userId) return
-    setLoading(true)
-    try {
-      const [userRes, oauthRes] = await Promise.all([
-        getUser(props.userId),
-        getUserOAuthBindings(props.userId).catch(() => ({
-          success: false,
-          data: [],
-        })),
-      ])
-      requireServerSuccess(userRes)
-      if (userRes.success && userRes.data) {
-        setUser(userRes.data)
-      }
-      if (oauthRes.success && oauthRes.data) {
-        setOauthBindings(oauthRes.data)
-      }
-    } catch (error) {
-      handleServerError(error, t('Failed to load'))
-    } finally {
-      setLoading(false)
-    }
-  }, [props.userId, t])
+  const userId = props.userId
+  const fetchData = useCallback(() => {
+    if (!userId) return
+    return Promise.all([
+      getUser(userId),
+      getUserOAuthBindings(userId).catch(() => ({
+        success: false,
+        data: [],
+      })),
+    ])
+      .then(([userRes, oauthRes]) => {
+        requireServerSuccess(userRes)
+        if (userRes.success && userRes.data) {
+          setUser(userRes.data)
+        }
+        if (oauthRes.success && oauthRes.data) {
+          setOauthBindings(oauthRes.data)
+        }
+      })
+      .catch((error) => handleServerError(error, t('Failed to load')))
+      .finally(() => setLoading(false))
+  }, [userId, t])
 
   useEffect(() => {
-    if (props.open && props.userId) {
-      setShowBoundOnly(true)
-      fetchData()
-    } else {
-      setUser(null)
-      setOauthBindings([])
-    }
-  }, [props.open, props.userId, fetchData])
+    void fetchData()
+  }, [fetchData])
+
+  const reload = () => {
+    setLoading(true)
+    return fetchData()
+  }
 
   const allBindings = useMemo<BindingItem[]>(() => {
     const items: BindingItem[] = []
@@ -281,10 +284,9 @@ export function UserBindingDialog(props: Props) {
   const boundCount = allBindings.filter((b) => b.isBound).length
 
   const handleUnbind = async () => {
-    if (!unbindTarget || !props.userId) return
+    if (!unbindTarget || !userId) return
     setUnbinding(true)
     try {
-      const userId = props.userId
       const verification = {
         scope: 'admin.user.binding.clear',
         title: t('Verify to unbind account'),
@@ -321,7 +323,7 @@ export function UserBindingDialog(props: Props) {
         toast.success(
           t('Unbound {{provider}}', { provider: unbindTarget.label })
         )
-        await fetchData()
+        await reload()
         props.onUnbindSuccess?.()
       } else {
         handleServerError(res, t('Unbind failed'))

@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/relay"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/task/fluxport"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
@@ -263,7 +264,8 @@ func legacyVideoAvailable(task *model.Task) bool {
 		available, expired, err := fluxport.VideoAssetStatus(task.Data)
 		return err == nil && available && !expired
 	}
-	return task.IsLegacyVideo() && strings.TrimSpace(task.GetResultURL()) != ""
+	return task.IsLegacyVideo() && (strings.TrimSpace(task.GetResultURL()) != "" ||
+		(taskcommon.IsLegacySora(task) && task.PrivateData.PollingConfig != nil))
 }
 
 func getTaskForArtifactRequest(c *gin.Context, taskID string) (*model.Task, bool, error) {
@@ -331,7 +333,7 @@ func TaskArtifactContent(c *gin.Context) {
 		writeTaskArtifactError(c, http.StatusConflict, "artifact_not_ready", "Task artifacts are not ready")
 		return
 	}
-	if task.Platform == constant.TaskPlatformFluxPortVideo && artifactKey == "video" {
+	if artifactKey == "video" && (task.Platform == constant.TaskPlatformFluxPortVideo || taskcommon.IsLegacySora(task) && legacyVideoAvailable(task)) {
 		// Dashboard and API downloads must use the same validated submission snapshot.
 		c.Set("public_video_task", task)
 		c.Params = append(c.Params, gin.Param{Key: "task_id", Value: task.TaskID})

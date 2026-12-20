@@ -25,6 +25,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/task/fluxport"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
@@ -146,6 +147,7 @@ func VideoProxy(c *gin.Context) {
 		videoProxyError(c, http.StatusGone, "artifact_gone", "Video is no longer available")
 		return
 	}
+	resultURL := task.GetResultURL()
 	if isFluxPortVideo {
 		poll, reqErr := fluxport.VideoPollingRequest(task.PrivateData.PollingConfig, task.PrivateData.UpstreamTaskID)
 		if reqErr != nil {
@@ -154,16 +156,23 @@ func VideoProxy(c *gin.Context) {
 		}
 		poll.URL.Path += "/content"
 		descriptor = &relaychannel.TaskContentRequest{URL: poll.URL.String(), Method: c.Request.Method, Headers: map[string]string{"Authorization": poll.Header.Get("Authorization")}}
-	} else if !taskHasPluginExecution(task) && (string(task.Platform) == strconv.Itoa(constant.ChannelTypeSora) || string(task.Platform) == strconv.Itoa(constant.ChannelTypeOpenAI)) && task.GetResultURL() == "" {
-		// Historical Sora tasks predate plugin artifact descriptors.
-		ch, lookupErr := model.CacheGetChannel(task.ChannelId)
-		if lookupErr != nil || (ch.Type != constant.ChannelTypeOpenAI && ch.Type != constant.ChannelTypeSora) {
-			videoProxyError(c, http.StatusServiceUnavailable, "server_error", "Video channel unavailable")
+	} else if taskcommon.IsLegacySora(task) && (resultURL == "" || isTaskMediaFallbackLoop(resultURL, task.TaskID)) {
+		// A saved gateway link identifies a proxy download, not an upstream.
+		var baseURL, channelKey string
+		if task.PrivateData.PollingConfig == nil {
+			ch, lookupErr := model.CacheGetChannel(task.ChannelId)
+			if lookupErr != nil || (ch.Type != constant.ChannelTypeOpenAI && ch.Type != constant.ChannelTypeSora) {
+				videoProxyError(c, http.StatusServiceUnavailable, "server_error", "Video channel unavailable")
+				return
+			}
+			baseURL, channelKey = cmp.Or(ch.GetBaseURL(), constant.GetChannelBaseURL(ch.Type)), ch.Key
+		}
+		target, key, reqErr := taskcommon.LegacySoraPolling(task, baseURL, channelKey)
+		if reqErr != nil {
+			videoProxyError(c, http.StatusBadGateway, "server_error", "Invalid video task configuration")
 			return
 		}
-		base := strings.TrimSuffix(strings.TrimRight(ch.GetBaseURL(), "/"), "/v1")
-		key := cmp.Or(task.PrivateData.Key, ch.Key)
-		descriptor = &relaychannel.TaskContentRequest{URL: base + "/v1/videos/" + url.PathEscape(task.GetUpstreamTaskID()) + "/content", Method: c.Request.Method, Headers: map[string]string{"Authorization": "Bearer " + key}}
+		descriptor = &relaychannel.TaskContentRequest{URL: target + "/content", Method: c.Request.Method, Headers: map[string]string{"Authorization": "Bearer " + key}}
 	} else if taskHasPluginExecution(task) {
 		artifacts, projectionErr := projectTaskArtifacts(task)
 		if projectionErr == nil {
@@ -191,7 +200,6 @@ func VideoProxy(c *gin.Context) {
 		}
 	}
 	if descriptor == nil {
-		resultURL := task.GetResultURL()
 		if isTaskMediaFallbackLoop(resultURL, task.TaskID) {
 			writeTaskMediaProxyError(c, &taskMediaProxyError{
 				status: http.StatusGone, code: "artifact_gone",
@@ -254,7 +262,10 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 			message: "Artifact request was rejected", err: errTaskMediaRequestRejected,
 		}
 	}
-	if isTaskMediaFallbackLoop(rawURL, task.TaskID) || isSelfTaskMediaURL(c, parsedURL) {
+	// Very old Sora rows can have identical public and upstream IDs. A
+	// validated upstream descriptor may therefore share the gateway's path.
+	pinnedSora := !descriptor.Credentialless && taskcommon.IsLegacySora(task)
+	if (!pinnedSora && isTaskMediaFallbackLoop(rawURL, task.TaskID)) || isSelfTaskMediaURL(c, parsedURL) {
 		return &taskMediaProxyError{
 			status: http.StatusBadGateway, code: "artifact_request_rejected",
 			message: "Artifact proxy loop was rejected", err: errTaskMediaRequestRejected,
@@ -677,10 +688,20 @@ func normalizeTaskMediaHost(scheme, host string) string {
 }
 
 func isSelfTaskMediaURL(c *gin.Context, target *url.URL) bool {
-	if c == nil || target == nil || !isTaskMediaProxyPath(target.Path) {
+	if c == nil || target == nil {
 		return false
 	}
 	targetHost := normalizeTaskMediaHost(target.Scheme, target.Host)
+	// The public gateway may have a path prefix or a different host from
+	// this request (for example when the dashboard uses an internal alias).
+	if gateway, err := url.Parse(system_setting.ServerAddress); err == nil && gateway.Host != "" &&
+		normalizeTaskMediaHost(gateway.Scheme, gateway.Host) == targetHost &&
+		isTaskMediaProxyPath(strings.TrimPrefix(target.Path, strings.TrimRight(gateway.Path, "/"))) {
+		return true
+	}
+	if !isTaskMediaProxyPath(target.Path) {
+		return false
+	}
 	if targetHost == "" {
 		return true
 	}
@@ -713,6 +734,9 @@ func isTaskMediaProxyPath(path string) bool {
 }
 
 func isTaskMediaFallbackLoop(rawURL, taskID string) bool {
+	if rawURL == taskcommon.BuildProxyURL(taskID) {
+		return true
+	}
 	parsedURL, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || parsedURL == nil {
 		return false

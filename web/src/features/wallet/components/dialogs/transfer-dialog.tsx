@@ -30,6 +30,11 @@ import {
   quotaUnitsToDollars,
 } from '@/lib/format'
 import {
+  formatWalletQuota,
+  MAX_WALLET_QUOTA,
+  walletUnits,
+} from '@/lib/wallet-quota'
+import {
   DEFAULT_CURRENCY_CONFIG,
   useSystemConfigStore,
 } from '@/stores/system-config-store'
@@ -39,6 +44,7 @@ interface TransferDialogProps {
   onOpenChange: (open: boolean) => void
   onConfirm: (amount: number) => Promise<boolean>
   availableQuota: number
+  availableQuotaExact?: string
   transferring: boolean
 }
 
@@ -47,9 +53,11 @@ export function TransferDialog({
   onOpenChange,
   onConfirm,
   availableQuota,
+  availableQuotaExact,
   transferring,
 }: TransferDialogProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   const currencyConfig = useSystemConfigStore((state) => state.config.currency)
   const minimumQuota = Math.ceil(
     currencyConfig.quotaPerUnit > 0
@@ -57,13 +65,19 @@ export function TransferDialog({
       : DEFAULT_CURRENCY_CONFIG.quotaPerUnit
   )
   const minimumAmount = quotaUnitsToDollars(minimumQuota)
-  const maximumAmount = quotaUnitsToDollars(availableQuota)
+  // The accumulated reward can be a BIGINT, but each transfer is bounded.
+  const available =
+    walletUnits(availableQuota, availableQuotaExact) ?? availableQuota
+  const capped = available > MAX_WALLET_QUOTA
+  const maximumQuota = capped ? MAX_WALLET_QUOTA : Number(available)
+  const maximumAmount = quotaUnitsToDollars(maximumQuota)
   const [amount, setAmount] = useState(minimumAmount)
   const transferQuota = parseQuotaFromDollars(amount)
   const canTransfer =
     Number.isFinite(amount) &&
+    amount <= maximumAmount &&
     transferQuota >= minimumQuota &&
-    transferQuota <= availableQuota
+    transferQuota <= maximumQuota
 
   useEffect(() => {
     if (open) {
@@ -116,8 +130,11 @@ export function TransferDialog({
           <Label className='text-muted-foreground text-xs font-medium tracking-wider uppercase'>
             {t('Available Rewards')}
           </Label>
-          <div className='text-2xl font-semibold'>
-            {formatQuota(availableQuota)}
+          <div className='text-2xl font-semibold break-all'>
+            {formatWalletQuota(availableQuota, availableQuotaExact, {
+              language,
+              precise: true,
+            })}
           </div>
         </div>
 
@@ -135,11 +152,21 @@ export function TransferDialog({
             onChange={(e) => setAmount(Number(e.target.value))}
             min={minimumAmount}
             max={maximumAmount}
-            step={minimumAmount}
+            step='any'
             className='font-mono text-lg'
           />
           <p className='text-muted-foreground text-xs'>
             {t('Minimum:')} {formatQuota(minimumQuota)}
+            {capped && (
+              <>
+                {' · '}
+                {t('Max')}{' '}
+                {formatWalletQuota(maximumQuota, undefined, {
+                  language,
+                  precise: true,
+                })}
+              </>
+            )}
           </p>
         </div>
       </div>

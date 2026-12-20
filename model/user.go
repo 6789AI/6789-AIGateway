@@ -777,7 +777,7 @@ func (user *User) applyInvitationTx(tx *gorm.DB) error {
 		if inviterReward > common.MaxWalletQuota {
 			return ErrWalletQuotaLimitExceeded
 		}
-		query = query.Where("aff_quota <= ? AND aff_history <= ?", common.MaxWalletQuota-inviterReward, common.MaxWalletQuota-inviterReward)
+		query = query.Where("aff_quota <= ? AND aff_history <= ?", common.MaxWalletBalance-inviterReward, common.MaxWalletBalance-inviterReward)
 		updates["aff_quota"] = gorm.Expr("aff_quota + ?", inviterReward)
 		updates["aff_history"] = gorm.Expr("aff_history + ?", inviterReward)
 	}
@@ -831,7 +831,7 @@ func (user *User) TransferAffQuotaToQuota(quota int) error {
 		return common.NewMessage("Invitation quota is insufficient!")
 	}
 
-	if quota > common.MaxWalletQuota || user.Quota > common.MaxWalletQuota-quota {
+	if quota > common.MaxWalletQuota || user.Quota > common.MaxWalletBalance-quota {
 		return ErrWalletQuotaLimitExceeded
 	}
 
@@ -1540,21 +1540,10 @@ func GetUserSetting(id int, fromDB bool) (settingMap dto.UserSetting, err error)
 	return userBase.GetSetting(), nil
 }
 
-func IncreaseUserQuota(id int, quota int, db bool) (err error) {
-	if quota < 0 {
-		return errors.New("quota cannot be negative")
-	}
-	if err := common.ValidateWalletQuota(quota); err != nil {
-		return err
-	}
-	if !db && common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeUserQuota, id, quota)
-		if cacheErr := cacheIncrUserQuota(id, int64(quota)); cacheErr != nil {
-			common.SysLog(common.LogText("failed to increase user quota: %s", cacheErr.Error()))
-		}
-		return nil
-	}
-	if err := increaseUserQuota(id, quota); err != nil {
+// Wallet changes must be durable before success is reported. The legacy
+// direct-write flag is retained for callers that also support older gateways.
+func IncreaseUserQuota(id int, quota int, _ bool) error {
+	if err := increaseUserQuotaTx(DB, id, quota); err != nil {
 		return err
 	}
 	if cacheErr := cacheIncrUserQuota(id, int64(quota)); cacheErr != nil {
@@ -1563,9 +1552,17 @@ func IncreaseUserQuota(id int, quota int, db bool) (err error) {
 	return nil
 }
 
-func increaseUserQuota(id int, quota int) (err error) {
-	result := DB.Model(&User{}).
-		Where("id = ? AND quota <= ?", id, common.MaxWalletQuota-quota).
+// Returning a reservation must still work if a top-up filled the wallet
+// while the task was in flight. New funding goes through creditTopUpQuota.
+func increaseUserQuotaTx(tx *gorm.DB, id int, quota int) error {
+	if quota < 0 {
+		return errors.New("quota cannot be negative")
+	}
+	if err := common.ValidateWalletQuota(quota); err != nil {
+		return err
+	}
+	result := tx.Model(&User{}).
+		Where("id = ? AND quota <= ?", id, math.MaxInt64-quota).
 		Update("quota", gorm.Expr("quota + ?", quota))
 	if result.Error != nil {
 		return result.Error
@@ -1574,7 +1571,7 @@ func increaseUserQuota(id int, quota int) (err error) {
 		return nil
 	}
 	var count int64
-	if err := DB.Model(&User{}).Where("id = ?", id).Count(&count).Error; err != nil {
+	if err := tx.Model(&User{}).Where("id = ?", id).Count(&count).Error; err != nil {
 		return err
 	}
 	if count == 0 {
@@ -1583,18 +1580,9 @@ func increaseUserQuota(id int, quota int) (err error) {
 	return ErrWalletQuotaLimitExceeded
 }
 
-func DecreaseUserQuota(id int, quota int, db bool) (err error) {
-	if quota < 0 {
-		return errors.New("quota cannot be negative")
-	}
-	if !db && common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeUserQuota, id, -quota)
-		if cacheErr := cacheDecrUserQuota(id, int64(quota)); cacheErr != nil {
-			common.SysLog(common.LogText("failed to decrease user quota: %s", cacheErr.Error()))
-		}
-		return nil
-	}
-	if err := decreaseUserQuota(id, quota); err != nil {
+// DecreaseUserQuota settles usage synchronously, regardless of batch mode.
+func DecreaseUserQuota(id int, quota int, _ bool) error {
+	if err := decreaseUserQuotaTx(DB, id, quota); err != nil {
 		return err
 	}
 	if cacheErr := cacheDecrUserQuota(id, int64(quota)); cacheErr != nil {
@@ -1603,12 +1591,11 @@ func DecreaseUserQuota(id int, quota int, db bool) (err error) {
 	return nil
 }
 
-func decreaseUserQuota(id int, quota int) (err error) {
-	err = DB.Model(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota - ?", quota)).Error
-	if err != nil {
-		return err
+func decreaseUserQuotaTx(tx *gorm.DB, id int, quota int) error {
+	if quota < 0 {
+		return errors.New("quota cannot be negative")
 	}
-	return err
+	return tx.Model(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota - ?", quota)).Error
 }
 
 func DeltaUpdateUserQuota(id int, delta int) (err error) {
@@ -1682,23 +1669,6 @@ func updateUserUsedQuotaAndRequestCount(id int, quota int, count int) {
 	//if err := invalidateUserCache(id); err != nil {
 	//	common.SysError("failed to invalidate user cache: " + err.Error())
 	//}
-}
-
-func updateUserQuotaUsedQuotaAndRequestCount(id int, quota int, usedQuota int, requestCount int) {
-	if quota == 0 && usedQuota == 0 && requestCount == 0 {
-		return
-	}
-
-	err := DB.Model(&User{}).Where("id = ?", id).Updates(
-		map[string]any{
-			"quota":         gorm.Expr("quota + ?", quota),
-			"used_quota":    gorm.Expr("used_quota + ?", usedQuota),
-			"request_count": gorm.Expr("request_count + ?", requestCount),
-		},
-	).Error
-	if err != nil {
-		common.SysLog(common.LogText("failed to batch update user quota, used quota and request count: %s", err.Error()))
-	}
 }
 
 // GetUsernameById gets username from Redis first, falls back to DB if needed

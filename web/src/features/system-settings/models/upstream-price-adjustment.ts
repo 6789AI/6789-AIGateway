@@ -80,7 +80,9 @@ export function adjustSyncPrice(
     if (typeof amount !== 'number') {
       if (
         adjusted.video_resolution_prices ||
-        adjusted.price_schedules?.length
+        adjusted.price_schedules ||
+        adjusted.task_duration_multiplier !== undefined ||
+        Object.keys(adjusted).some((field) => field.endsWith('_ratio'))
       ) {
         return { values: adjusted }
       }

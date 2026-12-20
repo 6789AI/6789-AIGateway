@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	commonRelay "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type TaskStatus string
@@ -67,10 +69,13 @@ type Task struct {
 	SubmitTime int64                 `json:"submit_time" gorm:"index"`
 	StartTime  int64                 `json:"start_time" gorm:"index"`
 	FinishTime int64                 `json:"finish_time" gorm:"index"`
-	NextPollAt int64                 `json:"-"`
-	Progress   string                `json:"progress" gorm:"type:varchar(20);index"`
-	Properties Properties            `json:"properties" gorm:"type:json"`
-	Username   string                `json:"username,omitempty" gorm:"-"`
+	// Only a newly failed task can carry this marker. A zero target means a
+	// full refund. NULL leaves historical and already settled failures alone.
+	PendingSettlementQuota *int       `json:"-" gorm:"index"`
+	NextPollAt             int64      `json:"-"`
+	Progress               string     `json:"progress" gorm:"type:varchar(20);index"`
+	Properties             Properties `json:"properties" gorm:"type:json"`
+	Username               string     `json:"username,omitempty" gorm:"-"`
 	// 禁止返回给用户，内部可能包含key等隐私信息
 	PrivateData TaskPrivateData `json:"-" gorm:"column:private_data;type:json"`
 	Data        json.RawMessage `json:"data" gorm:"type:json"`
@@ -111,6 +116,24 @@ func (m Properties) Value() (driver.Value, error) {
 		return nil, err
 	}
 	return string(b), nil
+}
+
+// Pre-rc.53 SQLite readers only decode []byte. Keep those two task columns
+// as blobs on SQLite, while PostgreSQL simple protocol must bind JSON as text.
+func taskJSONValue(db *gorm.DB, v driver.Valuer) clause.Expr {
+	value, err := v.Value()
+	if err != nil {
+		db.AddError(err)
+		return gorm.Expr("NULL")
+	}
+	if db.Dialector.Name() == "sqlite" {
+		return gorm.Expr("CAST(? AS BLOB)", value)
+	}
+	return gorm.Expr("?", value)
+}
+
+func (m Properties) GormValue(_ context.Context, db *gorm.DB) clause.Expr {
+	return taskJSONValue(db, m)
 }
 
 type TaskPrivateData struct {
@@ -334,8 +357,13 @@ func GenerateTaskID() string {
 	return "task_" + key
 }
 
+func (p TaskPrivateData) GormValue(_ context.Context, db *gorm.DB) clause.Expr {
+	return taskJSONValue(db, p)
+}
+
 func (p *TaskPrivateData) Scan(val any) error {
 	bytesValue := jsonScanBytes(val)
+	*p = TaskPrivateData{}
 	if len(bytesValue) == 0 {
 		return nil
 	}
@@ -348,17 +376,14 @@ func (p TaskPrivateData) Value() (driver.Value, error) {
 		// The submit presenter and report still have the in-memory result.
 		p.ResultURL = ""
 	}
-	if p.Key == "" && p.UpstreamTaskID == "" && p.ResultURL == "" &&
-		p.Execution == nil && p.BillingSource == "" && p.SubscriptionId == 0 &&
-		p.TokenId == 0 && p.NodeName == "" && p.BillingContext == nil &&
-		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 &&
-		!p.ResultDiscarded && p.RequestPlugins == nil {
-		return nil, nil
-	}
-	// 同 Properties.Value:string 避免 PG simple protocol 的 bytea 编码。
 	b, err := common.Marshal(p)
 	if err != nil {
 		return nil, err
+	}
+	// Omit only an empty snapshot. A polling or promotion reference alone
+	// is sufficient to recover a legacy task.
+	if bytes.Equal(b, []byte("{}")) {
+		return nil, nil
 	}
 	return string(b), nil
 }
@@ -553,7 +578,8 @@ func (t *Task) ClaimTripo3DReplay() (bool, error) {
 	}
 	next := max(t.NextPollAt+1, time.Now().Unix()+5)
 	receipt := json.RawMessage(`{"status":"submitting"}`)
-	result := DB.Model(&Task{}).Where("id = ? AND status = ? AND next_poll_at = ?", t.ID, t.Status, t.NextPollAt).
+	result := DB.Model(&Task{}).Where("id = ? AND status = ?", t.ID, t.Status).
+		Where(taskPollDeadlineMatch, t.NextPollAt).
 		Updates(map[string]any{"next_poll_at": next, "data": receipt})
 	if result.Error != nil || result.RowsAffected != 1 {
 		return false, result.Error
@@ -573,17 +599,43 @@ func GetAllUnFinishSyncTasks(limit int) []*Task {
 	return tasks
 }
 
-// HasUnfinishedSyncTasks reports whether at least one async (Suno/video) task is
-// still in progress. It is a cheap existence check (LIMIT 1) used to decide
-// whether the async_task_poll system task needs to run; when no task is pending
-// the scheduler skips creating a row entirely.
+// A failed task no longer participates in upstream polling. Only explicit
+// settlement targets saved by the terminal CAS can wake the billing retry.
+func pendingTaskSettlements(tx *gorm.DB) *gorm.DB {
+	return tx.Where("pending_settlement_quota IS NOT NULL AND status = ?", TaskStatusFailure)
+}
+
+func PendingTaskSettlements(limit int) ([]*Task, error) {
+	var tasks []*Task
+	err := DB.Scopes(pendingTaskSettlements).Order("updated_at, id").Limit(limit).Find(&tasks).Error
+	return tasks, err
+}
+
+// FinishSettlement also handles zero-cost tasks and idempotent retries after a
+// crash between the funding transaction and this acknowledgement. Rotate a
+// failing row behind older ones so it cannot starve the rest of the queue.
+func (t *Task) FinishSettlement(done bool) error {
+	if t.ID == 0 || t.PendingSettlementQuota == nil {
+		return nil
+	}
+	target := *t.PendingSettlementQuota
+	query := DB.Model(&Task{}).Where("id = ? AND status = ? AND pending_settlement_quota = ?", t.ID, TaskStatusFailure, target)
+	if !done {
+		return query.UpdateColumn("updated_at", time.Now().Unix()).Error
+	}
+	return query.Where("quota = ?", target).UpdateColumn("pending_settlement_quota", nil).Error
+}
+
+// HasUnfinishedSyncTasks gates the async task scheduler. Keep both lookups
+// indexable even when virtually every historical task is terminal.
 func HasUnfinishedSyncTasks() bool {
 	var id int64
-	err := DB.Model(&Task{}).
-		Scopes(unfinishedTasks).
-		Limit(1).
-		Pluck("id", &id).Error
-	return err == nil && id != 0
+	for _, scope := range []func(*gorm.DB) *gorm.DB{unfinishedTasks, pendingTaskSettlements} {
+		if err := DB.Model(&Task{}).Scopes(scope).Limit(1).Pluck("id", &id).Error; err == nil && id != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func GetByOnlyTaskId(taskId string) (*Task, bool, error) {
@@ -741,18 +793,87 @@ func (Task *Task) Update() error {
 	return err
 }
 
-func (t *Task) UpdateQuota() error {
-	// A missing task must be reported to billing callers. GORM returns a nil
-	// error for an UPDATE that matches no rows, which would otherwise make a
-	// successful refund/settlement look persisted when it was silently lost.
-	result := DB.Model(&Task{}).Where("id = ?", t.ID).Update("quota", t.Quota)
-	if result.Error != nil {
-		return result.Error
+// SettleQuota changes the durable reservation and its funding in one transaction.
+// A stale retry that sees the same final amount succeeds without another payment,
+// cache update, usage adjustment, or log. The caller reports usage only if applied.
+func (t *Task) SettleQuota(actualQuota, subscriptionID int) (applied bool, err error) {
+	if t.Quota < 0 || actualQuota < 0 {
+		return false, errors.New("task quota cannot be negative")
 	}
-	if result.RowsAffected == 0 && t.ID > 0 {
-		return gorm.ErrRecordNotFound
+	credit := t.Quota - actualQuota
+	if credit == 0 {
+		return false, nil
 	}
-	return nil
+	var tokenKey string
+	var subscriptionDelta int64
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		// Some callers settle an in-memory task before insertion. Once persisted,
+		// the original quota is the CAS guard for both refunds and adjustments.
+		if t.ID > 0 {
+			query := tx.Model(&Task{}).Where("id = ? AND user_id = ? AND quota = ?", t.ID, t.UserId, t.Quota)
+			if t.PendingSettlementQuota != nil {
+				query = query.Where("status = ? AND pending_settlement_quota = ?", TaskStatusFailure, actualQuota)
+			} else {
+				query = query.Where("pending_settlement_quota IS NULL")
+			}
+			result := query.Update("quota", actualQuota)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 {
+				var current Task
+				if err := tx.Select("quota").Where("id = ? AND user_id = ?", t.ID, t.UserId).First(&current).Error; err != nil {
+					return err
+				}
+				if current.Quota != actualQuota {
+					return errors.New("task quota changed during settlement")
+				}
+				return nil
+			}
+		}
+
+		var fundingErr error
+		switch {
+		case subscriptionID > 0:
+			subscriptionDelta, fundingErr = settleUserSubscriptionDeltaTx(tx, subscriptionID, -int64(credit))
+		case credit > 0:
+			fundingErr = increaseUserQuotaTx(tx, t.UserId, credit)
+		default:
+			fundingErr = decreaseUserQuotaTx(tx, t.UserId, -credit)
+		}
+		if fundingErr != nil {
+			return fundingErr
+		}
+		var tokenErr error
+		tokenKey, tokenErr = adjustTaskTokenQuotaTx(tx, t.PrivateData.TokenId, t.UserId, credit)
+		if tokenErr != nil {
+			return tokenErr
+		}
+		applied = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	t.Quota = actualQuota
+	if !applied {
+		return false, nil
+	}
+
+	if subscriptionID > 0 {
+		logUncoveredSubscriptionQuota(subscriptionID, -int64(credit), subscriptionDelta)
+	} else if cacheErr := cacheIncrUserQuota(t.UserId, int64(credit)); cacheErr != nil {
+		common.SysLog(common.LogText("failed to sync wallet after task settlement: %s", cacheErr.Error()))
+	}
+	if tokenKey != "" {
+		tokenID := t.PrivateData.TokenId
+		if common.RedisEnabled {
+			if _, cacheErr := cacheApplyTokenQuotaDelta(tokenID, tokenKey, int64(credit)); cacheErr != nil {
+				common.SysLog(common.LogText("failed to sync token after task settlement: %s", cacheErr.Error()))
+			}
+		}
+	}
+	return true, nil
 }
 
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
@@ -768,10 +889,14 @@ func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
 	return t.UpdateFromSnapshot(taskSnapshot{Status: fromStatus, NextPollAt: t.NextPollAt})
 }
 
+// Tasks created before the scheduler have a NULL deadline. It scans as
+// zero, and must match only the first writer observing that same deadline.
+const taskPollDeadlineMatch = "COALESCE(next_poll_at, 0) = ?"
+
 // ReschedulePoll preserves the previous result on a transient query error.
 // A concurrent poll that already advanced this task always wins.
 func (t *Task) ReschedulePoll(from taskSnapshot) error {
-	return DB.Model(t).Where("status = ? AND next_poll_at = ?", from.Status, from.NextPollAt).
+	return DB.Model(t).Where("status = ?", from.Status).Where(taskPollDeadlineMatch, from.NextPollAt).
 		UpdateColumn("next_poll_at", t.NextPollAt).Error
 }
 
@@ -781,7 +906,7 @@ func (t *Task) ReschedulePoll(from taskSnapshot) error {
 func (t *Task) UpdateFromSnapshot(from taskSnapshot) (bool, error) {
 	query := DB.Model(t).Where("status = ?", from.Status)
 	if t.Platform.UsesPollSchedule() {
-		query = query.Where("next_poll_at = ?", from.NextPollAt)
+		query = query.Where(taskPollDeadlineMatch, from.NextPollAt)
 		// A replay can complete in the same second as its claim. Never reuse
 		// an older deadline, even when the provider shortens Retry-After.
 		t.NextPollAt = max(t.NextPollAt, from.NextPollAt+1)

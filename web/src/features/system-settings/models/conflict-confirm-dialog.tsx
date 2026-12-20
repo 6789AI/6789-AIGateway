@@ -79,7 +79,7 @@ export function ConflictConfirmDialog(props: ConflictConfirmDialogProps) {
           {
             id: 'channel',
             header: t('Price source'),
-            cellClassName: 'font-medium',
+            cellClassName: 'font-medium whitespace-pre-line break-words',
             cell: (conflict) => conflict.channel,
           },
           {

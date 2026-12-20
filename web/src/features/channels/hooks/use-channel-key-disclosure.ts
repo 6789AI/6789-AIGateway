@@ -42,9 +42,15 @@ export function useChannelKeyDisclosure(
   const [isChannelKeyLoading, setIsChannelKeyLoading] = useState(false)
   const operation = useRef<AbortController | null>(null)
 
-  useEffect(() => {
+  const target = open ? channelId : null
+  const [previousTarget, setPreviousTarget] = useState(target)
+  if (target !== previousTarget) {
+    setPreviousTarget(target)
     setDisclosedKey(null)
     setIsChannelKeyLoading(false)
+  }
+
+  useEffect(() => {
     return () => {
       operation.current?.abort()
       operation.current = null

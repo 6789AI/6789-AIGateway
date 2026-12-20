@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -37,6 +38,15 @@ interface TimestampCellProps {
 }
 
 export function TimestampCell(props: TimestampCellProps) {
+  const [localNow, setLocalNow] = useState(Date.now)
+  const useLocalClock =
+    props.now == null && props.format !== 'absolute' && props.timestamp > 0
+  useEffect(() => {
+    if (!useLocalClock) return
+    const timer = window.setInterval(() => setLocalNow(Date.now()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [useLocalClock])
+
   if (!props.timestamp || props.timestamp === -1) {
     return <span className='text-muted-foreground'>-</span>
   }
@@ -54,7 +64,7 @@ export function TimestampCell(props: TimestampCellProps) {
     )
   }
 
-  const now = props.now ?? Date.now()
+  const now = props.now ?? localNow
   const isJustNow = timestampMs <= now && now - timestampMs < 60_000
   const relativeTime = isJustNow
     ? props.justNowLabel

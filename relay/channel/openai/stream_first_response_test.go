@@ -9,10 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -200,4 +202,85 @@ func TestOaiStreamHandler_ZeroOutputDoesNotSetFirstResponseTime(t *testing.T) {
 	require.NotNil(t, usage)
 	assert.Equal(t, 0, usage.CompletionTokens)
 	assert.False(t, info.HasSendResponse())
+}
+
+func TestStreamUpstreamQuotaBeforeOutput(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	const failure = `{"error":{"message":"insufficient balance: private-balance","code":"insufficient_quota"}}`
+	for _, tc := range []struct {
+		name, path string
+		format     types.RelayFormat
+		handler    func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+		events     []string
+		partial    bool
+	}{
+		{"chat", "/v1/chat/completions", types.RelayFormatOpenAI, OaiStreamHandler, []string{failure}, false},
+		{"chat role only", "/v1/chat/completions", types.RelayFormatOpenAI, OaiStreamHandler, []string{`{"choices":[{"delta":{"role":"assistant","content":""}}]}`, failure}, false},
+		{"image", "/v1/images/generations", types.RelayFormatOpenAI, OpenaiImageStreamHandler, []string{`{"type":"error","message":"余额不足 private-balance"}`}, false},
+		{"responses", "/v1/responses", types.RelayFormatOpenAIResponses, OaiResponsesStreamHandler, []string{`{"type":"response.created","response":{"status":"in_progress"}}`, `{"type":"response.failed","response":{"error":{"message":"余额不足 private-balance"}}}`}, false},
+		{"chat with output", "/v1/chat/completions", types.RelayFormatOpenAI, OaiStreamHandler, []string{`{"choices":[{"delta":{"content":"sample output"}}]}`, failure}, true},
+		{"image with output", "/v1/images/generations", types.RelayFormatOpenAI, OpenaiImageStreamHandler, []string{`{"type":"image_generation.completed","b64_json":"sample output"}`, failure}, true},
+		{"responses with output", "/v1/responses", types.RelayFormatOpenAIResponses, OaiResponsesStreamHandler, []string{`{"type":"response.output_text.delta","delta":"sample output"}`, failure}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := "data: " + strings.Join(tc.events, "\n\ndata: ") + "\n\ndata: [DONE]\n\n"
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, tc.path, nil)
+			info := &relaycommon.RelayInfo{OriginModelName: "gpt-4o", IsStream: true, DisablePing: true, StartTime: time.Now(), RelayFormat: tc.format, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o"}}
+			info.SetEstimatePromptTokens(7)
+			resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Content-Type": {"text/event-stream"}}}
+			usage, apiErr := tc.handler(c, info, resp)
+			assert.NotContains(t, rec.Body.String(), "private-balance")
+			if tc.partial {
+				require.Nil(t, apiErr)
+				require.NotNil(t, usage)
+				assert.Contains(t, rec.Body.String(), "sample output")
+				assert.Contains(t, rec.Body.String(), common.UpstreamQuotaErrorMessage)
+				return
+			}
+			require.NotNil(t, apiErr)
+			assert.True(t, service.IsUpstreamQuotaError(apiErr))
+			assert.NotContains(t, apiErr.Error(), "private-balance")
+			assert.Nil(t, usage)
+			assert.NotContains(t, rec.Body.String(), "[DONE]")
+			if tc.format == types.RelayFormatOpenAIResponses {
+				assert.Equal(t, 1, strings.Count(rec.Body.String(), "event: response.failed"))
+				assert.Contains(t, rec.Body.String(), common.UpstreamQuotaErrorMessage)
+			}
+			if rec.Body.Len() > 0 {
+				assert.True(t, types.IsSkipRetryError(apiErr))
+			}
+		})
+	}
+}
+
+func TestOpenAIUntypedQuotaErrorInHTTP200(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		handler    func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+	}{
+		{"chat", "/v1/chat/completions", OpenaiHandler},
+		{"responses", "/v1/responses", OaiResponsesHandler},
+		{"image", "/v1/images/generations", OpenaiImageHandler},
+		{"image stream fallback", "/v1/images/generations", OpenaiImageStreamHandler},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, tc.path, nil)
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "lab"}, IsStream: tc.name == "image stream fallback"}
+			body := `{"error":{"code":"insufficient_quota","message":"private-balance"}}`
+			resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Content-Type": {"application/json"}}}
+			usage, apiErr := tc.handler(c, info, resp)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+			assert.True(t, service.IsUpstreamQuotaError(apiErr))
+			assert.Nil(t, usage)
+			assert.Empty(t, rec.Body.String())
+		})
+	}
 }

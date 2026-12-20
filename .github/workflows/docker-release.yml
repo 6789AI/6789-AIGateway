@@ -53,31 +53,26 @@ jobs:
             RAW_TAG="$RELEASE_TAG"
           fi
 
-          VERSION="$RAW_TAG"
-          if [[ "$VERSION" == v* ]]; then
-            VERSION="${VERSION#v}"
-          fi
-          if [[ ! "$VERSION" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
-            echo "::error::Invalid Docker tag after removing the optional v prefix: '$VERSION'"
+          if [[ ! "$RAW_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+            echo "::error::Invalid release tag"
             exit 1
           fi
-
-          gh release view "$RAW_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
-          if ! git rev-parse --verify --quiet "refs/tags/$RAW_TAG^{commit}" >/dev/null; then
-            echo "::error::Git tag '$RAW_TAG' does not exist or does not resolve to a commit"
+          SOURCE_SHA=$(git rev-parse --verify "refs/tags/$RAW_TAG^{commit}")
+          if [[ "$EVENT_NAME" == release && "$SOURCE_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::Release tag changed after publication"
             exit 1
           fi
-
-          LOWER_VERSION="${VERSION,,}"
-          if [[ "$LOWER_VERSION" =~ (^|[._-])alpha([._-]|[0-9]|$) ]]; then
-            ALIAS="alpha-latest"
-          else
-            ALIAS="latest"
+          ALLOW_LATEST=$(gh release view "$RAW_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json isPrerelease,isDraft --jq 'if .isDraft then "draft" else (.isPrerelease == false) end')
+          if [[ "$ALLOW_LATEST" != true && "$ALLOW_LATEST" != false ]]; then
+            echo "::error::Expected a published Release"
+            exit 1
           fi
+          source .github/scripts/image-tags.sh
 
           echo "alias=$ALIAS" >> "$GITHUB_OUTPUT"
           echo "raw_tag=$RAW_TAG" >> "$GITHUB_OUTPUT"
-          echo "source_sha=$(git rev-parse "refs/tags/$RAW_TAG^{commit}")" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Publishing $IMAGE_NAME:$VERSION and $IMAGE_NAME:$ALIAS from Release $RAW_TAG"
 
@@ -126,7 +121,9 @@ jobs:
           context: .
           platforms: ${{ matrix.platform }}
           push: true
-          tags: ${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.version }}-${{ matrix.arch }}
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.version }}-${{ matrix.arch }}
+            ${{ env.IMAGE_NAME }}:build-${{ github.run_id }}-${{ matrix.arch }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
@@ -164,12 +161,12 @@ jobs:
           set -euo pipefail
           docker buildx imagetools create \
             --tag "$IMAGE_NAME:$VERSION" \
-            "$IMAGE_NAME:$VERSION-amd64" \
-            "$IMAGE_NAME:$VERSION-arm64"
+            "$IMAGE_NAME:build-$GITHUB_RUN_ID-amd64" \
+            "$IMAGE_NAME:build-$GITHUB_RUN_ID-arm64"
           docker buildx imagetools create \
             --tag "$IMAGE_NAME:$ALIAS" \
-            "$IMAGE_NAME:$VERSION-amd64" \
-            "$IMAGE_NAME:$VERSION-arm64"
+            "$IMAGE_NAME:build-$GITHUB_RUN_ID-amd64" \
+            "$IMAGE_NAME:build-$GITHUB_RUN_ID-arm64"
           docker buildx imagetools inspect "$IMAGE_NAME:$VERSION"
 
       - name: Write summary

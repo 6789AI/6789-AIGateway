@@ -40,8 +40,9 @@ type MidjourneyUploadResponse struct {
 }
 
 type MidjourneyResponseWithStatusCode struct {
-	StatusCode int `json:"statusCode"`
-	Response   MidjourneyResponse
+	StatusCode         int `json:"statusCode"`
+	Response           MidjourneyResponse
+	UpstreamQuotaError bool `json:"-"`
 }
 
 type MidjourneyDto struct {

@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -72,6 +73,8 @@ func manageUserQuota(c *gin.Context, req ManageRequest) {
 	params["target_username"] = adjustment.Username
 	params["from"] = adjustment.Before
 	params["to"] = adjustment.After
+	params["from_exact"] = strconv.Itoa(adjustment.Before)
+	params["to_exact"] = strconv.Itoa(adjustment.After)
 	if req.Mode != "override" {
 		params["quota"] = req.Value
 	}

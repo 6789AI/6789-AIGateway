@@ -90,7 +90,6 @@ const headerNavLinkSchema = z
 const headerNavSchema = z.object({
   home: z.boolean(),
   console: z.boolean(),
-  comfyCanvas: z.boolean(),
   pricingEnabled: z.boolean(),
   pricingRequireAuth: z.boolean(),
   rankingsEnabled: z.boolean(),
@@ -115,10 +114,6 @@ const toFormValues = (config: HeaderNavModulesConfig): HeaderNavFormValues => ({
     config.console === undefined
       ? HEADER_NAV_DEFAULT.console
       : Boolean(config.console),
-  comfyCanvas:
-    config.comfyCanvas === undefined
-      ? HEADER_NAV_DEFAULT.comfyCanvas
-      : Boolean(config.comfyCanvas),
   pricingEnabled:
     config.pricing?.enabled === undefined
       ? HEADER_NAV_DEFAULT.pricing.enabled
@@ -175,7 +170,6 @@ export function HeaderNavigationSection({
       ...config,
       home: values.home,
       console: values.console,
-      comfyCanvas: values.comfyCanvas,
       docs: values.docs,
       about: values.about,
       pricing: {
@@ -215,7 +209,6 @@ export function HeaderNavigationSection({
   const linkTitles: Record<string, string> = {
     home: t('Home'),
     console: t('Console'),
-    comfyCanvas: t('Comfy Canvas'),
     pricing: t('Model Square'),
     rankings: t('Rankings'),
     docs: t('Docs'),
@@ -224,7 +217,6 @@ export function HeaderNavigationSection({
   const linkHrefs: Record<string, string> = {
     home: '/',
     console: '/dashboard',
-    comfyCanvas: 'https://comfy.6789api.top/',
     pricing: '/pricing',
     rankings: '/rankings',
     docs: '/docs',
@@ -245,11 +237,6 @@ export function HeaderNavigationSection({
       key: 'console',
       title: t('Console'),
       description: t('User dashboard and quota controls.'),
-    },
-    {
-      key: 'comfyCanvas',
-      title: t('Comfy Canvas'),
-      description: t('Open the Comfy Canvas website in a new tab.'),
     },
     {
       key: 'docs',

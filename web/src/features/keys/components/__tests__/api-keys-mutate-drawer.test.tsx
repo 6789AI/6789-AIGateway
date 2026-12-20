@@ -305,7 +305,16 @@ describe('API key expiry across editing sessions', () => {
         allow_ips: '',
         allow_user_quota_query: true,
       }
-      const second = { ...first, id: 2, name: 'non-expiring', expired_time: -1 }
+      const second = {
+        ...first,
+        id: 2,
+        name: 'non-expiring',
+        expired_time: -1,
+        unlimited_quota: false,
+        remain_quota: 750000,
+        model_limits_enabled: true,
+        model_limits: 'gpt-4o',
+      }
       let resolveDetail!: (value: { data: unknown }) => void
       const detail = new Promise<{ data: unknown }>((resolve) => {
         resolveDetail = resolve
@@ -377,7 +386,14 @@ describe('API key expiry across editing sessions', () => {
       await waitFor(() =>
         expect(put).toHaveBeenLastCalledWith(
           '/api/token/',
-          expect.objectContaining({ id: 2, expired_time: -1 })
+          expect.objectContaining({
+            id: 2,
+            expired_time: -1,
+            unlimited_quota: false,
+            remain_quota: 750000,
+            model_limits_enabled: true,
+            model_limits: 'gpt-4o',
+          })
         )
       )
     }

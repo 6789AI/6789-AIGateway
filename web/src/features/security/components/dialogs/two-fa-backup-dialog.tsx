@@ -37,15 +37,26 @@ interface TwoFABackupDialogProps {
 }
 
 export function TwoFABackupDialog(props: TwoFABackupDialogProps) {
-  const { t } = useTranslation()
-  const [backupCodes, setBackupCodes] = useState<string[]>([])
   const security = useAccountSecurity()
   const cancel = security.cancel
-
   useEffect(() => {
-    setBackupCodes([])
     if (!props.open) cancel()
-  }, [props.open, security.sessionKey, cancel])
+  }, [props.open, cancel])
+
+  if (!props.open) return null
+  return (
+    <TwoFABackupForm key={security.sessionKey} {...props} security={security} />
+  )
+}
+
+function TwoFABackupForm(
+  props: TwoFABackupDialogProps & {
+    security: ReturnType<typeof useAccountSecurity>
+  }
+) {
+  const { t } = useTranslation()
+  const [backupCodes, setBackupCodes] = useState<string[]>([])
+  const security = props.security
 
   const handleOpenChange = (open: boolean) => {
     const changed = !open && backupCodes.length > 0

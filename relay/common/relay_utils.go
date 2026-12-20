@@ -296,6 +296,12 @@ func ValidateBasicTaskRequest(c *gin.Context, info *RelayInfo, action string) *d
 		return createTaskError(err, "invalid_request", http.StatusBadRequest, true)
 	}
 
+	// The legacy video route bypasses the OpenAI Video plugin decoder.
+	// Veo must only use its 8-second default when the duration was omitted.
+	if req.invalidDuration && info.HasChannelMeta() && strings.HasPrefix(info.UpstreamModelName, "veo-") {
+		return createTaskError(fmt.Errorf("duration and seconds must be positive integers"), "invalid_seconds", http.StatusBadRequest, true)
+	}
+
 	if taskErr := validatePrompt(req.Prompt); taskErr != nil {
 		return taskErr
 	}

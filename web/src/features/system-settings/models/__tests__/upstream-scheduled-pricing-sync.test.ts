@@ -25,6 +25,12 @@ import {
 } from '@/features/model-pricing/pricing'
 
 import { adjustSyncPrice } from '../upstream-price-adjustment'
+import {
+  togglePriceField,
+  selectedPriceValues,
+  type FieldSources,
+} from '../upstream-price-fields'
+import { describeSyncPrice } from '../upstream-ratio-sync-helpers'
 
 const weekly = {
   id: 'free-hours',
@@ -97,4 +103,96 @@ describe('upstream scheduled pricing sync', () => {
     })
     expect(values.video_resolution_prices['2k']).toBe(3)
   })
+})
+
+const promotionSource = {
+  model_price: 0.5,
+  billing_mode: 'scheduled_price',
+  price_schedules: [discount],
+}
+const upstreams = {
+  promo: promotionSource,
+  token: { model_ratio: 2 },
+  expression: {
+    billing_mode: 'tiered_expr',
+    billing_expr: 'tier("base", p * 2)',
+  },
+  video: {
+    task_duration_multiplier: false,
+    video_resolution_prices: { '720p': 0 },
+  },
+}
+it.each([true, false])(
+  'keeps a pure discount independent of the other source’s input rate (discount first %s)',
+  (discountFirst) => {
+    const picks = [
+      ['promo', 'price_schedules'],
+      ['token', 'model_ratio'],
+    ] as const
+    let selected: FieldSources = {}
+    for (const [source, field] of discountFirst
+      ? picks
+      : [...picks].reverse()) {
+      selected = togglePriceField(upstreams, selected, source, field, true)
+    }
+    expect(selectedPriceValues(upstreams, selected)).toEqual({
+      model_ratio: 2,
+      price_schedules: [discount],
+    })
+  }
+)
+it('shows a separately selected promotion next to expression pricing in the confirmation', () => {
+  const selected = togglePriceField(
+    upstreams,
+    'expression',
+    'promo',
+    'price_schedules',
+    true
+  )
+  const values = selectedPriceValues(upstreams, selected)
+  expect(values).toEqual({
+    ...upstreams.expression,
+    price_schedules: [discount],
+  })
+  expect(describeSyncPrice(values, (key) => key)).toContain('×0.8')
+})
+it('keeps the local fixed base when another source only supplies a zero resolution price and disables duration billing', () => {
+  const selected = togglePriceField(
+    upstreams,
+    undefined,
+    'video',
+    'task_duration_multiplier',
+    true
+  )
+  const fields = togglePriceField(
+    upstreams,
+    selected,
+    'video',
+    'video_resolution_prices',
+    true
+  )
+  const options = applyPriceSyncSelections(
+    pricingOptions({ ModelPrice: '{"video":1}' }),
+    { video: selectedPriceValues(upstreams, fields) }
+  )
+  expect(pricingValuesByModel(options).get('video')).toEqual({
+    ModelPrice: 1,
+    'billing_setting.task_duration_multiplier': false,
+    'billing_setting.video_resolution_prices': { '720p': 0 },
+  })
+})
+it('requires a compatible base before importing a dependent field and preserves the original on error', () => {
+  const options = pricingOptions({ ModelPrice: '{"m":1}' })
+  expect(() =>
+    applyPriceSyncSelections(options, { m: { completion_ratio: 5 } })
+  ).toThrow()
+  expect(() =>
+    applyPriceSyncSelections(pricingOptions({}), { m: upstreams.video })
+  ).toThrow()
+  expect(() =>
+    applyPriceSyncSelections(pricingOptions({}), {
+      m: { price_schedules: [discount] },
+    })
+  ).toThrow()
+  expect(options.ModelPrice).toBe('{"m":1}')
 })

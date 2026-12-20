@@ -1088,10 +1088,15 @@ type TaskSubmitReq struct {
 	Image          string         `json:"image,omitempty"`
 	Images         []string       `json:"images,omitempty"`
 	Size           string         `json:"size,omitempty"`
+	Resolution     *string        `json:"resolution,omitempty"`
 	Duration       int            `json:"duration,omitempty"`
 	Seconds        string         `json:"seconds,omitempty"`
 	InputReference string         `json:"input_reference,omitempty"`
 	Metadata       map[string]any `json:"metadata,omitempty"`
+
+	// An omitted value and an explicitly invalid duration both disappear
+	// when this legacy DTO is serialized for a plugin.
+	invalidDuration bool
 }
 
 func (t *TaskSubmitReq) GetPrompt() string {
@@ -1117,18 +1122,20 @@ func (t *TaskSubmitReq) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
+	t.invalidDuration = false
 	if len(aux.Duration) > 0 {
 		var durationInt int
-		if err := common.Unmarshal(aux.Duration, &durationInt); err == nil {
-			t.Duration = durationInt
-		} else {
+		err := common.Unmarshal(aux.Duration, &durationInt)
+		if err != nil {
 			var durationStr string
-			if err := common.Unmarshal(aux.Duration, &durationStr); err == nil && durationStr != "" {
-				if v, err := strconv.Atoi(durationStr); err == nil {
-					t.Duration = v
-				}
+			if common.Unmarshal(aux.Duration, &durationStr) == nil {
+				durationInt, err = strconv.Atoi(durationStr)
 			}
 		}
+		if err == nil {
+			t.Duration = durationInt
+		}
+		t.invalidDuration = err != nil || durationInt == 0
 	}
 
 	if len(aux.Seconds) > 0 {
@@ -1141,6 +1148,7 @@ func (t *TaskSubmitReq) UnmarshalJSON(data []byte) error {
 				t.Seconds = secondsStr
 			}
 		}
+		t.invalidDuration = t.invalidDuration || t.Seconds == ""
 	}
 
 	if len(aux.Metadata) > 0 {

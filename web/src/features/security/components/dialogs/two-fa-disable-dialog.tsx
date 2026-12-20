@@ -37,16 +37,31 @@ interface TwoFADisableDialogProps {
 }
 
 export function TwoFADisableDialog(props: TwoFADisableDialogProps) {
+  const security = useAccountSecurity()
+  const cancel = security.cancel
+  useEffect(() => {
+    if (!props.open) cancel()
+  }, [props.open, cancel])
+
+  if (!props.open) return null
+  return (
+    <TwoFADisableForm
+      key={security.sessionKey}
+      {...props}
+      security={security}
+    />
+  )
+}
+
+function TwoFADisableForm(
+  props: TwoFADisableDialogProps & {
+    security: ReturnType<typeof useAccountSecurity>
+  }
+) {
   const { t } = useTranslation()
   const confirmId = useId()
   const [confirmed, setConfirmed] = useState(false)
-  const security = useAccountSecurity()
-  const cancel = security.cancel
-
-  useEffect(() => {
-    setConfirmed(false)
-    if (!props.open) cancel()
-  }, [props.open, security.sessionKey, cancel])
+  const security = props.security
 
   const handleOpenChange = (open: boolean) => {
     if (!open) {

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Bell, Loader2, Mail, Server, Webhook } from 'lucide-react'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -76,8 +76,24 @@ export function NotificationTab({
   const role = profile?.role ?? 0
   const isAdmin = role >= ROLE.ADMIN
   const [loading, setLoading] = useState(false)
-  const [settings, setSettings] = useState(() => normalizeUserSettings())
-  const [thresholdInput, setThresholdInput] = useState('')
+  const [previousProfile, setPreviousProfile] = useState(profile)
+  const [settings, setSettings] = useState(() =>
+    normalizeUserSettings(profile?.setting)
+  )
+  const [thresholdDraft, setThresholdDraft] = useState<string | null>(null)
+  if (previousProfile !== profile) {
+    setPreviousProfile(profile)
+    if (profile?.setting) {
+      setSettings(normalizeUserSettings(profile.setting))
+      setThresholdDraft(null)
+    }
+  }
+  // A saved zero means the site default. Keep the user's exact draft while editing.
+  const thresholdInput =
+    thresholdDraft ??
+    (settings.quota_warning_threshold
+      ? String(quotaUnitsToDollars(settings.quota_warning_threshold))
+      : '')
 
   // Update form field helper
   const updateField = useCallback(
@@ -89,19 +105,6 @@ export function NotificationTab({
     },
     []
   )
-
-  useEffect(() => {
-    if (profile?.setting) {
-      const next = normalizeUserSettings(profile.setting)
-      setSettings(next)
-      // 0 means the site default and shows as an empty input.
-      setThresholdInput(
-        next.quota_warning_threshold
-          ? String(quotaUnitsToDollars(next.quota_warning_threshold))
-          : ''
-      )
-    }
-  }, [profile])
 
   const handleSave = async () => {
     try {
@@ -350,7 +353,7 @@ export function NotificationTab({
                         value={thresholdInput}
                         onChange={(e) => {
                           const value = e.target.value
-                          setThresholdInput(value)
+                          setThresholdDraft(value)
                           updateField(
                             'quota_warning_threshold',
                             value.trim() === ''

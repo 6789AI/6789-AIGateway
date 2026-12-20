@@ -7,7 +7,7 @@ export const meta = {
     en: "Google Veo video generation on the Gemini API (text-to-video and image-to-video)",
     zh: "Google Veo 视频生成（文生视频、图生视频），Gemini API 版本",
   },
-  version: "1.2.0",
+  version: "1.2.1",
   author: { name: "QuantumNous" },
   channelTypes: [24],
   models: ["veo-3.0-generate-001", "veo-3.0-fast-generate-001", "veo-3.1-generate-preview", "veo-3.1-fast-generate-preview"],
@@ -132,6 +132,29 @@ function resolutionForSize(size) {
   return "720p";
 }
 
+// Validate every supplied alias before applying the legacy Veo precedence.
+// Both the wire request and the usage hooks use these exact parameters.
+function veoParameters(req) {
+  const metadata = req.metadata || {};
+  let durationSeconds = 8;
+  for (const [name, value] of [
+    ["seconds", req.seconds],
+    ["duration", req.duration],
+    ["durationSeconds", metadata.durationSeconds],
+  ]) {
+    if (value === undefined) continue;
+    if ((typeof value !== "number" && typeof value !== "string") || ![4, 6, 8].includes(Number(value))) throw new Error(name + " must be one of 4, 6, or 8");
+    durationSeconds = Number(value);
+  }
+  let outputResolution = resolutionForSize(req.size);
+  for (const value of [req.resolution, metadata.resolution]) {
+    if (value === undefined) continue;
+    if (typeof value !== "string" || !["720p", "1080p", "4k"].includes(value.toLowerCase())) throw new Error("resolution must be one of 720p, 1080p, or 4k");
+    outputResolution = value.toLowerCase();
+  }
+  return { durationSeconds, resolution: outputResolution };
+}
+
 function aspectForSize(size) {
   const parts = sizeParts(size);
   if (!parts || parts[0] <= 0 || parts[1] <= 0) return "16:9";
@@ -172,12 +195,8 @@ function imageInput(value, files) {
 
 function converted(ctx) {
   const req = ctx.requestBody || {};
-  const metadata = Object.assign({}, req.metadata || {});
-  const params = Object.assign({}, metadata);
-  if (Number(req.duration) > 0) params.durationSeconds = Number(req.duration);
-  if (!params.resolution && req.size) params.resolution = resolutionForSize(req.size);
+  const params = Object.assign({}, req.metadata, veoParameters(req));
   if (!params.aspectRatio && req.size) params.aspectRatio = aspectForSize(req.size);
-  if (params.resolution) params.resolution = String(params.resolution).toLowerCase();
   params.numberOfVideos = 1;
   const instance = { prompt: req.prompt };
   const image = imageInput((req.images || [])[0], ctx.files);
@@ -208,13 +227,11 @@ export const native = {
     }
     const metadata = Object.assign({}, plainObject(body.parameters) || {});
     const requestBody = { model: model, prompt: instance.prompt, metadata: metadata };
+    const params = veoParameters(requestBody);
     if (metadata.durationSeconds !== undefined) {
-      requestBody.duration = metadata.durationSeconds;
+      requestBody.duration = params.durationSeconds;
       delete metadata.durationSeconds;
-      if ([4, 6, 8].indexOf(Number(requestBody.duration)) < 0) throw new Error("durationSeconds must be one of 4, 6, or 8");
     }
-    if (metadata.resolution !== undefined && ["720p", "1080p", "4k"].indexOf(String(metadata.resolution).toLowerCase()) < 0)
-      throw new Error("resolution must be one of 720p, 1080p, or 4k");
     if (instance.image !== undefined) {
       const inline = plainObject(plainObject(instance.image) && instance.image.inlineData);
       if (!inline || !trimmed(inline.data)) throw new Error("instances[0].image must carry inlineData");
@@ -266,12 +283,8 @@ export function parseSubmitResponse(ctx, resp) {
 }
 
 export function extractUsage(ctx) {
-  const req = ctx.requestBody || {};
-  const metadata = req.metadata || {};
-  let seconds = Number(req.duration);
-  if (!Number.isFinite(seconds) || seconds <= 0) seconds = 8;
-  const resolution = String(metadata.resolution || resolutionForSize(req.size) || "720p").toLowerCase();
-  const facts = { seconds: seconds, resolution: resolution };
+  const params = veoParameters(ctx.requestBody || {});
+  const facts = { seconds: params.durationSeconds, resolution: params.resolution };
   if (ctx.usagePurpose === "billing_ratios" && facts.resolution === "4k") {
     const model = String(ctx.upstreamModel || ctx.model || "");
     if (model.includes("3.1-fast-generate")) facts["resolution-4k"] = 2.333333;
@@ -359,11 +372,9 @@ export const protocols = {
       if (!prompt && images.length === 0) throw new Error("input is required");
       if (images.length && !imageInput(images[0])) throw new Error("input image must be a data URL or base64 value");
       const metadata = Object.assign({}, req.metadata || {});
-      if (Object.prototype.hasOwnProperty.call(req, "resolution")) metadata.resolution = req.resolution;
-      const requestBody = { model: model, prompt: prompt, metadata: metadata };
+      if (metadata.resolution === undefined && req.resolution !== undefined) metadata.resolution = req.resolution;
+      const requestBody = { model: model, prompt: prompt, metadata: metadata, duration: veoParameters(req).durationSeconds };
       if (images.length) requestBody.images = images;
-      if (Object.prototype.hasOwnProperty.call(req, "seconds")) requestBody.duration = req.seconds;
-      else if (Object.prototype.hasOwnProperty.call(req, "duration")) requestBody.duration = req.duration;
       if (Object.prototype.hasOwnProperty.call(req, "size")) requestBody.size = req.size;
       return { kind: "submit", model: model, action: images.length ? "image_to_video" : "text_to_video", requestBody: requestBody };
     },
@@ -442,30 +453,16 @@ protocols.openai_video = {
         if (hasInputReferenceFile) throw new Error("input_reference must be provided once");
         hasInputReferenceFile = true;
       }
-      if (req.metadata !== undefined) {
-        let parsed;
-        try {
-          parsed = JSON.parse(req.metadata);
-        } catch {
-          throw new Error("metadata must be a JSON object string");
-        }
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("metadata must be a JSON object string");
-        req.metadata = parsed;
+    }
+    if (typeof req.metadata === "string") {
+      try {
+        req.metadata = JSON.parse(req.metadata);
+      } catch {
+        throw new Error("metadata must be a JSON object string");
       }
-      if (req.seconds !== undefined) req.seconds = Number(req.seconds);
-      else if (req.duration !== undefined) req.seconds = Number(req.duration);
     }
-    const seconds = req.seconds === undefined ? req.duration : req.seconds;
-    if (seconds !== undefined) {
-      const n = Number(seconds);
-      if (n !== 4 && n !== 6 && n !== 8) throw new Error("seconds must be one of 4, 6, or 8");
-      req.duration = n;
-    }
-    const providedResolution = req.resolution !== undefined ? req.resolution : req.metadata && req.metadata.resolution;
-    if (providedResolution !== undefined && providedResolution !== "") {
-      const resolution = String(providedResolution).toLowerCase();
-      if (resolution !== "720p" && resolution !== "1080p" && resolution !== "4k") throw new Error("resolution must be one of 720p, 1080p, or 4k");
-    }
+    if (req.metadata !== undefined && !plainObject(req.metadata)) throw new Error("metadata must be an object");
+    req.duration = veoParameters(req).durationSeconds;
     if (hasInputReferenceFile) {
       req.images = [{ __fileRef: "request_file:input_reference", encoding: "base64", maxBytes: 20971520 }];
     }

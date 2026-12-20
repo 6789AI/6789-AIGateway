@@ -426,15 +426,50 @@ export function pricingValuesByModel(
   return models
 }
 
+const syncNumbers = {
+  model_price: 'ModelPrice',
+  model_ratio: 'ModelRatio',
+  completion_ratio: 'CompletionRatio',
+  cache_ratio: 'CacheRatio',
+  create_cache_ratio: 'CreateCacheRatio',
+  image_ratio: 'ImageRatio',
+  audio_ratio: 'AudioRatio',
+  audio_completion_ratio: 'AudioCompletionRatio',
+} as const
+
+export function pricingSyncValues(values: PricingValues): PricingSyncValues {
+  const result: PricingSyncValues = {}
+  const mode = values['billing_setting.billing_mode']
+  if (mode !== undefined) result.billing_mode = mode
+  if (mode === 'tiered_expr') {
+    result.billing_expr = values['billing_setting.billing_expr']
+  } else {
+    for (const [field, key] of Object.entries(syncNumbers)) {
+      if (values[key] !== undefined) {
+        Object.assign(result, { [field]: values[key] })
+      }
+    }
+  }
+  for (const field of [
+    'price_schedules',
+    'task_duration_multiplier',
+    'video_resolution_prices',
+  ] as const) {
+    const value = values[`billing_setting.${field}` as PricingKey]
+    if (value !== undefined) Object.assign(result, { [field]: value })
+  }
+  return result
+}
+
 export function applyPriceSyncSelections(
   options: PricingOptions,
-  selections: Record<string, PricingSyncValues>
+  selections: Record<string, PricingSyncValues>,
+  fieldSelections: ReadonlySet<string> = new Set()
 ): PricingOptions {
   let result = options
   const current = pricingValuesByModel(options)
   for (const [name, fields] of Object.entries(selections)) {
     const previous = current.get(name) ?? {}
-    const next: PricingValues = {}
     const expression =
       typeof fields.billing_expr === 'string' &&
       fields.billing_expr.trim() !== ''
@@ -442,41 +477,93 @@ export function applyPriceSyncSelections(
       !expression &&
       fields.model_price === undefined &&
       fields.model_ratio === undefined
-    if (partial) {
-      Object.assign(next, previous)
-    } else if (expression) {
+    const next: PricingValues = partial ? { ...previous } : {}
+    if (expression) {
       next['billing_setting.billing_mode'] = 'tiered_expr'
       next['billing_setting.billing_expr'] = fields.billing_expr
-    } else {
+    } else if (!partial) {
       next['billing_setting.billing_mode'] = 'ratio'
-      const fixed = fields.model_price !== undefined
-      for (const [field, value] of Object.entries(fields)) {
-        if (typeof value !== 'number') continue
-        if (fixed && field !== 'model_price') continue
-        const key = field
-          .split('_')
-          .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-          .join('') as PricingKey
-        if (
-          PRICING_KEYS.includes(key) &&
-          key !== 'billing_setting.plugin_billing_expr'
+    }
+    const fixed =
+      !expression &&
+      (fields.model_price !== undefined ||
+        (partial &&
+          previous.ModelPrice !== undefined &&
+          previous['billing_setting.billing_mode'] !== 'tiered_expr'))
+    const token =
+      !fixed &&
+      next['billing_setting.billing_mode'] !== 'tiered_expr' &&
+      (fields.model_ratio !== undefined ||
+        (partial && previous.ModelRatio !== undefined))
+
+    // A whole quote replaces the old rate card. A field selection only
+    // replaces the chosen ratios, even when the input multiplier changes.
+    if (!expression) {
+      for (const [field, key] of Object.entries(syncNumbers)) {
+        if (fixed && !partial && key !== 'ModelPrice') continue
+        const value = fields[field as keyof typeof syncNumbers]
+        if (value !== undefined) {
+          if (key !== 'ModelPrice' && !token) {
+            throw new Error(
+              t('Select a model ratio for {{model}} first.', { model: name })
+            )
+          }
+          if (
+            typeof value !== 'number' ||
+            !Number.isFinite(value) ||
+            value < 0
+          ) {
+            throw new Error(t('Enter a finite, non-negative price'))
+          }
+          next[key] = value
+        } else if (
+          fieldSelections.has(name) &&
+          token &&
+          key !== 'ModelPrice' &&
+          previous.ModelPrice === undefined &&
+          previous['billing_setting.billing_mode'] !== 'tiered_expr' &&
+          previous[key] !== undefined
         ) {
-          Object.assign(next, { [key]: value })
+          next[key] = previous[key]
         }
       }
     }
-    // Older upstreams omit these fields. Preserve compatible local policies,
-    // while allowing explicit false, zero and empty overrides to take effect.
-    const fixed = next.ModelPrice !== undefined && !expression
+    if (
+      !fixed &&
+      (fields.task_duration_multiplier !== undefined ||
+        fields.video_resolution_prices !== undefined ||
+        fields.price_schedules?.some(
+          (item) => item.adjustment_type !== 'discount'
+        ))
+    ) {
+      throw new Error(
+        t('Select a fixed price for {{model}} first.', { model: name })
+      )
+    }
+    if (
+      partial &&
+      !fixed &&
+      !token &&
+      next['billing_setting.billing_mode'] !== 'tiered_expr' &&
+      fields.price_schedules?.length
+    ) {
+      throw new Error(
+        t('Select a base price for {{model}} first.', { model: name })
+      )
+    }
     const schedules =
       fields.price_schedules ??
       previous['billing_setting.price_schedules']?.filter(
         (schedule) => fixed || schedule.adjustment_type === 'discount'
       )
-    if (schedules !== undefined) {
-      next['billing_setting.price_schedules'] = schedules
-    }
-    if (fixed || (partial && fields.video_resolution_prices !== undefined)) {
+    if (schedules?.length) next['billing_setting.price_schedules'] = schedules
+    else delete next['billing_setting.price_schedules']
+    if (fixed) {
+      if (!partial || fields.price_schedules !== undefined) {
+        next['billing_setting.billing_mode'] = schedules?.length
+          ? 'scheduled_price'
+          : 'ratio'
+      }
       next['billing_setting.task_duration_multiplier'] =
         fields.task_duration_multiplier ??
         previous['billing_setting.task_duration_multiplier']
@@ -484,18 +571,7 @@ export function applyPriceSyncSelections(
         fields.video_resolution_prices ??
         previous['billing_setting.video_resolution_prices']
     }
-    const validated = partial ? next : pricingFromDraft(pricingRow(name, next))
-    if (partial && fixed && fields.price_schedules !== undefined) {
-      validated['billing_setting.billing_mode'] = fields.price_schedules.length
-        ? 'scheduled_price'
-        : 'ratio'
-    }
-    if (expression) {
-      // Sync is a literal import. The editor may normalize request-rule
-      // parentheses, which would otherwise produce another upstream diff.
-      validated['billing_setting.billing_expr'] = fields.billing_expr
-    }
-    result = applyPricingValues(result, validated, [name])
+    result = applyPricingValues(result, next, [name])
   }
   return result
 }

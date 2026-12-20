@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -91,23 +91,20 @@ export function EditTagDialog({ open, onOpenChange }: EditTagDialogProps) {
     allModelsData?.data?.map((m) => m.id).filter(Boolean) || []
   const availableGroups = groupsData?.data || []
 
-  // Initialize form when tag changes
-  useEffect(() => {
-    if (open && currentTag) {
-      setNewTag(currentTag)
-      setModelMapping('')
-      setSelectedGroups([])
-      setCustomModel('')
-
-      // Load tag models
-      if (tagModelsData?.data) {
-        const models = tagModelsData.data.split(',').filter(Boolean)
-        setSelectedModels(models)
-      } else {
-        setSelectedModels([])
-      }
-    }
-  }, [open, currentTag, tagModelsData])
+  const tag = open ? currentTag : null
+  const [loaded, setLoaded] = useState<{
+    tag: typeof tag
+    models: typeof tagModelsData
+  }>()
+  if (!tag && loaded) setLoaded(undefined)
+  if (tag && (tag !== loaded?.tag || tagModelsData !== loaded.models)) {
+    setLoaded({ tag, models: tagModelsData })
+    setNewTag(tag)
+    setModelMapping('')
+    setSelectedGroups([])
+    setCustomModel('')
+    setSelectedModels(tagModelsData?.data?.split(',').filter(Boolean) ?? [])
+  }
 
   const handleAddCustomModel = () => {
     if (!customModel.trim()) return

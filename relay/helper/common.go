@@ -268,31 +268,51 @@ func StringData(c *gin.Context, str string) error {
 	return FlushWriter(c)
 }
 
-// ClientStreamData only inspects errors in upstream events. Model text may
-// itself discuss quotas and must pass through unchanged.
-func ClientStreamData(data string) string {
+// Only inspect error fields. Model output can legitimately discuss quotas.
+func upstreamQuotaEvent(data string) (kind string, hasDetail, matched bool) {
 	if !strings.Contains(data, `"error"`) && !strings.Contains(data, `"upstream_error"`) {
-		return data
+		return "", false, false
 	}
 	event := gjson.Parse(data)
-	kind := event.Get("type").String()
+	kind = event.Get("type").String()
 	detail := event.Get("error")
 	if kind == "response.failed" {
 		detail = event.Get("response.error")
 	}
 	if !common.IsQuotaError(detail.String(), detail.Get("message").String()) {
 		if kind != "error" && kind != "upstream_error" {
-			return data
+			return "", false, false
 		}
 		if !common.IsQuotaError(event.Get("code").String(), event.Get("message").String()) {
-			return data
+			return "", false, false
 		}
+	}
+	return kind, detail.Exists(), true
+}
+
+// StreamQuotaError turns an error-only SSE response into a failed attempt.
+// Once we have written a preamble, another channel cannot take over the stream.
+func StreamQuotaError(c *gin.Context, data string) *types.NewAPIError {
+	if _, _, matched := upstreamQuotaEvent(data); !matched {
+		return nil
+	}
+	err := types.NewOpenAIError(errors.New(common.UpstreamQuotaErrorMessage), "insufficient_quota", http.StatusBadGateway)
+	if c.Writer.Written() {
+		types.ErrOptionWithSkipRetry()(err)
+	}
+	return err
+}
+
+func ClientStreamData(data string) string {
+	kind, hasDetail, matched := upstreamQuotaEvent(data)
+	if !matched {
+		return data
 	}
 	public := gin.H{"code": "upstream_error", "message": common.UpstreamQuotaErrorMessage}
 	if kind == "response.failed" {
 		return common.GetJsonString(gin.H{"type": kind, "response": gin.H{"status": "failed", "error": public}})
 	}
-	if !detail.Exists() {
+	if !hasDetail {
 		public["type"] = kind
 		return common.GetJsonString(public)
 	}

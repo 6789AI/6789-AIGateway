@@ -43,7 +43,12 @@ interface TelegramBindDialogProps {
   onSuccess: () => void
 }
 
-export function TelegramBindDialog({
+export function TelegramBindDialog(props: TelegramBindDialogProps) {
+  if (!props.open) return null
+  return <TelegramBinding {...props} />
+}
+
+function TelegramBinding({
   open,
   onOpenChange,
   botName,
@@ -53,41 +58,45 @@ export function TelegramBindDialog({
   const widgetRef = useRef<HTMLDivElement>(null)
   const [callbackUrl, setCallbackUrl] = useState<string | null>(null)
   const [flowToken, setFlowToken] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  const createBindFlow = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      const response = await startTelegramBind()
-      if (!response.success || !response.data?.callback_url) {
-        throw createServerError(response, t('Failed to start Telegram binding'))
-      }
-      setFlowToken(response.data.flow_token)
-      setCallbackUrl(
-        new URL(response.data.callback_url, window.location.origin).toString()
-      )
-    } catch (bindError: unknown) {
-      setError(
-        bindError instanceof Error
-          ? bindError.message
-          : t('Failed to start Telegram binding')
-      )
-    } finally {
-      setLoading(false)
-    }
+  const createBindFlow = useCallback(() => {
+    return startTelegramBind()
+      .then((response) => {
+        if (!response.success || !response.data?.callback_url) {
+          throw createServerError(
+            response,
+            t('Failed to start Telegram binding')
+          )
+        }
+        setError(null)
+        setFlowToken(response.data.flow_token)
+        setCallbackUrl(
+          new URL(response.data.callback_url, window.location.origin).toString()
+        )
+      })
+      .catch((bindError: unknown) => {
+        setError(
+          bindError instanceof Error
+            ? bindError.message
+            : t('Failed to start Telegram binding')
+        )
+      })
+      .finally(() => {
+        setLoading(false)
+      })
   }, [t])
 
   useEffect(() => {
-    if (!open) {
-      setCallbackUrl(null)
-      setFlowToken(null)
-      setError(null)
-      return
-    }
     void createBindFlow()
-  }, [createBindFlow, open])
+  }, [createBindFlow])
+
+  const retry = () => {
+    setLoading(true)
+    setError(null)
+    void createBindFlow()
+  }
 
   useEffect(() => {
     if (!open || !flowToken) return
@@ -179,7 +188,7 @@ export function TelegramBindDialog({
           {error && (
             <div className='flex flex-col items-center gap-3 text-center'>
               <p className='text-destructive text-sm'>{error}</p>
-              <Button type='button' variant='outline' onClick={createBindFlow}>
+              <Button type='button' variant='outline' onClick={retry}>
                 {t('Retry')}
               </Button>
             </div>

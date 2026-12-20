@@ -177,6 +177,9 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 			task.ImageUrl = responseItem.ImageUrl
 			task.Status = responseItem.Status
 			task.FailReason = responseItem.FailReason
+			if responseItem.Status == "FAILURE" && service.IsMidjourneyQuotaError(responseItem.Description) {
+				task.Description = responseItem.Description
+			}
 			if responseItem.Properties != nil {
 				propertiesStr, _ := common.Marshal(responseItem.Properties)
 				task.Properties = string(propertiesStr)
@@ -331,12 +334,11 @@ func GetUserMidjourney(c *gin.Context) {
 	items := model.GetAllUserTask(userId, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
 	total := model.CountAllUserTask(userId, queryParams)
 
-	for _, midjourney := range items {
-		midjourney.FailReason = common.PublicErrorText(midjourney.FailReason)
-		midjourney.Description = common.PublicErrorText(midjourney.Description)
+	for i, task := range items {
 		if setting.MjForwardUrlEnabled {
-			midjourney.ImageUrl = system_setting.ServerAddress + "/mj/image/" + midjourney.MjId
+			task.ImageUrl = system_setting.ServerAddress + "/mj/image/" + task.MjId
 		}
+		items[i] = service.PublicMidjourneyTask(*task)
 	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(items)

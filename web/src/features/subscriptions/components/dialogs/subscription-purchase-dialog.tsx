@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Crown, CalendarClock, Package } from 'lucide-react'
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -30,6 +30,7 @@ import { Separator } from '@/components/ui/separator'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
+import { formatWalletQuota } from '@/lib/wallet-quota'
 import { DEFAULT_CURRENCY_CONFIG } from '@/stores/system-config-store'
 
 import {
@@ -59,22 +60,23 @@ interface Props {
   purchaseLimit?: number
   purchaseCount?: number
   userQuota?: number
+  userQuotaExact?: string
   onPurchaseSuccess?: () => void | Promise<void>
 }
 
 export function SubscriptionPurchaseDialog(props: Props) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { currency } = useSystemConfig()
   const [paying, setPaying] = useState(false)
-  const [selectedEpayMethod, setSelectedEpayMethod] = useState('')
-
-  useEffect(() => {
-    if (props.open && props.epayMethods && props.epayMethods.length > 0) {
-      setSelectedEpayMethod(props.epayMethods[0].type)
-    } else if (!props.open) {
-      setSelectedEpayMethod('')
-    }
-  }, [props.open, props.epayMethods])
+  const [epayChoice, setEpayChoice] = useState('')
+  if (
+    epayChoice &&
+    (!props.open ||
+      !props.epayMethods?.some((method) => method.type === epayChoice))
+  ) {
+    setEpayChoice('')
+  }
+  const selectedEpayMethod = epayChoice || props.epayMethods?.[0]?.type || ''
 
   const plan = props.plan?.plan
   if (!plan) return null
@@ -306,7 +308,11 @@ export function SubscriptionPurchaseDialog(props: Props) {
           </div>
           <div className='flex items-center justify-between gap-2 text-xs'>
             <span className='text-muted-foreground'>{t('Available')}</span>
-            <span>{formatQuota(userQuota)}</span>
+            <span className='text-right break-all'>
+              {formatWalletQuota(props.userQuota ?? 0, props.userQuotaExact, {
+                language: i18n.resolvedLanguage || i18n.language,
+              })}
+            </span>
           </div>
           {!allowBalancePay ? (
             <Alert variant='destructive'>
@@ -379,7 +385,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
                     label: m.name || m.type,
                   }))}
                   value={selectedEpayMethod}
-                  onValueChange={(v) => v !== null && setSelectedEpayMethod(v)}
+                  onValueChange={(v) => v !== null && setEpayChoice(v)}
                   disabled={limitReached}
                   className='flex-1'
                 />

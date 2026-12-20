@@ -193,6 +193,39 @@ func TestNanoBanana3EditConvertsAlphaMaskAndKeepsReferenceOrder(t *testing.T) {
 	}
 }
 
+func TestNanoBanana3MaskDimensionsMustMatchBaseImage(t *testing.T) {
+	info := geminiImageTestInfo(model_setting.GeminiNanoBanana3Model)
+	info.RelayMode = relayconstant.RelayModeImagesEdits
+	mask := image.NewGray(image.Rect(0, 0, 3, 2))
+	mask.SetGray(0, 0, color.Gray{Y: 255})
+	maskData, err := common.Marshal("data:image/png;base64," + base64.StdEncoding.EncodeToString(imagePNG(t, mask)))
+	require.NoError(t, err)
+	for _, bounds := range []image.Rectangle{image.Rect(0, 0, 4, 2), image.Rect(0, 0, 3, 1)} {
+		base := imagePNG(t, image.NewGray(bounds))
+		baseData, err := common.Marshal("data:image/png;base64," + base64.StdEncoding.EncodeToString(base))
+		require.NoError(t, err)
+		_, err = (&Adaptor{}).ConvertImageRequest(nil, info, dto.ImageRequest{
+			Prompt: "Replace the marked region", Image: baseData, Mask: maskData,
+		})
+		require.ErrorContains(t, err, "mask dimensions must match the base image")
+	}
+	_, err = (&Adaptor{}).ConvertImageRequest(nil, info, dto.ImageRequest{
+		Prompt: "Replace the marked region", Image: []byte(`"data:image/png;base64,AA=="`), Mask: maskData,
+	})
+	require.ErrorContains(t, err, "cannot read base image dimensions")
+
+	converted, err := (&Adaptor{}).ConvertImageRequest(nil, info, dto.ImageRequest{
+		Prompt: "Replace the marked region", Image: []byte(`{"file_uri":"gs://input/base.png","mime_type":"image/png"}`), Mask: maskData,
+	})
+	require.NoError(t, err)
+	parts := converted.(*dto.GeminiChatRequest).Contents[0].Parts
+	require.Len(t, parts, 3)
+	require.NotNil(t, parts[0].FileData)
+	assert.Equal(t, "gs://input/base.png", parts[0].FileData.FileUri)
+	require.NotNil(t, parts[1].ImageMetadata)
+	assert.Equal(t, "MASK", *parts[1].ImageMetadata.ReferenceType)
+}
+
 func TestNanoBanana3MaskEditRejectsAmbiguousMultipartBase(t *testing.T) {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
@@ -223,7 +256,7 @@ func TestNanoBanana3BinaryMaskKeepsGooglePolarity(t *testing.T) {
 		mask := image.NewGray(image.Rect(0, 0, 2, 1))
 		mask.SetGray(1, 0, color.Gray{Y: gray})
 		encoded := base64.StdEncoding.EncodeToString(imagePNG(t, mask))
-		converted, err := nanoBananaBinaryMask(&dto.GeminiInlineData{MimeType: "image/png", Data: encoded})
+		converted, err := nanoBananaBinaryMask(&dto.GeminiInlineData{MimeType: "image/png", Data: encoded}, nil)
 		require.NoError(t, err)
 		if gray == 255 {
 			assert.Equal(t, encoded, converted)

@@ -25,6 +25,12 @@ import { cn } from '@/lib/utils'
 
 import type { PricingSyncValues } from '../types'
 import { PriceAdjustmentSelect } from './price-adjustment-select'
+import { formatPricingNumber } from './pricing-format'
+import {
+  priceFields,
+  hasSyncBase,
+  hasScheduledBase,
+} from './upstream-price-fields'
 import {
   getSyncPriceKind,
   getSyncPriceLines,
@@ -41,6 +47,7 @@ export function SyncPriceCell(props: {
 }) {
   const { t } = useTranslation()
   const kind = getSyncPriceKind(props.values)
+  const lines = getSyncPriceLines(props.values, t)
   if (kind === 'unset') {
     return <span className='text-muted-foreground'>{t('Unset price')}</span>
   }
@@ -91,11 +98,15 @@ export function SyncPriceCell(props: {
             )}
           </code>
         )}
+        {lines.length > 0 && <SyncPriceMetrics lines={lines} />}
       </div>
     )
   }
-  const lines = getSyncPriceLines(props.values, t)
-  if (kind === 'request') {
+  if (
+    kind === 'request' &&
+    typeof props.values.model_price === 'number' &&
+    lines.length === 1
+  ) {
     return (
       <span className='whitespace-nowrap'>
         <span className='font-medium tabular-nums'>{lines[0].value}</span>
@@ -148,12 +159,15 @@ export function SyncSourceHeader(props: { source: string }) {
   const state = context.bulkStates[props.source]
   const count = state?.selections.length ?? 0
   const selected = state?.selectedModels.length ?? 0
+  const whole = count > 0 && selected === count
+  const visibleCount = context.showFields ? state.fieldCount : count
+  const visibleSelected = context.showFields ? state.selectedFields : selected
   const name = getUpstreamDisplayName(props.source, t)
   return (
     <div className='flex min-w-0 items-center gap-2'>
       <Checkbox
-        checked={count > 0 && count === selected}
-        indeterminate={selected > 0 && selected < count}
+        checked={whole}
+        indeterminate={!whole && visibleSelected > 0}
         disabled={context.isDisabled || count === 0}
         aria-label={t('Select all prices from {{source}}', { source: name })}
         onCheckedChange={(checked) =>
@@ -166,7 +180,7 @@ export function SyncSourceHeader(props: { source: string }) {
         {name}
       </span>
       <span className='text-muted-foreground text-xs tabular-nums'>
-        {selected}/{count}
+        {visibleSelected}/{visibleCount}
       </span>
     </div>
   )
@@ -181,11 +195,18 @@ export function SyncSourcePriceCell(props: {
   const model = props.row.model
   const values = props.row.prices.upstreams[props.source]
   if (!values) return <span className='text-muted-foreground'>—</span>
-  const selected = context.selectedSources[model] === props.source
-  const mode = selected ? (context.adjustments[model] ?? 'keep') : 'keep'
-  const result = selected ? context.adjustedPrices[model] : undefined
+  const selection = context.selectedSources[model]
+  const selected = selection === props.source
+  const picked =
+    typeof selection === 'object' &&
+    Object.values(selection).includes(props.source)
+  const active = selected || picked
+  const mode = active ? (context.adjustments[model] ?? 'keep') : 'keep'
+  const result = active ? context.adjustedPrices[model] : undefined
   const same = sameSyncPrice(values, props.row.prices.current)
-  const canSelect = !same || context.showUnchanged || selected
+  const complete = hasSyncBase(values)
+  const canSelect = !same || context.showUnchanged || active
+  const name = getUpstreamDisplayName(props.source, t)
   const confident = Object.values(props.row.differences ?? {}).every(
     (diff) => diff?.confidence?.[props.source] !== false
   )
@@ -193,7 +214,7 @@ export function SyncSourcePriceCell(props: {
     <div
       className={cn(
         'flex min-h-10 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-2 py-1 -mx-2',
-        context.selectedSources[model] === props.source && 'bg-primary/8'
+        active && 'bg-primary/8'
       )}
     >
       {!canSelect ? (
@@ -206,8 +227,10 @@ export function SyncSourcePriceCell(props: {
       ) : (
         <div className='flex shrink-0 items-center gap-2'>
           <Checkbox
-            checked={context.selectedSources[model] === props.source}
-            disabled={context.isDisabled}
+            checked={selected}
+            indeterminate={picked}
+            disabled={context.isDisabled || !complete}
+            title={complete ? undefined : t('Select individual fields')}
             aria-label={t('Select price for {{model}} from {{source}}', {
               model,
               source: getUpstreamDisplayName(props.source, t),
@@ -231,22 +254,22 @@ export function SyncSourcePriceCell(props: {
       <div className='flex min-w-0 flex-1 flex-wrap items-center gap-2'>
         <div className='min-w-0'>
           <SyncPriceCell
-            values={result?.values ?? values}
+            values={selected && result?.values ? result.values : values}
             compareTo={props.row.prices.current}
           />
         </div>
-        {canSelect && context.onAdjustPrices && (
+        {canSelect && (complete || picked) && context.onAdjustPrices && (
           <PriceAdjustmentSelect
             compact
             value={mode}
             currency={context.currency}
-            disabled={context.isDisabled}
+            disabled={context.isDisabled || (context.showFields && !active)}
             label={t('Price adjustment for {{model}} from {{source}}', {
               model,
               source: getUpstreamDisplayName(props.source, t),
             })}
             onChange={(next) => {
-              if (!selected) {
+              if (!active) {
                 context.onSelectPrices([{ model, source: props.source }])
               }
               context.onAdjustPrices?.([model], next)
@@ -254,6 +277,75 @@ export function SyncSourcePriceCell(props: {
           />
         )}
       </div>
+      {context.showFields && context.onSelectField && (
+        <div className='grid w-full min-w-0 gap-1 border-t pt-1 text-xs'>
+          {priceFields(values).map(({ value: field, label }) => {
+            const checked =
+              selected ||
+              (typeof selection === 'object' &&
+                selection[field] === props.source)
+            const raw = values[field]
+            let amount = ''
+            if (typeof raw === 'number') amount = formatPricingNumber(raw)
+            if (typeof raw === 'boolean') {
+              amount = raw ? t('Enabled') : t('Disabled')
+            }
+            if (field === 'price_schedules' && values.price_schedules) {
+              const base = !hasScheduledBase(values)
+                ? ''
+                : `$${formatPricingNumber(values.model_price)} · `
+              amount =
+                base +
+                values.price_schedules
+                  .map((item) =>
+                    item.adjustment_type === 'discount'
+                      ? `×${formatPricingNumber(item.discount_rate)}`
+                      : `$${formatPricingNumber(item.price)}`
+                  )
+                  .join(' / ')
+              if (!amount) amount = t('None')
+            }
+            return (
+              <label
+                className='flex min-h-7 min-w-0 items-center gap-2 whitespace-normal'
+                key={field}
+              >
+                <Checkbox
+                  checked={checked}
+                  aria-description={amount || undefined}
+                  disabled={context.isDisabled}
+                  aria-label={t(
+                    'Select {{field}} for {{model}} from {{source}}',
+                    { field: t(label), model, source: name }
+                  )}
+                  onCheckedChange={(next) =>
+                    context.onSelectField?.(model, props.source, field, next)
+                  }
+                />
+                <span aria-hidden='true' className='min-w-0 break-words'>
+                  {t(label)}
+                </span>
+                {amount && (
+                  <span
+                    aria-hidden='true'
+                    className='ml-auto min-w-0 text-right break-all tabular-nums'
+                  >
+                    {amount}
+                  </span>
+                )}
+              </label>
+            )
+          })}
+        </div>
+      )}
+      {picked && !context.showFields && (
+        <p className='text-primary w-full text-xs whitespace-normal'>
+          {priceFields(values)
+            .filter(({ value }) => selection[value] === props.source)
+            .map(({ label }) => t(label))
+            .join(' · ')}
+        </p>
+      )}
       {result?.error && (
         <p role='alert' className='text-destructive w-full pl-7 text-xs'>
           {t(result.error)}

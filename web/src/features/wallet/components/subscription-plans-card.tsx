@@ -67,6 +67,7 @@ interface SubscriptionPlansCardProps {
   topupInfo: TopupInfo | null
   onAvailabilityChange?: (available: boolean) => void
   userQuota?: number
+  userQuotaExact?: string
   onPurchaseSuccess?: () => void | Promise<void>
 }
 
@@ -98,6 +99,7 @@ export function SubscriptionPlansCard({
   topupInfo,
   onAvailabilityChange,
   userQuota,
+  userQuotaExact,
   onPurchaseSuccess,
 }: SubscriptionPlansCardProps) {
   const { t } = useTranslation()
@@ -116,6 +118,24 @@ export function SubscriptionPlansCard({
 
   const [purchaseOpen, setPurchaseOpen] = useState(false)
   const [selectedPlan, setSelectedPlan] = useState<PlanRecord | null>(null)
+  const [now, setNow] = useState(() => Date.now() / 1000)
+
+  // Refresh the active flag and remaining days at the next visible change.
+  useEffect(() => {
+    let delay = Infinity
+    for (const { subscription } of allSubscriptions) {
+      const remaining = subscription.end_time - now
+      if (subscription.status === 'active' && remaining >= 0) {
+        delay = Math.min(delay, remaining % 86400)
+      }
+    }
+    if (!Number.isFinite(delay)) return
+    const timer = window.setTimeout(
+      () => setNow(Date.now() / 1000),
+      Math.max(0, (now + delay) * 1000 - Date.now()) + 1
+    )
+    return () => window.clearTimeout(timer)
+  }, [allSubscriptions, now])
 
   const enableStripe = !!topupInfo?.enable_stripe_topup
   const enableCreem = !!topupInfo?.enable_creem_topup
@@ -146,6 +166,7 @@ export function SubscriptionPlansCard({
           res.data.billing_preference || 'subscription_first'
         )
         setActiveSubscriptions(res.data.subscriptions || [])
+        setNow(Date.now() / 1000)
         setAllSubscriptions(res.data.all_subscriptions || [])
       }
     } catch (error) {
@@ -225,7 +246,6 @@ export function SubscriptionPlansCard({
   const getRemainingDays = (sub: UserSubscriptionRecord) => {
     const endTime = sub?.subscription?.end_time || 0
     if (!endTime) return 0
-    const now = Date.now() / 1000
     return Math.max(0, Math.ceil((endTime - now) / 86400))
   }
 
@@ -408,7 +428,6 @@ export function SubscriptionPlansCard({
                     planTitleMap.get(subscription?.plan_id) || ''
                   const remainDays = getRemainingDays(sub)
                   const usagePercent = getUsagePercent(sub)
-                  const now = Date.now() / 1000
                   const isExpired = (subscription?.end_time || 0) < now
                   const isCancelled = subscription?.status === 'cancelled'
                   const isActive =
@@ -649,6 +668,7 @@ export function SubscriptionPlansCard({
         enableOnlineTopUp={enableOnlineTopUp}
         epayMethods={epayMethods}
         userQuota={userQuota}
+        userQuotaExact={userQuotaExact}
         onPurchaseSuccess={onPurchaseSuccess}
         purchaseLimit={
           selectedPlan?.plan?.max_purchase_per_user

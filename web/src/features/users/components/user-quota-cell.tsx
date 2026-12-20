@@ -20,31 +20,39 @@ import { useTranslation } from 'react-i18next'
 
 import { QuotaDetailsPopover } from '@/components/quota-details-popover'
 import { StatusBadge } from '@/components/status-badge'
-import { formatQuotaWithCurrency, getCurrencyDisplay } from '@/lib/currency'
+import { getCurrencyDisplay } from '@/lib/currency'
 import { cn } from '@/lib/utils'
+import { formatWalletQuota } from '@/lib/wallet-quota'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 type UserQuotaCellProps = {
   remaining: number
   used: number
+  remainingExact?: string
+  usedExact?: string
 }
 
 export function UserQuotaCell(props: UserQuotaCellProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   useSystemConfigStore((state) => state.config.currency)
 
   const { meta: currency } = getCurrencyDisplay()
   const quotaUnit = currency.kind === 'tokens' ? t('Tokens') : currency.symbol
   const hasQuota = props.remaining !== 0 || props.used !== 0
-  const formattedRemaining = formatQuotaWithCurrency(props.remaining, {
-    showSymbol: false,
-  })
-  const formattedUsed = formatQuotaWithCurrency(props.used, {
+  const formattedRemaining = formatWalletQuota(
+    props.remaining,
+    props.remainingExact,
+    { language, showSymbol: false }
+  )
+  const formattedUsed = formatWalletQuota(props.used, props.usedExact, {
+    language,
     showSymbol: false,
   })
 
   return (
     <QuotaDetailsPopover
+      triggerClassName='whitespace-normal break-all'
       title={`${t('Quota')} (${quotaUnit})`}
       triggerLabel={
         hasQuota
@@ -68,7 +76,7 @@ export function UserQuotaCell(props: UserQuotaCellProps) {
           </span>
           <span
             data-table-text='secondary'
-            className='text-muted-foreground flex items-baseline gap-1 text-xs font-normal'
+            className='text-muted-foreground flex flex-wrap items-baseline gap-1 text-xs font-normal'
           >
             <span>{t('Used amount')}</span>
             <span>{formattedUsed}</span>

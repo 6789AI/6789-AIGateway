@@ -32,9 +32,12 @@ func SetUpLogger(server *gin.Engine) {
 				tag = "web"
 			}
 			path := param.Path
-			// OAuth callbacks carry one-time codes and state in the query string.
+			// OAuth and payment callbacks may contain one-time codes or signed payment details.
 			// Redact the log value only; the handler still needs the original query.
-			if strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") {
+			callbackPath := param.Request.URL.Path
+			if strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") ||
+				callbackPath == "/api/user/epay/notify" || callbackPath == "/api/subscription/epay/notify" ||
+				callbackPath == "/api/subscription/epay/return" || callbackPath == "/api/stripe/webhook" {
 				path, _, _ = strings.Cut(path, "?")
 			} else if param.Request.URL.RawQuery != "" {
 				query := param.Request.URL.Query().Encode()
@@ -45,7 +48,11 @@ func SetUpLogger(server *gin.Engine) {
 				// with ?key=.
 				path = param.Request.URL.Path
 			}
-			return fmt.Sprintf("[GIN] %s | %s | %s | %3d | %13v | %15s | %7s %s\n",
+			var diagnostic string
+			if overload, ok := param.Keys[overloadLogKey].(*common.SystemOverload); ok {
+				diagnostic = fmt.Sprintf(" | reason=%s usage=%.1f%% threshold=%d%%", overload.Code, overload.Usage, overload.Threshold)
+			}
+			return fmt.Sprintf("[GIN] %s | %s | %s | %3d | %13v | %15s | %7s %s%s\n",
 				param.TimeStamp.Format("2006/01/02 - 15:04:05"),
 				tag,
 				requestID,
@@ -54,6 +61,7 @@ func SetUpLogger(server *gin.Engine) {
 				param.ClientIP,
 				param.Method,
 				path,
+				diagnostic,
 			)
 		},
 	}))

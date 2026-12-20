@@ -1349,7 +1349,7 @@ func TestRefundTaskQuota_TokenFailureCompensatesFunding(t *testing.T) {
 	task := makeTask(userID, 0, preConsumed, missingTokenID, BillingSourceWallet, 0)
 	require.NoError(t, model.DB.Create(task).Error)
 
-	assert.False(t, RefundTaskQuota(ctx, task, "token was deleted"))
+	assert.False(t, RefundTaskQuota(ctx, task, "token never existed"))
 	assert.Equal(t, initialQuota, getUserQuota(t, userID), "funding must be compensated when token refund fails")
 	assert.Equal(t, preConsumed, getTaskQuota(t, task.ID), "pending marker must remain for retry")
 	assert.Equal(t, int64(0), countLogs(t))
@@ -1560,8 +1560,7 @@ func TestRecalculateTaskQuota_PersistenceFailureCompensatesAdjustments(t *testin
 	const initialQuota = 10_000
 	seedUser(t, userID, initialQuota)
 
-	// A positive ID that is not present makes UpdateQuota fail after funding has
-	// been adjusted, exercising the compensation path.
+	// A missing persisted reservation must prevent any charge.
 	task := makeTask(userID, 0, preConsumed, 0, BillingSourceWallet, 0)
 	task.ID = 160016
 

@@ -828,6 +828,9 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 // 仅当渠道类型为 Gemini 或 Vertex 时触发；其他渠道或出错时返回 nil。
 // 当非 OpenAI Video API 时，还会构建自定义格式的响应体。
 func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bool) []byte {
+	if task.IsNonVideoTask() || taskcommon.IsLegacySora(task) {
+		return nil
+	}
 	channelModel, err := model.GetChannelById(task.ChannelId, true)
 	if err != nil {
 		return nil
@@ -835,13 +838,23 @@ func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bo
 	if channelModel.Type != constant.ChannelTypeVertexAi && channelModel.Type != constant.ChannelTypeGemini {
 		return nil
 	}
+	// A reconfigured channel must not receive a different provider's job
+	// or the key saved with it. Both numeric and plugin identities exist.
+	platform := constant.TaskPlatform(strconv.Itoa(channelModel.Type))
+	if task.Platform != "" && task.Platform != platform && string(task.Platform) != taskPluginKeys[platform] {
+		return nil
+	}
+	// Expired or delayed provider operations cannot change a settled result.
+	if task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
+		return realtimeVideoResponse(task, isOpenAIVideoAPI)
+	}
 
 	baseURL := constant.GetChannelBaseURL(channelModel.Type)
 	if channelModel.GetBaseURL() != "" {
 		baseURL = channelModel.GetBaseURL()
 	}
 	proxy := channelModel.GetSetting().Proxy
-	adaptor := GetTaskAdaptor(constant.TaskPlatform(strconv.Itoa(channelModel.Type)))
+	adaptor := GetTaskAdaptor(platform)
 	if adaptor == nil {
 		return nil
 	}
@@ -859,54 +872,41 @@ func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bo
 		return nil
 	}
 	defer resp.Body.Close()
+	// A failed lookup is not a generation result. Leave retry policy to the poller.
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return realtimeVideoResponse(task, isOpenAIVideoAPI)
+	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil
 	}
-
 	ti, err := adaptor.ParseTaskResult(task, resp, body)
 	if err != nil || ti == nil {
 		return nil
 	}
 
-	snap := task.Snapshot()
-	status := model.TaskStatus(ti.Status)
-	finished := status == model.TaskStatusSuccess || status == model.TaskStatusFailure
-	if finished && snap.Status != model.TaskStatusSuccess && snap.Status != model.TaskStatusFailure {
-		// Finishing a task settles or refunds it. Let the poller record the
-		// final status, as it does for every other task, so that happens once.
-		upstreamID := task.GetUpstreamTaskID()
-		_ = service.UpdateVideoTasks(context.Background(), task.Platform,
-			map[int][]string{task.ChannelId: {upstreamID}}, map[string]*model.Task{upstreamID: task})
-	} else {
-		// 将上游最新状态更新到 task
-		if ti.Status != "" {
-			task.Status = status
-		}
-		if ti.Progress != "" {
-			task.Progress = ti.Progress
-		}
-		if strings.HasPrefix(ti.Url, "data:") {
-			// data: URI — kept in Data, not ResultURL
-		} else if ti.Url != "" {
-			task.PrivateData.ResultURL = ti.Url
-		} else if task.Status == model.TaskStatusSuccess {
-			// No URL from adaptor — construct proxy URL using public task ID
-			task.PrivateData.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
-		}
-
-		if !snap.Equal(task.Snapshot()) {
-			_, _ = task.UpdateWithStatus(snap.Status)
-		}
+	// Reuse this response rather than fetching the operation a second time.
+	// A background poll may win the CAS while this request is in flight.
+	candidate := *task
+	if err := service.ApplyVideoTaskResult(ctx, adaptor, &candidate, ti, body, task.NextPollAt); err != nil {
+		return nil
 	}
+	stored, found, err := model.GetByTaskId(task.UserId, task.TaskID)
+	if err != nil || !found || stored.ID != task.ID || !stored.ResultRetrievable() {
+		return nil
+	}
+	*task = *stored
+	return realtimeVideoResponse(task, isOpenAIVideoAPI)
+}
 
+func realtimeVideoResponse(task *model.Task, isOpenAIVideoAPI bool) []byte {
 	// 统一由调用者处理 OpenAI 格式和额度错误，避免把失败原因当作 URL 透传。
 	if isOpenAIVideoAPI || task.IsUpstreamQuotaFailure() {
 		return nil
 	}
 
 	// 非 OpenAI Video API: 构建自定义格式响应
-	format := detectVideoFormat(body)
+	format := detectVideoFormat(task.Data)
 	out := map[string]any{
 		"error":    nil,
 		"format":   format,

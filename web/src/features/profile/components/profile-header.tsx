@@ -26,8 +26,9 @@ import { Card, CardContent } from '@/components/ui/card'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
-import { formatCompactNumber, formatQuota } from '@/lib/format'
+import { formatCompactNumber } from '@/lib/format'
 import { getRoleLabel } from '@/lib/roles'
+import { formatWalletQuota } from '@/lib/wallet-quota'
 
 import { getDisplayName } from '../lib'
 import type { UserProfile } from '../types'
@@ -47,7 +48,8 @@ export function ProfileHeader({
   loading,
   onSettingsClick,
 }: ProfileHeaderProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
 
   if (loading) {
     return (
@@ -99,14 +101,18 @@ export function ProfileHeader({
   }[] = [
     {
       label: t('Current Balance'),
-      value: formatQuota(profile.quota),
+      value: formatWalletQuota(profile.quota, profile.quota_exact, {
+        language,
+      }),
       description: t('Remaining quota'),
       icon: WalletCards,
       tone: 'success',
     },
     {
       label: t('Total Usage'),
-      value: formatQuota(profile.used_quota),
+      value: formatWalletQuota(profile.used_quota, profile.used_quota_exact, {
+        language,
+      }),
       description: t('Total consumed quota'),
       icon: BarChart3,
       tone: 'info',
@@ -208,7 +214,7 @@ export function ProfileHeader({
                 </div>
               </div>
 
-              <div className='text-foreground mt-1.5 truncate font-mono text-lg font-bold tracking-tight tabular-nums sm:mt-2 sm:text-2xl'>
+              <div className='text-foreground mt-1.5 font-mono text-lg font-bold tracking-tight break-all tabular-nums sm:mt-2 sm:text-2xl'>
                 {item.value}
               </div>
               <div className='text-muted-foreground/60 mt-1 hidden text-xs md:block'>

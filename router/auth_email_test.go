@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
@@ -22,6 +23,81 @@ type authEmailTransport func(*http.Request) (*http.Response, error)
 
 func (f authEmailTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func TestEmailBindingProtectsOnlyCodeDeliveryWithEmailChallenge(t *testing.T) {
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	t.Cleanup(func() { model.DB, model.LOG_DB = previousDB, previousLogDB })
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserSession{}, &model.AuditLog{}))
+	previousSession, previousRDB := common.SessionSecret, common.RDB
+	previousMaster, previousScope := common.TurnstileCheckEnabled, common.BotProtectionEmailVerificationEnabled
+	previousProvider, previousSecret := common.BotProtectionProvider, common.TurnstileSecretKey
+	previousTransport := http.DefaultTransport
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() {
+		common.SessionSecret, common.RDB = previousSession, previousRDB
+		common.TurnstileCheckEnabled, common.BotProtectionEmailVerificationEnabled = previousMaster, previousScope
+		common.BotProtectionProvider, common.TurnstileSecretKey = previousProvider, previousSecret
+		http.DefaultTransport = previousTransport
+		_ = client.Close()
+	})
+	common.SessionSecret = "email-binding-test-secret"
+	common.RedisEnabled, common.RDB = true, client
+	common.BotProtectionProvider, common.TurnstileSecretKey = common.BotProtectionProviderTurnstile, "test-secret"
+	http.DefaultTransport = authEmailTransport(func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, "challenges.cloudflare.com", req.URL.Host)
+		body := `{"success":false}`
+		if req.FormValue("response") == "fresh" {
+			body = `{"success":true}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	user := model.User{Username: "email-binding", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+	require.NoError(t, model.DB.Create(&user).Error)
+	bundle, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "email-binding-test")
+	require.NoError(t, err)
+	engine := gin.New()
+	SetApiRouter(engine)
+
+	// Omit the step-up and flow credentials to check that passing the human
+	// challenge still leaves both account checks in place.
+	for _, tc := range []struct {
+		path, proof      string
+		master, scope    bool
+		code, messageKey string
+	}{
+		{"/start", "", true, true, "", "Please complete the human verification"},
+		{"/resend", "", true, true, "", "Please complete the human verification"},
+		{"/start", "expired", true, true, "", "Verification failed. Please try again."},
+		{"/resend", "expired", true, true, "", "Verification failed. Please try again."},
+		{"/start", "fresh", true, true, "SECURITY_PROOF_REQUIRED", ""},
+		{"/resend", "fresh", true, true, "AUTH_FLOW_INVALID", ""},
+		{"/start", "", true, false, "SECURITY_PROOF_REQUIRED", ""},
+		{"/resend", "", true, false, "AUTH_FLOW_INVALID", ""},
+		{"/start", "", false, true, "SECURITY_PROOF_REQUIRED", ""},
+		{"", "", true, true, "AUTH_FLOW_INVALID", ""},
+	} {
+		server.FlushAll()
+		common.TurnstileCheckEnabled, common.BotProtectionEmailVerificationEnabled = tc.master, tc.scope
+		req := httptest.NewRequest(http.MethodPost, "/api/oauth/email/bind"+tc.path, strings.NewReader(`{"email":"new@example.org"}`))
+		req.Header.Set("Authorization", "Bearer "+bundle.AccessToken)
+		req.Header.Set("X-Bot-Protection", tc.proof)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		var result struct {
+			Success    bool
+			Code       string
+			MessageKey string `json:"message_key"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &result))
+		assert.False(t, result.Success)
+		if tc.messageKey != "" {
+			assert.Equal(t, tc.messageKey, result.MessageKey, "%+v", tc)
+		}
+		assert.Equal(t, tc.code, result.Code, "%+v", tc)
+	}
 }
 
 func TestPublicEmailDeliveryRequiresEnabledFlowAndTurnstile(t *testing.T) {

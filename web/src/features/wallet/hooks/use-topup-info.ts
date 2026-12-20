@@ -16,19 +16,20 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 
 import { handleServerError } from '@/lib/handle-server-error'
+import { MAX_WALLET_QUOTA } from '@/lib/wallet-quota'
 
 import { getTopupInfo } from '../api'
 import {
   generatePresetAmounts,
   mergePresetAmounts,
   getMinTopupAmount,
+  parseTopupAmount,
 } from '../lib'
 import type {
   TopupInfo,
-  PresetAmount,
   CreemProduct,
   PaymentMethod,
   WaffoPayMethod,
@@ -165,9 +166,35 @@ function parseDiscountMap(data: unknown): Record<number, number> {
   )
 }
 
-export function useTopupInfo() {
+function availablePresets(topupInfo: TopupInfo | null, tokenUnit?: number) {
+  if (!topupInfo) return []
+  // Older installations can still have dollar-sized defaults in token mode.
+  // Discard unusable choices rather than treating their discount keys as tokens.
+  const presets = mergePresetAmounts(
+    topupInfo.amount_options,
+    topupInfo.discount || {}
+  )
+  if (tokenUnit === undefined) {
+    return presets.length
+      ? presets
+      : generatePresetAmounts(getMinTopupAmount(topupInfo))
+  }
+  const valid = presets.filter(
+    ({ value }) =>
+      value < MAX_WALLET_QUOTA && parseTopupAmount(value, tokenUnit) > 0
+  )
+  if (valid.length) return valid
+  return generatePresetAmounts(getMinTopupAmount(topupInfo, tokenUnit)).filter(
+    ({ value }) => value < MAX_WALLET_QUOTA
+  )
+}
+
+export function useTopupInfo(tokenUnit?: number) {
   const [topupInfo, setTopupInfo] = useState<TopupInfo | null>(null)
-  const [presetAmounts, setPresetAmounts] = useState<PresetAmount[]>([])
+  const presetAmounts = useMemo(
+    () => availablePresets(topupInfo, tokenUnit),
+    [topupInfo, tokenUnit]
+  )
   const [loading, setLoading] = useState(true)
 
   const fetchTopupInfo = useCallback(async () => {
@@ -196,18 +223,6 @@ export function useTopupInfo() {
       }
 
       setTopupInfo(processedData)
-
-      if (processedData.amount_options.length > 0) {
-        const customPresets = mergePresetAmounts(
-          processedData.amount_options,
-          processedData.discount || {}
-        )
-        setPresetAmounts(customPresets)
-      } else {
-        const minTopup = getMinTopupAmount(processedData)
-        const defaultPresets = generatePresetAmounts(minTopup)
-        setPresetAmounts(defaultPresets)
-      }
     } catch (err) {
       handleServerError(err)
     } finally {

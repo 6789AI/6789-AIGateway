@@ -78,7 +78,20 @@ type PreparedOAuthBinding = AccountSecurityResult & {
   url: string
 }
 
-export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
+export function AccountBindings(props: AccountBindingsProps) {
+  const security = useAccountSecurity()
+  return (
+    <SessionBindings key={security.sessionKey} {...props} security={security} />
+  )
+}
+
+function SessionBindings({
+  profile,
+  onUpdate,
+  security,
+}: AccountBindingsProps & {
+  security: ReturnType<typeof useAccountSecurity>
+}) {
   const { t } = useTranslation()
   const dialogs = useDialogs<DialogKey>()
   const { status, loading } = useStatus()
@@ -86,7 +99,6 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
   const [unbindTarget, setUnbindTarget] = useState<CustomOAuthBinding | null>(
     null
   )
-  const security = useAccountSecurity()
   const unbinding = security.pending
   const [preparedBinding, setPreparedBinding] =
     useState<PreparedOAuthBinding | null>(null)
@@ -101,21 +113,21 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
     [customBindings]
   )
 
-  const fetchCustomBindings = useCallback(async () => {
-    if (!customProviders || customProviders.length === 0) return
-    try {
-      const res = await getSelfOAuthBindings()
-      if (res.success && res.data) {
-        setCustomBindings(res.data)
-      }
-    } catch {
-      // ignore
-    }
-  }, [customProviders])
+  const hasCustomProviders = Boolean(customProviders?.length)
+  const fetchCustomBindings = useCallback(() => {
+    if (!hasCustomProviders) return
+    return getSelfOAuthBindings()
+      .then((res) => {
+        if (res.success && res.data) setCustomBindings(res.data)
+      })
+      .catch(() => {
+        // Custom bindings are optional.
+      })
+  }, [hasCustomProviders])
 
   useEffect(() => {
-    fetchCustomBindings()
-  }, [fetchCustomBindings])
+    void fetchCustomBindings()
+  }, [fetchCustomBindings, customProviders])
 
   const handleUnbindCustom = async () => {
     if (!unbindTarget) return
@@ -219,13 +231,6 @@ export function AccountBindings({ profile, onUpdate }: AccountBindingsProps) {
 
   const handleBindCustomOAuth = (provider: CustomOAuthProviderInfo) =>
     startOAuthBinding(provider.slug)
-
-  const closeDialogs = dialogs.closeAll
-  useEffect(() => {
-    setPreparedBinding(null)
-    setUnbindTarget(null)
-    closeDialogs()
-  }, [security.sessionKey, closeDialogs])
 
   if (!profile || !status || loading) return null
 

@@ -359,7 +359,7 @@ function activeRules(config) {
     try {
       regex = new RegExp(source, flags);
     } catch (e) {
-      throw new Error('Rule "' + id + '" has an invalid regular expression');
+      throw new Error('Rule "' + id + '" has an invalid regular expression', { cause: e });
     }
     rules.push({
       id: id,
