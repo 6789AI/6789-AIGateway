@@ -81,6 +81,7 @@ type BillingSnapshot struct {
 	ExprVersion               int            `json:"expr_version"`
 	TaskUsageBilling          bool           `json:"task_usage_billing,omitempty"`
 	UsageFacts                map[string]any `json:"usage_facts,omitempty"`
+	DiscountRate              *float64       `json:"discount_rate,omitempty"`
 }
 
 // TieredResult holds everything needed after running tiered settlement.

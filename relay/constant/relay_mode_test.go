@@ -13,6 +13,9 @@ func TestPath2RelayMode(t *testing.T) {
 	}{
 		{path: "/v1/alpha/search", want: RelayModeAlphaSearch},
 		{path: "/v1/alpha/search?foo=1", want: RelayModeAlphaSearch},
+		{path: AsyncImageGenerationSelectionPath, want: RelayModeImageSubmit},
+		{path: "/v1/images/generations/task-123", want: RelayModeImageFetch},
+		{path: "/v1/images/generations", want: RelayModeImagesGenerations},
 		{path: "/v1/tools/search", want: RelayModeToolsSearch},
 		{path: "/v1/tools/fetch", want: RelayModeToolsFetch},
 	}

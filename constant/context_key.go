@@ -9,6 +9,11 @@ const (
 
 	ContextKeyOriginalModel    ContextKey = "original_model"
 	ContextKeyRequestStartTime ContextKey = "request_start_time"
+	// ContextKeyChannelSelectionPath overrides the public request path only for
+	// channel selection and affinity matching.
+	ContextKeyChannelSelectionPath ContextKey = "channel_selection_path"
+	ContextKeyAsyncImageRequest    ContextKey = "async_image_request"
+	ContextKeyFluxPortParent       ContextKey = "fluxport_parent"
 
 	/* token related keys */
 	ContextKeyTokenUnlimited         ContextKey = "token_unlimited_quota"
@@ -53,14 +58,15 @@ const (
 	ContextKeyAutoGroupRetryIndex ContextKey = "auto_group_retry_index"
 
 	/* user related keys */
-	ContextKeyUserId      ContextKey = "id"
-	ContextKeyUserSetting ContextKey = "user_setting"
-	ContextKeyUserQuota   ContextKey = "user_quota"
-	ContextKeyUserStatus  ContextKey = "user_status"
-	ContextKeyUserEmail   ContextKey = "user_email"
-	ContextKeyUserGroup   ContextKey = "user_group"
-	ContextKeyUsingGroup  ContextKey = "group"
-	ContextKeyUserName    ContextKey = "username"
+	ContextKeyUserId               ContextKey = "id"
+	ContextKeyUserSetting          ContextKey = "user_setting"
+	ContextKeyUserQuota            ContextKey = "user_quota"
+	ContextKeyUserStatus           ContextKey = "user_status"
+	ContextKeyUserEmail            ContextKey = "user_email"
+	ContextKeyUserGroup            ContextKey = "user_group"
+	ContextKeyUserAuthorizedGroups ContextKey = "user_authorized_groups"
+	ContextKeyUsingGroup           ContextKey = "group"
+	ContextKeyUserName             ContextKey = "username"
 
 	ContextKeyLocalCountTokens ContextKey = "local_count_tokens"
 

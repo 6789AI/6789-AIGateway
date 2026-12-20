@@ -18,6 +18,7 @@ type EndpointInfo struct {
 // defaultEndpointInfoMap 保存内置端点的默认 Path 与 Method
 var defaultEndpointInfoMap = map[constant.EndpointType]EndpointInfo{
 	constant.EndpointTypeOpenAI:                {Path: "/v1/chat/completions", Method: "POST"},
+	constant.EndpointTypeOpenAIVideo:           {Path: "/v1/videos", Method: "POST"},
 	constant.EndpointTypeOpenAIResponse:        {Path: "/v1/responses", Method: "POST"},
 	constant.EndpointTypeOpenAIResponseCompact: {Path: "/v1/responses/compact", Method: "POST"},
 	constant.EndpointTypeOpenAIAlphaSearch:     {Path: "/v1/alpha/search", Method: "POST"},
@@ -28,6 +29,10 @@ var defaultEndpointInfoMap = map[constant.EndpointType]EndpointInfo{
 	constant.EndpointTypeJinaRerank:            {Path: "/v1/rerank", Method: "POST"},
 	constant.EndpointTypeImageGeneration:       {Path: "/v1/images/generations", Method: "POST"},
 	constant.EndpointTypeEmbeddings:            {Path: "/v1/embeddings", Method: "POST"},
+	constant.EndpointTypeTripo3DGenerate:       {Path: constant.Tripo3DGeneratePath, Method: "POST"},
+	constant.EndpointTypeTripo3DSegment:        {Path: constant.Tripo3DSegmentPath, Method: "POST"},
+	constant.EndpointTypeTripo3DDecimate:       {Path: constant.Tripo3DDecimatePath, Method: "POST"},
+	constant.EndpointTypeTripo3DImage2Decimate: {Path: constant.Tripo3DImage2DecimatePath, Method: "POST"},
 }
 
 // GetDefaultEndpointInfo 返回指定端点类型的默认信息以及是否存在
