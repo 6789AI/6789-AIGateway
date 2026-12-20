@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relay/channel/task/fluxport"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/types"
@@ -51,12 +52,14 @@ func GetTask(c *gin.Context) {
 		createdAt = task.SubmitTime
 	}
 	failReason := task.PublicFailReason()
+	if task.IsUpstreamQuotaFailure() {
+		failReason = common.UpstreamQuotaErrorMessage
+	}
 	if task.Status == model.TaskStatusSuccess && task.HasLegacyResultURL() {
 		failReason = ""
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"task_id":     task.TaskID,
-		"platform":    task.Platform,
 		"status":      task.Status,
 		"progress":    task.Progress,
 		"fail_reason": failReason,
@@ -253,21 +256,14 @@ func taskHasPluginExecution(task *model.Task) bool {
 }
 
 func legacyVideoAvailable(task *model.Task) bool {
-	if task == nil || task.Status != model.TaskStatusSuccess ||
-		taskHasPluginExecution(task) || task.Platform == constant.TaskPlatformSuno ||
-		strings.TrimSpace(task.GetResultURL()) == "" {
+	if task == nil || task.Status != model.TaskStatusSuccess || taskHasPluginExecution(task) {
 		return false
 	}
-	switch constant.NormalizeTaskAction(task.Action) {
-	case constant.TaskActionImageToVideo,
-		constant.TaskActionTextToVideo,
-		constant.TaskActionFirstTailToVideo,
-		constant.TaskActionReferenceToVideo,
-		constant.TaskActionRemix:
-		return true
-	default:
-		return false
+	if task.Platform == constant.TaskPlatformFluxPortVideo {
+		available, expired, err := fluxport.VideoAssetStatus(task.Data)
+		return err == nil && available && !expired
 	}
+	return task.IsLegacyVideo() && strings.TrimSpace(task.GetResultURL()) != ""
 }
 
 func getTaskForArtifactRequest(c *gin.Context, taskID string) (*model.Task, bool, error) {
@@ -333,6 +329,13 @@ func TaskArtifactContent(c *gin.Context) {
 	}
 	if task.Status != model.TaskStatusSuccess {
 		writeTaskArtifactError(c, http.StatusConflict, "artifact_not_ready", "Task artifacts are not ready")
+		return
+	}
+	if task.Platform == constant.TaskPlatformFluxPortVideo && artifactKey == "video" {
+		// Dashboard and API downloads must use the same validated submission snapshot.
+		c.Set("public_video_task", task)
+		c.Params = append(c.Params, gin.Param{Key: "task_id", Value: task.TaskID})
+		VideoProxy(c)
 		return
 	}
 	if !taskHasPluginExecution(task) {
@@ -430,7 +433,7 @@ func GetUserTask(c *gin.Context) {
 	userID := c.GetInt("id")
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
-	queryParams := model.SyncTaskQueryParams{Platform: constant.TaskPlatform(c.Query("platform")), TaskID: c.Query("task_id"), Status: c.Query("status"), Action: c.Query("action"), StartTimestamp: startTimestamp, EndTimestamp: endTimestamp}
+	queryParams := model.SyncTaskQueryParams{TaskID: c.Query("task_id"), Status: c.Query("status"), Action: c.Query("action"), StartTimestamp: startTimestamp, EndTimestamp: endTimestamp}
 	items := model.TaskGetAllUserTask(userID, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
 	pageInfo.SetTotal(int(model.TaskCountAllUserTask(userID, queryParams)))
 	pageInfo.SetItems(tasksToDto(items, false, common.RoleCommonUser))
@@ -458,7 +461,10 @@ func tasksToDto(tasks []*model.Task, fillUser bool, viewerRole int) []*dto.TaskD
 				task.Username = user.Username
 			}
 		}
-		item := relay.TaskModel2Dto(task)
+		item := relay.TaskModel2Dto(task, viewerRole >= common.RoleAdminUser)
+		if viewerRole < common.RoleAdminUser {
+			item.Platform = ""
+		}
 		item.LegacyVideoAvailable = legacyVideoAvailable(task)
 		item.ResultDiscarded = task.PrivateData.ResultDiscarded
 		if task.Status == model.TaskStatusSuccess {

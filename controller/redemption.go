@@ -96,29 +96,25 @@ func AddRedemption(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	var keys []string
-	for i := 0; i < redemption.Count; i++ {
-		key := common.GetUUID()
-		cleanRedemption := model.Redemption{
-			UserId:      c.GetInt("id"),
-			Name:        redemption.Name,
-			Key:         key,
-			CreatedTime: common.GetTimestamp(),
-			Quota:       redemption.Quota,
-			ExpiredTime: redemption.ExpiredTime,
-		}
-		err = cleanRedemption.Insert()
-		if err != nil {
-			common.SysError(common.LogText("failed to insert redemption: %s", err.Error()))
-			common.ApiErrorStatus(c, http.StatusOK, common.NewMessage("Failed to create redemption code, please try again later"), gin.H{"data": keys})
-			return
-		}
-		keys = append(keys, key)
+	keys, err := model.CreateRedemptionCodes(model.Redemption{
+		UserId:      c.GetInt("id"),
+		Name:        redemption.Name,
+		CreatedTime: common.GetTimestamp(),
+		Quota:       redemption.Quota,
+		ExpiredTime: redemption.ExpiredTime,
+		Count:       redemption.Count,
+		OnePerUser:  redemption.OnePerUser,
+	})
+	if err != nil {
+		common.SysError(common.LogText("failed to insert redemption: %s", err.Error()))
+		common.ApiErrorStatus(c, http.StatusOK, common.NewMessage("Failed to create redemption code, please try again later"), gin.H{"data": []string{}})
+		return
 	}
 	recordManageAudit(c, "redemption.create", map[string]any{
-		"name":  redemption.Name,
-		"count": redemption.Count,
-		"quota": logger.FormatQuota(redemption.Quota),
+		"name":         redemption.Name,
+		"count":        redemption.Count,
+		"quota":        logger.FormatQuota(redemption.Quota),
+		"one_per_user": redemption.OnePerUser,
 	})
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

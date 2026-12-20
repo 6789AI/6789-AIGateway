@@ -201,8 +201,9 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 				task.VideoUrls = "" // 空值时清空字段
 			}
 
+			taskFailed := (task.Progress != "100%" && responseItem.FailReason != "") || (task.Progress == "100%" && task.Status == "FAILURE")
 			shouldReturnQuota := false
-			if (task.Progress != "100%" && responseItem.FailReason != "") || (task.Progress == "100%" && task.Status == "FAILURE") {
+			if taskFailed {
 				logger.LogInfo(ctx, common.LogText("%s failed: %s", task.MjId, task.FailReason))
 				task.Progress = "100%"
 				if task.Quota != 0 {
@@ -212,8 +213,20 @@ func runMidjourneyTaskUpdateOnce(ctx context.Context, report func(processed, tot
 			won, err := task.UpdateWithStatus(preStatus)
 			if err != nil {
 				logger.LogError(ctx, common.LogText("UpdateMidjourneyTask task error: %s", err.Error()))
-			} else if won && shouldReturnQuota {
-				service.RefundMidjourneyQuota(ctx, task, "Composition failed")
+			} else if won {
+				if task.PromotionRequestId != "" {
+					if taskFailed {
+						err = model.RefundPromotionUse(task.PromotionRequestId)
+					} else if task.Progress == "100%" && task.Status == "SUCCESS" {
+						err = model.CommitPromotionUse(task.PromotionRequestId)
+					}
+					if err != nil {
+						logger.LogError(ctx, "finalize Midjourney promotion use failed: "+err.Error())
+					}
+				}
+				if shouldReturnQuota {
+					service.RefundMidjourneyQuota(ctx, task, "Composition failed")
+				}
 			}
 		}
 	}

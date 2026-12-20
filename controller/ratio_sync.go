@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,7 +59,18 @@ func valuesEqual(a, b any) bool {
 	if aok && bok {
 		return nearlyEqual(af, bf)
 	}
-	return a == b
+	aJSON, aErr := common.Marshal(a)
+	bJSON, bErr := common.Marshal(b)
+	if aErr != nil || bErr != nil {
+		return false
+	}
+	if bytes.Equal(aJSON, bJSON) {
+		return true
+	}
+	// Schedules may be local structs or records from an upstream JSON array.
+	// Preserve the order of rules but ignore object key order.
+	var x, y any
+	return common.Unmarshal(aJSON, &x) == nil && common.Unmarshal(bJSON, &y) == nil && reflect.DeepEqual(x, y)
 }
 
 var pricingSyncFields = []string{
@@ -72,6 +84,9 @@ var pricingSyncFields = []string{
 	"model_price",
 	billing_setting.BillingModeField,
 	billing_setting.BillingExprField,
+	billing_setting.PriceSchedulesField,
+	billing_setting.TaskDurationMultiplierField,
+	billing_setting.VideoResolutionPricesField,
 }
 
 var numericPricingSyncFields = map[string]bool{
@@ -95,10 +110,16 @@ func valueMap(value any) map[string]any {
 	switch typed := value.(type) {
 	case map[string]any:
 		return typed
+	case map[string]map[string]float64:
+		return lo.MapValues(typed, func(value map[string]float64, _ string) any { return value })
 	case map[string]float64:
 		return lo.MapValues(typed, func(value float64, _ string) any { return value })
 	case map[string]string:
 		return lo.MapValues(typed, func(value string, _ string) any { return value })
+	case map[string][]billing_setting.PriceSchedule:
+		return lo.MapValues(typed, func(value []billing_setting.PriceSchedule, _ string) any { return value })
+	case map[string]bool:
+		return lo.MapValues(typed, func(value bool, _ string) any { return value })
 	default:
 		return nil
 	}
@@ -178,11 +199,16 @@ func effectivePricingSyncData(data map[string]any) map[string]any {
 			continue
 		}
 		delete(expressions, name)
-		modes[name] = billing_setting.BillingModeRatio
+		if modes[name] != billing_setting.BillingModeScheduled {
+			modes[name] = billing_setting.BillingModeRatio
+		}
 		_, fixed := valueMap(result["model_price"])[name]
 		_, token := valueMap(result["model_ratio"])[name]
 		if !fixed && !token {
-			for _, field := range pricingSyncFields {
+			// A partial source can still describe a campaign or video policy.
+			// Keep these fields for comparison without inventing a base price.
+			delete(modes, name)
+			for field := range numericPricingSyncFields {
 				delete(valueMap(result[field]), name)
 			}
 			continue
@@ -451,18 +477,23 @@ func FetchUpstreamRatios(c *gin.Context) {
 
 			// 如果不是 type1，则尝试按 type2 (/api/pricing) 解析
 			var pricingItems []struct {
-				ModelName            string   `json:"model_name"`
-				QuotaType            int      `json:"quota_type"`
-				ModelRatio           *float64 `json:"model_ratio"`
-				ModelPrice           *float64 `json:"model_price"`
-				CompletionRatio      *float64 `json:"completion_ratio"`
-				CacheRatio           *float64 `json:"cache_ratio"`
-				CreateCacheRatio     *float64 `json:"create_cache_ratio"`
-				ImageRatio           *float64 `json:"image_ratio"`
-				AudioRatio           *float64 `json:"audio_ratio"`
-				AudioCompletionRatio *float64 `json:"audio_completion_ratio"`
-				BillingMode          string   `json:"billing_mode"`
-				BillingExpr          string   `json:"billing_expr"`
+				ModelName              string                          `json:"model_name"`
+				QuotaType              int                             `json:"quota_type"`
+				ModelRatio             *float64                        `json:"model_ratio"`
+				ModelPrice             *float64                        `json:"model_price"`
+				CompletionRatio        *float64                        `json:"completion_ratio"`
+				CacheRatio             *float64                        `json:"cache_ratio"`
+				CreateCacheRatio       *float64                        `json:"create_cache_ratio"`
+				ImageRatio             *float64                        `json:"image_ratio"`
+				AudioRatio             *float64                        `json:"audio_ratio"`
+				AudioCompletionRatio   *float64                        `json:"audio_completion_ratio"`
+				BillingMode            string                          `json:"billing_mode"`
+				BillingExpr            string                          `json:"billing_expr"`
+				BaseModelPrice         *float64                        `json:"base_model_price"`
+				BaseModelRatio         *float64                        `json:"base_model_ratio"`
+				PriceSchedules         []billing_setting.PriceSchedule `json:"price_schedules"`
+				VideoResolutionPrices  map[string]float64              `json:"video_resolution_prices"`
+				TaskDurationMultiplier *bool                           `json:"task_duration_multiplier"`
 			}
 			if err := common.Unmarshal(body.Data, &pricingItems); err != nil {
 				logger.LogWarn(c.Request.Context(), common.LogText("unrecognized data format from %s: %s", chItem.Name, err.Error()))
@@ -480,6 +511,9 @@ func FetchUpstreamRatios(c *gin.Context) {
 			modelPriceMap := make(map[string]float64)
 			billingModeMap := make(map[string]string)
 			billingExprMap := make(map[string]string)
+			priceSchedulesMap := make(map[string][]billing_setting.PriceSchedule)
+			taskDurationMultiplierMap := make(map[string]bool)
+			videoResolutionPricesMap := make(map[string]map[string]float64)
 
 			for _, item := range pricingItems {
 				if item.ModelName == "" {
@@ -488,7 +522,27 @@ func FetchUpstreamRatios(c *gin.Context) {
 				if item.BillingMode == billing_setting.BillingModeTieredExpr {
 					billingModeMap[item.ModelName] = billing_setting.BillingModeTieredExpr
 					billingExprMap[item.ModelName] = item.BillingExpr
+				} else if item.BillingMode == billing_setting.BillingModeScheduled && len(item.PriceSchedules) > 0 {
+					billingModeMap[item.ModelName] = billing_setting.BillingModeScheduled
+				}
+				if len(item.PriceSchedules) > 0 {
+					priceSchedulesMap[item.ModelName] = item.PriceSchedules
+				}
+				if len(item.VideoResolutionPrices) > 0 {
+					videoResolutionPricesMap[item.ModelName] = item.VideoResolutionPrices
+				}
+				if item.TaskDurationMultiplier != nil {
+					taskDurationMultiplierMap[item.ModelName] = *item.TaskDurationMultiplier
+				}
+				if item.BillingMode == billing_setting.BillingModeTieredExpr {
 					continue
+				}
+				// Transfer base prices, never the temporarily discounted values.
+				if item.BaseModelPrice != nil {
+					item.ModelPrice = item.BaseModelPrice
+				}
+				if item.BaseModelRatio != nil {
+					item.ModelRatio = item.BaseModelRatio
 				}
 				if item.QuotaType == 1 {
 					if item.ModelPrice != nil {
@@ -564,6 +618,15 @@ func FetchUpstreamRatios(c *gin.Context) {
 			}
 			if len(billingExprMap) > 0 {
 				converted[billing_setting.BillingExprField] = valueMap(billingExprMap)
+			}
+			if len(priceSchedulesMap) > 0 {
+				converted[billing_setting.PriceSchedulesField] = valueMap(priceSchedulesMap)
+			}
+			if len(videoResolutionPricesMap) > 0 {
+				converted[billing_setting.VideoResolutionPricesField] = valueMap(videoResolutionPricesMap)
+			}
+			if len(taskDurationMultiplierMap) > 0 {
+				converted[billing_setting.TaskDurationMultiplierField] = valueMap(taskDurationMultiplierMap)
 			}
 
 			ch <- upstreamResult{Name: uniqueName, Data: converted}

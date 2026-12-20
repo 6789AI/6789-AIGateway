@@ -37,7 +37,8 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/siliconflow"
 	"github.com/QuantumNous/new-api/relay/channel/sub2api"
 	"github.com/QuantumNous/new-api/relay/channel/submodel"
-	jspluginadaptor "github.com/QuantumNous/new-api/relay/channel/task/jsplugin"
+	aliimage "github.com/QuantumNous/new-api/relay/channel/task/ali"
+	"github.com/QuantumNous/new-api/relay/channel/task/gateway"
 	"github.com/QuantumNous/new-api/relay/channel/tencent"
 	"github.com/QuantumNous/new-api/relay/channel/vertex"
 	"github.com/QuantumNous/new-api/relay/channel/volcengine"
@@ -142,6 +143,7 @@ func GetTaskPlatform(c *gin.Context) constant.TaskPlatform {
 }
 
 var taskPluginKeys = map[constant.TaskPlatform]string{
+	constant.TaskPlatformAsyncImageAli:                                   "alibaba",
 	constant.TaskPlatformSuno:                                            "sunoapi",
 	constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeAli)):         "alibaba",
 	constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeKling)):       "kling",
@@ -188,12 +190,19 @@ func TaskPlatformUnavailableError(platform constant.TaskPlatform) (string, strin
 	return "invalid_api_platform", fmt.Sprintf("invalid api platform: %s", platform)
 }
 
+func taskPluginAdaptor(platform constant.TaskPlatform, plugin *pluginruntime.LoadedPlugin) channel.TaskAdaptor {
+	if platform == constant.TaskPlatformAsyncImageAli && plugin.Meta.Key == "alibaba" {
+		return aliimage.New(plugin)
+	}
+	return gateway.New(plugin)
+}
+
 func GetTaskAdaptor(platform constant.TaskPlatform) channel.TaskAdaptor {
 	plugin, ok := ResolveTaskPluginForPlatform(pluginruntime.DefaultRegistry.Generation(), platform)
 	if !ok {
 		return nil
 	}
-	return jspluginadaptor.New(plugin)
+	return taskPluginAdaptor(platform, plugin)
 }
 
 // getTaskAdaptorForRequest preserves the exact plugin object pinned by the
@@ -203,22 +212,34 @@ func getTaskAdaptorForRequest(c *gin.Context, platform constant.TaskPlatform) (c
 	if c != nil {
 		if value, exists := c.Get(pluginruntime.ContextKeyPinnedPlugin); exists {
 			if pinned, ok := value.(pluginruntime.PinnedPlugin); ok && pinned.Plugin != nil {
+				// Explicit async images bypass the shared endpoint dispatcher.
+				// Keep the registry generation, but resolve each retry against
+				// its newly selected channel and preserve the Ali image bridge.
+				if platform == constant.TaskPlatformAsyncImageAli || platform == constant.TaskPlatformAsyncImageNewAPI {
+					plugin, found := ResolveTaskPluginForPlatform(pinned.Generation, platform)
+					if !found {
+						return platform, nil
+					}
+					pinned.Plugin = plugin
+					c.Set(pluginruntime.ContextKeyPinnedPlugin, pinned)
+					return platform, taskPluginAdaptor(platform, plugin)
+				}
 				platform = constant.TaskPlatform(pinned.Plugin.Meta.Key)
-				return platform, jspluginadaptor.New(pinned.Plugin)
+				return platform, taskPluginAdaptor(platform, pinned.Plugin)
 			}
 			return platform, nil
 		}
 		if value, exists := c.Get(pluginruntime.ContextKeyPinnedEndpoint); exists {
 			if pinned, ok := value.(pluginruntime.PinnedEndpoint); ok && pinned.Plugin != nil {
 				platform = constant.TaskPlatform(pinned.Plugin.Meta.Key)
-				return platform, jspluginadaptor.New(pinned.Plugin)
+				return platform, taskPluginAdaptor(platform, pinned.Plugin)
 			}
 			return platform, nil
 		}
 		if value, exists := c.Get(pluginruntime.ContextKeyPinnedRoute); exists {
 			if pinned, ok := value.(pluginruntime.PinnedRoute); ok && pinned.Plugin != nil {
 				platform = constant.TaskPlatform(pinned.Plugin.Meta.Key)
-				return platform, jspluginadaptor.New(pinned.Plugin)
+				return platform, taskPluginAdaptor(platform, pinned.Plugin)
 			}
 			return platform, nil
 		}
@@ -234,5 +255,5 @@ func getTaskAdaptorForRequest(c *gin.Context, platform constant.TaskPlatform) (c
 			Plugin:     plugin,
 		})
 	}
-	return platform, jspluginadaptor.New(plugin)
+	return platform, taskPluginAdaptor(platform, plugin)
 }

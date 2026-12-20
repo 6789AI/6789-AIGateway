@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -18,7 +21,9 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/QuantumNous/new-api/constant"
 
@@ -401,7 +406,15 @@ func SearchUsers(c *gin.Context) {
 }
 
 func canManageTargetRole(myRole int, targetRole int) bool {
-	return myRole == common.RoleRootUser || myRole > targetRole
+	return myRole > targetRole
+}
+
+type userDetailsResponse struct {
+	*model.User
+	FreeUsageLimit     int  `json:"free_usage_limit"`
+	FreeUsageUsed      int  `json:"free_usage_used"`
+	FreeUsageRemaining int  `json:"free_usage_remaining"`
+	FreeUsageActive    bool `json:"free_usage_active"`
 }
 
 func GetUser(c *gin.Context) {
@@ -421,10 +434,27 @@ func GetUser(c *gin.Context) {
 		return
 	}
 	user.AdminPermissions = authz.Capabilities(user.Id, user.Role)
+	activityKeys := billing_setting.GetActivePromotionActivityKeys(time.Now())
+	promotionUsage, err := model.GetPromotionUsageSummary(user.Id, user.UsedQuota, activityKeys)
+	if err != nil {
+		logger.LogWarn(c.Request.Context(), fmt.Sprintf("failed to query promotion usage for user %d: %v", user.Id, err))
+		allowance := model.PromotionAllowanceForUsedQuota(user.UsedQuota)
+		promotionUsage = model.PromotionUsageSummary{
+			Limit:     allowance,
+			Remaining: allowance,
+			Active:    len(activityKeys) > 0,
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    user,
+		"data": &userDetailsResponse{
+			User:               user,
+			FreeUsageLimit:     promotionUsage.Limit,
+			FreeUsageUsed:      promotionUsage.Used,
+			FreeUsageRemaining: promotionUsage.Remaining,
+			FreeUsageActive:    promotionUsage.Active,
+		},
 	})
 	return
 }
@@ -484,6 +514,222 @@ func GetAffCode(c *gin.Context) {
 	return
 }
 
+type affiliateLookupUser struct {
+	Id          int        `json:"id"`
+	Username    string     `json:"username"`
+	DisplayName string     `json:"display_name"`
+	Email       string     `json:"email"`
+	Status      int        `json:"status"`
+	CreatedAt   int64      `json:"created_at"`
+	DeletedAt   *time.Time `json:"deleted_at"`
+}
+
+type affiliateLookupOwner struct {
+	affiliateLookupUser
+	InviterId int `json:"inviter_id"`
+}
+
+type affiliateLookupInviter struct {
+	affiliateLookupUser
+	AffCode string `json:"aff_code"`
+}
+
+type affiliateLookupPage struct {
+	Items    []affiliateLookupUser `json:"items"`
+	Total    int64                 `json:"total"`
+	Page     int                   `json:"page"`
+	PageSize int                   `json:"page_size"`
+}
+
+type affiliateLookupResponse struct {
+	AffCode  string                  `json:"aff_code"`
+	Owner    *affiliateLookupOwner   `json:"owner"`
+	Inviter  *affiliateLookupInviter `json:"inviter"`
+	Invitees affiliateLookupPage     `json:"invitees"`
+}
+
+const affiliateLookupAmbiguousErrorCode = "affiliate_lookup_ambiguous"
+
+func parseAffiliateLookupQuery(rawQuery string) (model.AffiliateLookupFilter, error) {
+	filter := model.AffiliateLookupFilter{}
+	query := strings.TrimSpace(rawQuery)
+	if query == "" {
+		return filter, errors.New("affiliate lookup query is empty")
+	}
+
+	if strings.Contains(query, "://") || strings.Contains(query, "?") {
+		parsedURL, err := url.ParseRequestURI(query)
+		if err != nil {
+			return filter, err
+		}
+		filter.Type = model.AffiliateLookupTypeAffCode
+		filter.Value = strings.TrimSpace(parsedURL.Query().Get("aff"))
+	} else {
+		filter.Type = model.AffiliateLookupTypeAuto
+		filter.Value = query
+		if prefix, value, found := strings.Cut(query, ":"); found {
+			switch strings.ToLower(strings.TrimSpace(prefix)) {
+			case "id":
+				filter.Type = model.AffiliateLookupTypeUserId
+			case "username":
+				return filter, errors.New("username lookup is not supported")
+			case "email":
+				filter.Type = model.AffiliateLookupTypeEmail
+			case "aff":
+				filter.Type = model.AffiliateLookupTypeAffCode
+			}
+			if filter.Type != model.AffiliateLookupTypeAuto {
+				filter.Value = strings.TrimSpace(value)
+			}
+		}
+	}
+
+	if filter.Value == "" {
+		return filter, errors.New("affiliate lookup value is empty")
+	}
+	switch filter.Type {
+	case model.AffiliateLookupTypeUserId:
+		userId, err := strconv.Atoi(filter.Value)
+		if err != nil || userId <= 0 {
+			return filter, errors.New("invalid user id")
+		}
+		filter.UserId = userId
+		filter.Value = strconv.Itoa(userId)
+	case model.AffiliateLookupTypeEmail:
+		filter.Value = model.NormalizeEmail(filter.Value)
+		if utf8.RuneCountInString(filter.Value) > 50 {
+			return filter, errors.New("invalid email")
+		}
+	case model.AffiliateLookupTypeAffCode:
+		if utf8.RuneCountInString(filter.Value) > 32 {
+			return filter, errors.New("invalid affiliate code")
+		}
+	case model.AffiliateLookupTypeAuto:
+		if utf8.RuneCountInString(filter.Value) > 50 {
+			return filter, errors.New("affiliate lookup value is too long")
+		}
+		if userId, err := strconv.Atoi(filter.Value); err == nil && userId > 0 {
+			filter.UserId = userId
+		}
+	default:
+		return filter, errors.New("invalid affiliate lookup type")
+	}
+	return filter, nil
+}
+
+func toAffiliateLookupUser(user *model.User) *affiliateLookupUser {
+	if user == nil {
+		return nil
+	}
+
+	var deletedAt *time.Time
+	if user.DeletedAt.Valid {
+		value := user.DeletedAt.Time
+		deletedAt = &value
+	}
+	return &affiliateLookupUser{
+		Id:          user.Id,
+		Username:    user.Username,
+		DisplayName: user.DisplayName,
+		Email:       user.Email,
+		Status:      user.Status,
+		CreatedAt:   user.CreatedAt,
+		DeletedAt:   deletedAt,
+	}
+}
+
+func toAffiliateLookupOwner(user *model.User) *affiliateLookupOwner {
+	base := toAffiliateLookupUser(user)
+	if base == nil {
+		return nil
+	}
+	return &affiliateLookupOwner{
+		affiliateLookupUser: *base,
+		InviterId:           user.InviterId,
+	}
+}
+
+func toAffiliateLookupInviter(user *model.User) *affiliateLookupInviter {
+	base := toAffiliateLookupUser(user)
+	if base == nil {
+		return nil
+	}
+	return &affiliateLookupInviter{
+		affiliateLookupUser: *base,
+		AffCode:             user.AffCode,
+	}
+}
+
+func SearchAffiliateUsers(c *gin.Context) {
+	filter, err := parseAffiliateLookupQuery(c.Query("q"))
+	if err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+
+	page := 1
+	if rawPage := c.Query("p"); rawPage != "" {
+		page, err = strconv.Atoi(rawPage)
+		if err != nil || page < 1 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+	}
+	pageSize := 20
+	if rawPageSize := c.Query("page_size"); rawPageSize != "" {
+		pageSize, err = strconv.Atoi(rawPageSize)
+		if err != nil || pageSize < 1 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		if pageSize > 100 {
+			pageSize = 100
+		}
+	}
+	maxInt := int(^uint(0) >> 1)
+	if page-1 > maxInt/pageSize {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	owner, inviter, users, total, err := model.GetAffiliateUserRelation(
+		filter,
+		(page-1)*pageSize,
+		pageSize,
+	)
+	if err != nil {
+		if errors.Is(err, model.ErrAffiliateLookupAmbiguous) {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"code":    affiliateLookupAmbiguousErrorCode,
+				"message": common.TranslateMessage(c, i18n.MsgUserAffiliateLookupAmbiguous),
+			})
+			return
+		}
+		common.ApiError(c, err)
+		return
+	}
+
+	invitees := make([]affiliateLookupUser, 0, len(users))
+	for _, user := range users {
+		invitees = append(invitees, *toAffiliateLookupUser(user))
+	}
+	affCode := ""
+	if owner != nil {
+		affCode = owner.AffCode
+	}
+	common.ApiSuccess(c, affiliateLookupResponse{
+		AffCode: affCode,
+		Owner:   toAffiliateLookupOwner(owner),
+		Inviter: toAffiliateLookupInviter(inviter),
+		Invitees: affiliateLookupPage{
+			Items:    invitees,
+			Total:    total,
+			Page:     page,
+			PageSize: pageSize,
+		},
+	})
+}
+
 func GetSelf(c *gin.Context) {
 	id := c.GetInt("id")
 	userRole := c.GetInt("role")
@@ -493,6 +739,25 @@ func GetSelf(c *gin.Context) {
 		return
 	}
 	responseData := buildSelfUserData(user)
+	activityKeys := billing_setting.GetActivePromotionActivityKeys(time.Now())
+	promotionUsage, err := model.GetPromotionUsageSummary(
+		user.Id,
+		user.UsedQuota,
+		activityKeys,
+	)
+	if err != nil {
+		logger.LogWarn(c.Request.Context(), fmt.Sprintf("failed to query promotion usage for user %d: %v", user.Id, err))
+		allowance := model.PromotionAllowanceForUsedQuota(user.UsedQuota)
+		promotionUsage = model.PromotionUsageSummary{
+			Limit:     allowance,
+			Remaining: allowance,
+			Active:    len(activityKeys) > 0,
+		}
+	}
+	responseData["free_usage_limit"] = promotionUsage.Limit
+	responseData["free_usage_used"] = promotionUsage.Used
+	responseData["free_usage_remaining"] = promotionUsage.Remaining
+	responseData["free_usage_active"] = promotionUsage.Active
 	// The authenticated role is loaded from GetUserCache. It should equal the
 	// row role, but use it for capabilities so GetSelf and login/refresh remain
 	// consistent with the authorization decision made for this request.
@@ -529,6 +794,7 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"wechat_id":         user.WeChatId,
 		"telegram_id":       user.TelegramId,
 		"group":             user.Group,
+		"authorized_groups": user.AuthorizedGroups,
 		"quota":             user.Quota,
 		"used_quota":        user.UsedQuota,
 		"request_count":     user.RequestCount,
@@ -645,7 +911,7 @@ func GetUserModels(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	groups := service.GetUserUsableGroups(user.Group)
+	groups := service.GetUserUsableGroups(user.Group, user.GetAuthorizedGroups()...)
 	group := c.Query("group")
 	var groupsToQuery []string
 	switch {
@@ -655,7 +921,7 @@ func GetUserModels(c *gin.Context) {
 		}
 	case group == "auto":
 		if _, ok := groups[group]; ok {
-			groupsToQuery = service.GetUserAutoGroup(user.Group)
+			groupsToQuery = service.GetUserAutoGroup(user.Group, user.GetAuthorizedGroups()...)
 		}
 	default:
 		if _, ok := groups[group]; ok {
@@ -670,8 +936,12 @@ func GetUserModels(c *gin.Context) {
 }
 
 func UpdateUser(c *gin.Context) {
-	var updatedUser model.User
-	err := common.DecodeJson(c.Request.Body, &updatedUser)
+	var request struct {
+		model.User
+		AuthorizedGroups *[]string `json:"authorized_groups"`
+	}
+	err := common.DecodeJson(c.Request.Body, &request)
+	updatedUser := request.User
 	if err != nil || updatedUser.Id == 0 {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
@@ -689,6 +959,28 @@ func UpdateUser(c *gin.Context) {
 	if err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	updatedUser.AuthorizedGroups = slices.DeleteFunc(slices.Clone(originUser.AuthorizedGroups), func(group string) bool {
+		return group == updatedUser.Group
+	})
+	if request.AuthorizedGroups != nil {
+		if len(*request.AuthorizedGroups) > 32 {
+			common.ApiErrorT(c, "Invalid parameters")
+			return
+		}
+		groups := make([]string, 0, len(*request.AuthorizedGroups))
+		for _, group := range *request.AuthorizedGroups {
+			group = strings.TrimSpace(group)
+			if group == "" || group == "auto" || !ratio_setting.ContainsGroupRatio(group) || slices.Contains(groups, group) {
+				common.ApiErrorT(c, "Invalid parameters")
+				return
+			}
+			if group == updatedUser.Group {
+				continue
+			}
+			groups = append(groups, group)
+		}
+		updatedUser.AuthorizedGroups = groups
 	}
 	if updatedUser.Role != common.RoleGuestUser && updatedUser.Role != originUser.Role {
 		common.ApiErrorT(c, "Invalid parameters")

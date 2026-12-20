@@ -32,6 +32,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -186,6 +187,38 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 		return nil
 	}
 	return ratios
+}
+
+// VideoBillingResolution uses the plugin's converted video facts, including its
+// own defaults. A per-call price can therefore honor a configured resolution
+// without reinterpreting the raw request or multiplying an expression twice.
+func (a *TaskAdaptor) VideoBillingResolution(c *gin.Context, info *relaycommon.RelayInfo) (string, error) {
+	video := slices.ContainsFunc(a.plugin.Meta.Protocols, func(claim pluginruntime.ProtocolClaim) bool {
+		return claim.Name == "openai_video" && (len(claim.Models) == 0 || slices.Contains(claim.Models, info.UpstreamModelName) || slices.Contains(claim.Models, info.OriginModelName))
+	})
+	if !video {
+		return "", nil
+	}
+	schema, _ := a.plugin.Meta.UsageForModels(info.UpstreamModelName, info.OriginModelName)
+	_, resolution := schema["resolution"]
+	_, size := schema["size"]
+	if !resolution && !size {
+		return "", nil
+	}
+	facts, err := a.ExtractUsageFactsValidated(c, info)
+	if err != nil {
+		return "", err
+	}
+	if r, _ := facts["resolution"].(string); r != "" {
+		return r, nil
+	}
+	if s, _ := facts["size"].(string); s != "" {
+		return billing_setting.VideoResolutionFromSize(s), nil
+	}
+	if info.Action == constant.TaskActionRemix {
+		return info.TaskVideoResolution, nil
+	}
+	return "", nil
 }
 
 func (a *TaskAdaptor) EstimateBillingValidated(c *gin.Context, info *relaycommon.RelayInfo) (map[string]float64, error) {
@@ -977,6 +1010,16 @@ func (a *TaskAdaptor) ParseTaskResult(task *model.Task, resp *http.Response, bod
 			upstreamModel, _ := ctx["upstreamModel"].(string)
 			originModel, _ := ctx["model"].(string)
 			a.applyCompletionUsageFacts(result, facts, upstreamModel, originModel)
+		}
+	}
+	// A usage expression settles its own facts. A legacy per-second price may
+	// instead replace the estimated duration, never introduce a new multiplier.
+	if task != nil && result.Status == model.TaskStatusSuccess {
+		bc := task.PrivateData.BillingContext
+		if bc != nil && bc.TieredSnapshot == nil && bc.PerCallBilling && bc.OtherRatios["seconds"] > 0 {
+			if seconds, ok := usageNumber(result.UsageFacts["seconds"]); ok && seconds > 0 && seconds <= relaycommon.MaxTaskDurationSeconds {
+				result.BillingRatios = map[string]float64{"seconds": seconds}
+			}
 		}
 	}
 	taskStatus := model.TaskStatus(result.Status)

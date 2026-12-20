@@ -73,6 +73,7 @@ func TestAuthCacheIntegrityDatabaseMatrix(t *testing.T) {
 			t.Run("user_metadata_and_partial_refresh", func(t *testing.T) {
 				for _, fields := range []map[string]any{
 					{"Role": common.RoleRootUser},
+					{"AuthorizedGroups": `["privileged"]`},
 					{"AuthVersion": 99, "Status": common.UserStatusDisabled},
 					{"Group": "admin", "Setting": `{"language":"evil"}`},
 				} {
@@ -87,6 +88,7 @@ func TestAuthCacheIntegrityDatabaseMatrix(t *testing.T) {
 					require.NoError(t, err)
 					assert.Equal(t, user.Role, loaded.Role)
 					assert.Equal(t, user.Group, loaded.Group)
+					assert.Empty(t, loaded.GetAuthorizedGroups())
 					assert.Equal(t, user.Status, loaded.Status)
 					cached, err := cacheGetUserBase(user.Id)
 					require.NoError(t, err)

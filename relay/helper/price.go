@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -31,6 +32,47 @@ func modelPriceNotConfiguredError(c *gin.Context, modelName string, userId int) 
 		key = i18n.MsgRelayModelPriceNotConfiguredAdmin
 	}
 	return errors.New(i18n.T(c, key, map[string]any{"Model": modelName}))
+}
+
+func billingActivityTime(info *relaycommon.RelayInfo) time.Time {
+	if info != nil && !info.StartTime.IsZero() {
+		return info.StartTime
+	}
+	return time.Now()
+}
+
+func reserveScheduledActivity(c *gin.Context, info *relaycommon.RelayInfo, adjustment billing_setting.ScheduledAdjustment) (bool, error) {
+	if info == nil || adjustment.ActivityKey == "" {
+		return false, nil
+	}
+	if info.UserId <= 0 || info.IsPlayground || info.IsChannelTest {
+		return true, nil
+	}
+	if info.PromotionActivityKey != "" {
+		return info.PromotionActivityKey == adjustment.ActivityKey, nil
+	}
+	activeActivityKeys := billing_setting.GetActivePromotionActivityKeys(billingActivityTime(info))
+	granted, err := model.ReservePromotionUse(info.UserId, info.RequestId, adjustment.ActivityKey, activeActivityKeys...)
+	if err != nil {
+		logger.LogError(c, fmt.Sprintf("reserve model promotion use failed: %s", err.Error()))
+		return false, fmt.Errorf("reserve model promotion use: %w", err)
+	}
+	if granted {
+		info.PromotionActivityKey = adjustment.ActivityKey
+	}
+	return granted, nil
+}
+
+func refundScheduledActivityAfterPricingError(c *gin.Context, info *relaycommon.RelayInfo, activityKeyBefore string, err error) {
+	if err == nil || info == nil || activityKeyBefore != "" || info.PromotionActivityKey == "" {
+		return
+	}
+	if refundErr := model.RefundPromotionUse(info.RequestId); refundErr != nil {
+		logger.LogError(c, fmt.Sprintf("refund model promotion use after pricing error failed: %s", refundErr.Error()))
+		return
+	}
+	info.PromotionActivityKey = ""
+	info.PromotionFreeUsage = false
 }
 
 // HandleGroupRatio checks for "auto_group" in the context and updates the group ratio and relayInfo.UsingGroup if present
@@ -62,7 +104,12 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 	return groupRatioInfo
 }
 
-func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta) (hosttypes.PriceData, error) {
+func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta) (priceData hosttypes.PriceData, err error) {
+	info.PromotionFreeUsage = false
+	activityKeyBefore := info.PromotionActivityKey
+	defer func() {
+		refundScheduledActivityAfterPricingError(c, info, activityKeyBefore, err)
+	}()
 	if info != nil {
 		if matched := resolveBillingModelName(info.GetOriginModelName()); matched != "" && matched != info.OriginModelName {
 			info.BillingModelName = matched
@@ -70,6 +117,14 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	}
 	billingModelName := info.GetBillingModelName()
 	modelPrice, usePrice := ratio_setting.GetModelPrice(billingModelName, false)
+	if info.TaskRelayInfo != nil && info.ImageOperation != "" {
+		if price, ok := ratio_setting.GetModelPrice(billingModelName+":"+info.ImageOperation, false); ok {
+			modelPrice, usePrice = price, true
+		}
+		if !usePrice {
+			return hosttypes.PriceData{}, fmt.Errorf("image operation %s requires a per-call price for %s or %s:%s", info.ImageOperation, billingModelName, billingModelName, info.ImageOperation)
+		}
+	}
 
 	groupRatioInfo := HandleGroupRatio(c, info)
 
@@ -118,6 +173,16 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		imageRatio, _ = ratio_setting.GetImageRatio(billingModelName)
 		audioRatio = ratio_setting.GetAudioRatio(billingModelName)
 		audioCompletionRatio = ratio_setting.GetAudioCompletionRatio(billingModelName)
+		if adjustment, matched := billing_setting.GetScheduledDiscountAdjustment(billingModelName, billingActivityTime(info)); matched {
+			granted, reserveErr := reserveScheduledActivity(c, info, adjustment)
+			if reserveErr != nil {
+				return hosttypes.PriceData{}, reserveErr
+			}
+			if granted {
+				modelRatio *= adjustment.Value
+				info.PromotionFreeUsage = adjustment.Value == 0
+			}
+		}
 		ratio := modelRatio * groupRatioInfo.GroupRatio
 		quota, err := common.QuotaFromFloatStrict(preConsumedTokens * ratio)
 		if err != nil {
@@ -128,6 +193,16 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 			info.ImageQuotaBeforeGroup = preConsumedTokens * modelRatio
 		}
 	} else {
+		if adjustment, matched := billing_setting.GetScheduledPriceAdjustment(billingModelName, modelPrice, billingActivityTime(info)); matched {
+			granted, reserveErr := reserveScheduledActivity(c, info, adjustment)
+			if reserveErr != nil {
+				return hosttypes.PriceData{}, reserveErr
+			}
+			if granted {
+				modelPrice = adjustment.Value
+				info.PromotionFreeUsage = adjustment.Value == 0
+			}
+		}
 		if meta.ImagePriceRatio != 0 {
 			modelPrice = modelPrice * meta.ImagePriceRatio
 		}
@@ -155,7 +230,7 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		}
 	}
 
-	priceData := hosttypes.PriceData{
+	priceData = hosttypes.PriceData{
 		FreeModel:             freeModel,
 		ModelPrice:            modelPrice,
 		ModelRatio:            modelRatio,
@@ -210,7 +285,14 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 }
 
 // ModelPriceHelperPerCall 按次/按量计费的 PriceHelper (MJ、Task)
-func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hosttypes.PriceData, error) {
+func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (priceData hosttypes.PriceData, err error) {
+	info.PromotionFreeUsage = false
+	info.TaskResolutionPrice = false
+	activityKeyBefore := info.PromotionActivityKey
+	defer func() {
+		refundScheduledActivityAfterPricingError(c, info, activityKeyBefore, err)
+	}()
+	now := billingActivityTime(info)
 	groupRatioInfo := HandleGroupRatio(c, info)
 
 	modelPrice, success := ratio_setting.GetModelPrice(info.OriginModelName, true)
@@ -233,6 +315,31 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 			if !ratioSuccess && !acceptUnsetRatio {
 				return hosttypes.PriceData{}, modelPriceNotConfiguredError(c, matchName, info.UserId)
 			}
+		}
+	}
+	if usePrice {
+		if resolutionPrice, matched := billing_setting.GetVideoResolutionPrice(info.OriginModelName, info.TaskVideoResolution); matched {
+			modelPrice = resolutionPrice
+			info.TaskResolutionPrice = true
+		}
+		if adjustment, matched := billing_setting.GetScheduledPriceAdjustment(info.OriginModelName, modelPrice, now); matched {
+			granted, reserveErr := reserveScheduledActivity(c, info, adjustment)
+			if reserveErr != nil {
+				return hosttypes.PriceData{}, reserveErr
+			}
+			if granted {
+				modelPrice = adjustment.Value
+				info.PromotionFreeUsage = adjustment.Value == 0
+			}
+		}
+	} else if adjustment, matched := billing_setting.GetScheduledDiscountAdjustment(info.OriginModelName, now); matched {
+		granted, reserveErr := reserveScheduledActivity(c, info, adjustment)
+		if reserveErr != nil {
+			return hosttypes.PriceData{}, reserveErr
+		}
+		if granted {
+			modelRatio *= adjustment.Value
+			info.PromotionFreeUsage = adjustment.Value == 0
 		}
 	}
 
@@ -267,7 +374,7 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 		}
 	}
 
-	priceData := hosttypes.PriceData{
+	priceData = hosttypes.PriceData{
 		FreeModel:      freeModel,
 		ModelPrice:     modelPrice,
 		ModelRatio:     modelRatio,
@@ -276,6 +383,51 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 		GroupRatioInfo: groupRatioInfo,
 	}
 	return priceData, nil
+}
+
+// TaskExpressionPrice freezes the selected plugin expression, estimated facts
+// and campaign at submission. Plugin usage expressions already return USD.
+func TaskExpressionPrice(c *gin.Context, info *relaycommon.RelayInfo, modelName, expr string, cost float64, tier string, facts map[string]any) (hosttypes.PriceData, error) {
+	info.PromotionFreeUsage = false
+	info.TaskResolutionPrice = false
+	previous := info.PromotionActivityKey
+	group := HandleGroupRatio(c, info)
+	rate, err := reserveExpressionDiscount(c, info, modelName)
+	if err != nil {
+		return hosttypes.PriceData{}, err
+	}
+	beforeGroup := cost * common.QuotaPerUnit
+	if rate != nil {
+		beforeGroup *= *rate
+	}
+	quota, err := common.QuotaRoundStrict(beforeGroup * group.GroupRatio)
+	if err != nil {
+		refundScheduledActivityAfterPricingError(c, info, previous, err)
+		return hosttypes.PriceData{}, err
+	}
+	info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{
+		BillingMode: billing_setting.BillingModeTieredExpr,
+		ModelName:   modelName, ExprString: expr, ExprHash: billingexpr.ExprHashString(expr),
+		GroupRatio: group.GroupRatio, EstimatedQuotaBeforeGroup: beforeGroup,
+		EstimatedQuotaAfterGroup: quota, EstimatedTier: tier,
+		QuotaPerUnit: common.QuotaPerUnit, ExprVersion: billingexpr.ExprVersion(expr),
+		TaskUsageBilling: true, UsageFacts: facts, DiscountRate: rate,
+	}
+	free := !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume && (group.GroupRatio == 0 || info.PromotionFreeUsage)
+	return hosttypes.PriceData{Quota: quota, QuotaToPreConsume: quota, GroupRatioInfo: group, FreeModel: free}, nil
+}
+
+func reserveExpressionDiscount(c *gin.Context, info *relaycommon.RelayInfo, modelName string) (*float64, error) {
+	adjustment, matched := billing_setting.GetScheduledDiscountAdjustment(modelName, billingActivityTime(info))
+	if !matched {
+		return nil, nil
+	}
+	granted, err := reserveScheduledActivity(c, info, adjustment)
+	if !granted || err != nil {
+		return nil, err
+	}
+	info.PromotionFreeUsage = adjustment.Value == 0
+	return &adjustment.Value, nil
 }
 
 func HasModelBillingConfig(modelName string) bool {
@@ -404,6 +556,13 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 
 	// Expression coefficients are $/1M tokens prices; convert to quota the same way per-call billing does.
 	quotaBeforeGroup := rawCost / 1_000_000 * common.QuotaPerUnit
+	discountRate, err := reserveExpressionDiscount(c, info, billingModelName)
+	if err != nil {
+		return hosttypes.PriceData{}, err
+	}
+	if discountRate != nil {
+		quotaBeforeGroup *= *discountRate
+	}
 	// Scale the reservation, preserving the expression's context-length tier
 	// and leaving actual settlement and fixed request prices unchanged.
 	if trace.BillingUnit != billingexpr.BillingUnitRequest {
@@ -416,7 +575,7 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 
 	freeModel := false
 	if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
-		if groupRatioInfo.GroupRatio == 0 {
+		if groupRatioInfo.GroupRatio == 0 || (discountRate != nil && *discountRate == 0) {
 			preConsumedQuota = 0
 			freeModel = true
 		}
@@ -439,6 +598,7 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		EstimatedFixedPrice:       trace.FixedPrice,
 		QuotaPerUnit:              common.QuotaPerUnit,
 		ExprVersion:               billingexpr.ExprVersion(exprStr),
+		DiscountRate:              discountRate,
 	}
 	info.TieredBillingSnapshot = snapshot
 	info.BillingRequestInput = &requestInput

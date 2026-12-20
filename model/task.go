@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -66,6 +67,7 @@ type Task struct {
 	SubmitTime int64                 `json:"submit_time" gorm:"index"`
 	StartTime  int64                 `json:"start_time" gorm:"index"`
 	FinishTime int64                 `json:"finish_time" gorm:"index"`
+	NextPollAt int64                 `json:"-"`
 	Progress   string                `json:"progress" gorm:"type:varchar(20);index"`
 	Properties Properties            `json:"properties" gorm:"type:json"`
 	Username   string                `json:"username,omitempty" gorm:"-"`
@@ -112,9 +114,10 @@ func (m Properties) Value() (driver.Value, error) {
 }
 
 type TaskPrivateData struct {
-	Key            string `json:"key,omitempty"`
-	UpstreamTaskID string `json:"upstream_task_id,omitempty"` // 上游真实 task ID
-	ResultURL      string `json:"result_url,omitempty"`       // 任务成功后的结果 URL（视频地址等）
+	Key            string             `json:"key,omitempty"`
+	UpstreamTaskID string             `json:"upstream_task_id,omitempty"` // 上游真实 task ID
+	ResultURL      string             `json:"result_url,omitempty"`       // 任务成功后的结果 URL（视频地址等）
+	PollingConfig  *TaskPollingConfig `json:"polling_config,omitempty"`
 	// Execution records safe, immutable request provenance. It lives next to
 	// other private task state so public task DTOs cannot expose it by accident.
 	Execution *TaskExecutionSnapshot `json:"execution,omitempty"`
@@ -124,6 +127,10 @@ type TaskPrivateData struct {
 	TokenId        int                 `json:"token_id,omitempty"`        // 令牌 ID，用于令牌额度退款
 	NodeName       string              `json:"node_name,omitempty"`       // 发起任务的节点名，轮询结算阶段据此归属日志而非最后查询节点
 	BillingContext *TaskBillingContext `json:"billing_context,omitempty"` // 计费参数快照（用于轮询阶段重新计算）
+	// PromotionRequestId keeps an activity-use reservation alive until an
+	// asynchronous task reaches a terminal state.
+	PromotionRequestId string `json:"promotion_request_id,omitempty"`
+	PromotionFreeUsage bool   `json:"promotion_free_usage,omitempty"`
 	// ResponsesBackground records that the openai_responses create request
 	// asked for background:true. Every task is durable and survives client
 	// disconnect regardless; this only echoes the protocol-level request
@@ -188,15 +195,35 @@ type TaskPluginAuthorSnapshot struct {
 	URL  string `json:"url,omitempty"`
 }
 
+type TaskPollingConfig struct {
+	URL           string              `json:"url,omitempty"`
+	Headers       map[string][]string `json:"headers,omitempty"`
+	VideoProtocol string              `json:"video_protocol,omitempty"`
+}
+
+// HasUnsupportedVideoProtocol prevents dispatching a stored task through a
+// different protocol after its original adapter has been removed.
+func (t *Task) HasUnsupportedVideoProtocol() bool {
+	cfg := t.PrivateData.PollingConfig
+	return cfg != nil && !IsSupportedVideoProtocol(cfg.VideoProtocol)
+}
+
+const TaskBillingContextVersion = 1
+
 // TaskBillingContext 记录任务提交时的计费参数，以便轮询阶段可以重新计算额度。
 type TaskBillingContext struct {
-	ModelPrice      float64                      `json:"model_price,omitempty"`       // 模型单价
-	GroupRatio      float64                      `json:"group_ratio,omitempty"`       // 分组倍率
-	ModelRatio      float64                      `json:"model_ratio,omitempty"`       // 模型倍率
-	OtherRatios     map[string]float64           `json:"other_ratios,omitempty"`      // 附加倍率（时长、分辨率等）
-	OriginModelName string                       `json:"origin_model_name,omitempty"` // 模型名称，必须为OriginModelName
-	PerCallBilling  bool                         `json:"per_call_billing,omitempty"`  // 按次计费：跳过轮询阶段的差额结算
-	TieredSnapshot  *billingexpr.BillingSnapshot `json:"tiered_snapshot,omitempty"`
+	Version            int                          `json:"version,omitempty"`              // 快照版本，用于区分历史不完整数据和显式零倍率
+	ModelPrice         float64                      `json:"model_price,omitempty"`          // 模型单价
+	GroupRatio         float64                      `json:"group_ratio,omitempty"`          // 分组倍率
+	ModelRatio         float64                      `json:"model_ratio,omitempty"`          // 模型倍率
+	OtherRatios        map[string]float64           `json:"other_ratios,omitempty"`         // 附加倍率（时长、分辨率等）
+	OriginModelName    string                       `json:"origin_model_name,omitempty"`    // 模型名称，必须为OriginModelName
+	PerCallBilling     bool                         `json:"per_call_billing,omitempty"`     // 按次计费：跳过轮询阶段的 token 差额结算
+	MultiplyByDuration *bool                        `json:"multiply_by_duration,omitempty"` // 按次计费是否应用 seconds；nil 表示兼容旧任务并启用
+	ResolutionPrice    bool                         `json:"resolution_price,omitempty"`
+	VideoResolution    string                       `json:"video_resolution,omitempty"`
+	ApplyBillingRatios *bool                        `json:"apply_billing_ratios,omitempty"` // 是否应用任务倍率；nil 表示兼容旧任务并启用
+	TieredSnapshot     *billingexpr.BillingSnapshot `json:"tiered_snapshot,omitempty"`
 }
 
 // ResultRetrievable reports whether retrieval surfaces (native query routes,
@@ -229,6 +256,7 @@ func (t *Task) GetResultURL() string {
 	return ""
 }
 
+// Older successful tasks use FailReason for their result URL.
 func (t *Task) HasLegacyResultURL() bool {
 	if t.Status == TaskStatusFailure {
 		return false
@@ -238,7 +266,54 @@ func (t *Task) HasLegacyResultURL() bool {
 		(strings.EqualFold(scheme, "https") || strings.EqualFold(scheme, "http")))
 }
 
-// Older successful tasks use FailReason for their result URL.
+// A polling snapshot or result URL alone is not proof of a public video.
+// Images, audio and 3D jobs also store those fields.
+func (t *Task) IsNonVideoTask() bool {
+	switch t.Platform {
+	case constant.TaskPlatformSuno, constant.TaskPlatformMidjourney, constant.TaskPlatformAsyncImageAli,
+		constant.TaskPlatformAsyncImageNewAPI, constant.TaskPlatformFluxPort, constant.TaskPlatformTripo3D:
+		return true
+	}
+	return t.Action == constant.TaskActionImageGenerate
+}
+
+func (t *Task) IsLegacyVideo() bool {
+	if t.PrivateData.Execution != nil || t.IsNonVideoTask() {
+		return false
+	}
+	switch constant.NormalizeTaskAction(t.Action) {
+	case constant.TaskActionImageToVideo, constant.TaskActionTextToVideo, constant.TaskActionFirstTailToVideo,
+		constant.TaskActionReferenceToVideo, constant.TaskActionRemix:
+		return true
+	case "":
+		// Early Sora records could omit the action or channel type.
+		return t.Platform == "" || string(t.Platform) == strconv.Itoa(constant.ChannelTypeSora) ||
+			string(t.Platform) == strconv.Itoa(constant.ChannelTypeOpenAI)
+	default:
+		return false
+	}
+}
+
+// Public video links predate keyed plugins. A named plugin must use the
+// authenticated artifact path unless it implements the H3 public link contract.
+func (t *Task) AllowsPublicVideoContent() bool {
+	if t.Platform == constant.TaskPlatformFluxPortVideo {
+		return true
+	}
+	if !t.IsLegacyVideo() {
+		return false
+	}
+	if t.Platform == "" {
+		return t.Action != "" || t.Status != TaskStatusSuccess
+	}
+	channelType, err := strconv.Atoi(string(t.Platform))
+	return err == nil && channelType > 0
+}
+
+func (t *Task) IsUpstreamQuotaFailure() bool {
+	return t.Status == TaskStatusFailure && common.IsQuotaError(t.FailReason, string(t.Data))
+}
+
 func (t *Task) PublicFailReason() string {
 	if t.Status == TaskStatusSuccess && t.HasLegacyResultURL() {
 		return t.FailReason
@@ -304,10 +379,15 @@ type SyncTaskQueryParams struct {
 func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) *Task {
 	properties := Properties{}
 	privateData := TaskPrivateData{}
+	if relayInfo != nil {
+		privateData.PromotionFreeUsage = relayInfo.PromotionFreeUsage
+	}
 	if relayInfo != nil && relayInfo.ChannelMeta != nil {
-		// A New API channel may rotate between several gateway tokens, so the
-		// task keeps the key that submitted it and polls with the same identity.
-		if relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeGemini ||
+		if relayInfo.ChannelMeta.ChannelIsMultiKey ||
+			platform.IsFluxPort() ||
+			platform == constant.TaskPlatformAsyncImageAli ||
+			platform == constant.TaskPlatformAsyncImageNewAPI ||
+			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeGemini ||
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeVertexAi ||
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeNewAPI {
 			privateData.Key = relayInfo.ChannelMeta.ApiKey
@@ -378,7 +458,7 @@ func TaskGetAllUserTask(userId int, startIdx int, num int, queryParams SyncTaskQ
 	// 获取数据
 	// Task lists never render the persisted upstream snapshot; the dashboard
 	// loads media through the artifacts endpoint instead.
-	err = query.Omit("channel_id", "data").Order("id desc").Limit(num).Offset(startIdx).Find(&tasks).Error
+	err = query.Omit("data").Order("id desc").Limit(num).Offset(startIdx).Find(&tasks).Error
 	if err != nil {
 		return nil
 	}
@@ -453,11 +533,40 @@ func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	return tasks
 }
 
+// Tripo3DReplayAllowed is checked only on explicit, identical client retries.
+// A timeout or an uncertain status alone never authorizes a second submission.
+func (t *Task) Tripo3DReplayAllowed() bool {
+	if t.Platform != constant.TaskPlatformTripo3D || t.Status == TaskStatusSuccess || t.Status == TaskStatusFailure {
+		return false
+	}
+	var receipt struct {
+		Retry bool `json:"retry_same_request"`
+	}
+	return common.Unmarshal(t.Data, &receipt) == nil && receipt.Retry
+}
+
+// ClaimTripo3DReplay consumes the retry instruction before sending anything.
+// A new instruction must come from a subsequent poll, even on a network error.
+func (t *Task) ClaimTripo3DReplay() (bool, error) {
+	if !t.Tripo3DReplayAllowed() {
+		return false, nil
+	}
+	next := max(t.NextPollAt+1, time.Now().Unix()+5)
+	receipt := json.RawMessage(`{"status":"submitting"}`)
+	result := DB.Model(&Task{}).Where("id = ? AND status = ? AND next_poll_at = ?", t.ID, t.Status, t.NextPollAt).
+		Updates(map[string]any{"next_poll_at": next, "data": receipt})
+	if result.Error != nil || result.RowsAffected != 1 {
+		return false, result.Error
+	}
+	t.NextPollAt, t.Data = next, receipt
+	return true, nil
+}
+
 func GetAllUnFinishSyncTasks(limit int) []*Task {
 	var tasks []*Task
 	var err error
 	// Upstream progress can reach 100% before the task enters a terminal state.
-	err = DB.Scopes(unfinishedTasks).Limit(limit).Order("id").Find(&tasks).Error
+	err = DB.Scopes(unfinishedTasks).Where("next_poll_at IS NULL OR next_poll_at <= ?", time.Now().Unix()).Limit(limit).Order("id").Find(&tasks).Error
 	if err != nil {
 		return nil
 	}
@@ -524,6 +633,20 @@ func GetByTaskId(userId int, taskId string) (*Task, bool, error) {
 	return task, exist, err
 }
 
+// GetTaskByPublicID resolves a task for its permanent public content URL.
+func GetTaskByPublicID(taskId string) (*Task, bool, error) {
+	if taskId == "" {
+		return nil, false, nil
+	}
+	var task *Task
+	err := DB.Where("task_id = ?", taskId).First(&task).Error
+	exist, err := RecordExist(err)
+	if err != nil {
+		return nil, false, err
+	}
+	return task, exist, nil
+}
+
 func GetByTaskIdsForPlatforms(userID int, platforms []constant.TaskPlatform, taskIDs []string) ([]*Task, error) {
 	if len(platforms) == 0 || len(taskIDs) == 0 {
 		return nil, nil
@@ -576,6 +699,7 @@ type taskSnapshot struct {
 	Progress     string
 	StartTime    int64
 	FinishTime   int64
+	NextPollAt   int64
 	FailReason   string
 	ResultURL    string
 	Data         json.RawMessage
@@ -588,6 +712,7 @@ func (s taskSnapshot) Equal(other taskSnapshot) bool {
 		s.Progress == other.Progress &&
 		s.StartTime == other.StartTime &&
 		s.FinishTime == other.FinishTime &&
+		s.NextPollAt == other.NextPollAt &&
 		s.FailReason == other.FailReason &&
 		s.ResultURL == other.ResultURL &&
 		bytes.Equal(s.Data, other.Data) &&
@@ -601,6 +726,7 @@ func (t *Task) Snapshot() taskSnapshot {
 		Progress:     t.Progress,
 		StartTime:    t.StartTime,
 		FinishTime:   t.FinishTime,
+		NextPollAt:   t.NextPollAt,
 		FailReason:   t.FailReason,
 		ResultURL:    t.PrivateData.ResultURL,
 		Data:         t.Data,
@@ -616,7 +742,17 @@ func (Task *Task) Update() error {
 }
 
 func (t *Task) UpdateQuota() error {
-	return DB.Model(t).Update("quota", t.Quota).Error
+	// A missing task must be reported to billing callers. GORM returns a nil
+	// error for an UPDATE that matches no rows, which would otherwise make a
+	// successful refund/settlement look persisted when it was silently lost.
+	result := DB.Model(&Task{}).Where("id = ?", t.ID).Update("quota", t.Quota)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 && t.ID > 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
@@ -629,7 +765,28 @@ func (t *Task) UpdateQuota() error {
 // falls back to INSERT ON CONFLICT when the WHERE-guarded UPDATE matches
 // zero rows, which silently bypasses the CAS guard.
 func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
-	result := DB.Model(t).Where("status = ?", fromStatus).Select("*").Updates(t)
+	return t.UpdateFromSnapshot(taskSnapshot{Status: fromStatus, NextPollAt: t.NextPollAt})
+}
+
+// ReschedulePoll preserves the previous result on a transient query error.
+// A concurrent poll that already advanced this task always wins.
+func (t *Task) ReschedulePoll(from taskSnapshot) error {
+	return DB.Model(t).Where("status = ? AND next_poll_at = ?", from.Status, from.NextPollAt).
+		UpdateColumn("next_poll_at", t.NextPollAt).Error
+}
+
+// UpdateFromSnapshot also checks provider-specific poll schedules. Claiming a replay
+// changes the receipt without changing status, so a poll that started before
+// the claim must not restore the consumed retry instruction or trigger billing.
+func (t *Task) UpdateFromSnapshot(from taskSnapshot) (bool, error) {
+	query := DB.Model(t).Where("status = ?", from.Status)
+	if t.Platform.UsesPollSchedule() {
+		query = query.Where("next_poll_at = ?", from.NextPollAt)
+		// A replay can complete in the same second as its claim. Never reuse
+		// an older deadline, even when the provider shortens Retry-After.
+		t.NextPollAt = max(t.NextPollAt, from.NextPollAt+1)
+	}
+	result := query.Select("*").Updates(t)
 	if result.Error != nil {
 		return false, result.Error
 	}

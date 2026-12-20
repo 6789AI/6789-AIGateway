@@ -149,3 +149,28 @@ func TestPricingSyncCompleteSourcesAndArrayFormats(t *testing.T) {
 	assert.NotContains(t, response.Data.Prices, "sync-invalid-expression")
 	assert.NotContains(t, response.Data.Differences, "sync-already")
 }
+
+func TestPricingSyncRetainsCampaignsAndExplicitVideoFlags(t *testing.T) {
+	local := map[string]any{
+		"model_price":              map[string]float64{"video": 0.5},
+		"billing_mode":             map[string]string{"video": "scheduled_price"},
+		"price_schedules":          map[string][]billing_setting.PriceSchedule{"video": {{Type: "absolute", StartAt: 100, EndAt: 200, Price: common.GetPointer(0.0)}}},
+		"task_duration_multiplier": map[string]bool{"video": true},
+	}
+	var source map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(`{
+       "model_price":{"video":0.5},
+       "billing_mode":{"video":"scheduled_price"},
+       "price_schedules":{"video":[{"price":0,"type":"absolute","start_at":100,"end_at":200}]},
+       "task_duration_multiplier":{"video":false},
+       "video_resolution_prices":{"video":{"720p":0}}
+   }`, &source))
+	diffs := buildDifferences(local, []struct {
+		name string
+		data map[string]any
+	}{{"new", source}, {"legacy", map[string]any{"model_price": map[string]float64{"video": 0.5}}}})
+	require.Contains(t, diffs, "video")
+	assert.NotContains(t, diffs["video"], "price_schedules")
+	assert.Equal(t, false, diffs["video"]["task_duration_multiplier"].Upstreams["new"])
+	assert.Equal(t, map[string]any{"720p": 0.0}, diffs["video"]["video_resolution_prices"].Upstreams["new"])
+}

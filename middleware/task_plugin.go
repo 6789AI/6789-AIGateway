@@ -555,6 +555,16 @@ func selectTaskPluginQuery(userID int, queries []taskPluginQuery, shared, collec
 func RouteTaskPluginEndpoint() gin.HandlerFunc {
 	pinEndpoint := PinTaskPluginEndpoint()
 	return func(c *gin.Context) {
+		if c.Request.URL.Path == "/v1/images/generations" {
+			var opt struct {
+				Async *bool `json:"async"`
+			}
+			if common.HasPreferDirective(c.Request.Header, "respond-async") || (common.UnmarshalBodyReusable(c, &opt) == nil && opt.Async != nil && *opt.Async) {
+				// An explicit asynchronous response must not be claimed by the synchronous image bridge.
+				c.Next()
+				return
+			}
+		}
 		generation := pluginruntime.DefaultRegistry.Generation()
 		request, err := getModelFromRequest(c)
 		if err != nil || generation == nil {

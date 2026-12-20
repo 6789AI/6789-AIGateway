@@ -60,6 +60,8 @@ func TestMain(m *testing.M) {
 		&model.UserSubscription{},
 		&model.SystemTask{},
 		&model.SystemTaskLock{},
+		&model.PromotionUsage{},
+		&model.PromotionReservation{},
 	); err != nil {
 		panic("failed to migrate: " + err.Error())
 	}
@@ -84,6 +86,8 @@ func truncate(t *testing.T) {
 		model.DB.Exec("DELETE FROM user_subscriptions")
 		model.DB.Exec("DELETE FROM system_task_locks")
 		model.DB.Exec("DELETE FROM system_tasks")
+		model.DB.Exec("DELETE FROM promotion_reservations")
+		model.DB.Exec("DELETE FROM promotion_usages")
 	})
 }
 
@@ -190,6 +194,97 @@ func TestPriceDataOtherRatiosFilterAndSnapshot(t *testing.T) {
 	nextSnapshot := priceData.OtherRatios()
 	assert.Equal(t, 2.5, nextSnapshot["positive"])
 	assert.NotContains(t, nextSnapshot, "new")
+}
+
+func TestRecalculateTaskQuotaByTokensUsesPersistedBillingSnapshot(t *testing.T) {
+	truncate(t)
+
+	const (
+		userID       = 150
+		initialQuota = 10_000
+		reserved     = 20
+	)
+	seedUser(t, userID, initialQuota)
+	task := makeTask(userID, 0, reserved, 0, BillingSourceWallet, 0)
+	task.PrivateData.BillingContext.Version = model.TaskBillingContextVersion
+	task.PrivateData.BillingContext.ModelRatio = 2
+	task.PrivateData.BillingContext.GroupRatio = 3
+	task.PrivateData.BillingContext.OtherRatios = map[string]float64{"n": 2}
+	require.NoError(t, model.DB.Create(task).Error)
+
+	RecalculateTaskQuotaByTokens(context.Background(), task, 1)
+
+	const expectedQuota = 12
+	assert.Equal(t, expectedQuota, getTaskQuota(t, task.ID))
+	assert.Equal(t, initialQuota+(reserved-expectedQuota), getUserQuota(t, userID))
+}
+
+func TestRecalculateTaskQuotaByTokensRefundsVersionedFreeGroupReservation(t *testing.T) {
+	tests := []struct {
+		name          string
+		billingSource string
+		userID        int
+		tokenID       int
+		subscription  int
+	}{
+		{name: "wallet and token", billingSource: BillingSourceWallet, userID: 152, tokenID: 152},
+		{name: "subscription and token", billingSource: BillingSourceSubscription, userID: 153, tokenID: 153, subscription: 153},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			truncate(t)
+			const reserved = 4_000
+			seedUser(t, tt.userID, 10_000)
+			seedToken(t, tt.tokenID, tt.userID, "sk-free-group-"+tt.name, 6_000)
+			if tt.subscription != 0 {
+				seedSubscription(t, tt.subscription, tt.userID, 20_000, 5_000)
+			}
+
+			task := makeTask(tt.userID, 0, reserved, tt.tokenID, tt.billingSource, tt.subscription)
+			task.PrivateData.BillingContext.Version = model.TaskBillingContextVersion
+			task.PrivateData.BillingContext.ModelRatio = 2
+			task.PrivateData.BillingContext.GroupRatio = 0
+			require.NoError(t, model.DB.Create(task).Error)
+
+			RecalculateTaskQuotaByTokens(context.Background(), task, 1)
+
+			assert.Zero(t, getTaskQuota(t, task.ID))
+			assert.Equal(t, 10_000, getTokenRemainQuota(t, tt.tokenID))
+			if tt.subscription == 0 {
+				assert.Equal(t, 14_000, getUserQuota(t, tt.userID))
+			} else {
+				assert.Equal(t, int64(1_000), getSubscriptionUsed(t, tt.subscription))
+			}
+		})
+	}
+}
+
+func TestSettleTaskBillingUsesActualImageCountForFixedPrice(t *testing.T) {
+	truncate(t)
+
+	const (
+		userID       = 151
+		initialQuota = 10_000
+	)
+	seedUser(t, userID, initialQuota)
+	baseQuota, clamp := common.QuotaFromFloatChecked(0.001 * common.QuotaPerUnit)
+	require.Nil(t, clamp)
+	reserved := baseQuota * 2
+	task := makeTask(userID, 0, reserved, 0, BillingSourceWallet, 0)
+	task.PrivateData.BillingContext.ModelPrice = 0.001
+	task.PrivateData.BillingContext.ModelRatio = 0
+	task.PrivateData.BillingContext.GroupRatio = 1
+	task.PrivateData.BillingContext.OtherRatios = map[string]float64{"n": 1}
+	task.PrivateData.BillingContext.PerCallBilling = true
+	require.NoError(t, model.DB.Create(task).Error)
+
+	settleTaskBillingOnComplete(context.Background(), &taskPollingFetchAdaptor{}, task, &relaycommon.TaskInfo{
+		BillingRatios: map[string]float64{"n": 1},
+	})
+
+	assert.Equal(t, baseQuota, getTaskQuota(t, task.ID))
+	assert.Equal(t, initialQuota+baseQuota, getUserQuota(t, userID))
 }
 
 func TestPriceDataReplaceAndApplyOtherRatios(t *testing.T) {
@@ -491,6 +586,15 @@ func TestTaskBillingOtherSeparatesPluginAndRootDiagnostics(t *testing.T) {
 	assert.NotContains(t, runtimeInfo, "author")
 }
 
+func TestTaskBillingOtherPreservesPromotionFreeUsage(t *testing.T) {
+	task := makeTask(1, 1, 0, 0, BillingSourceWallet, 0)
+	task.PrivateData.PromotionFreeUsage = true
+
+	other := taskBillingOther(task).Snapshot()
+
+	assert.Equal(t, true, other["promotion_free_usage"])
+}
+
 func TestTaskBillingContextPriceDataFiltersMultiplier(t *testing.T) {
 	priceData := taskBillingContextPriceData(&model.TaskBillingContext{
 		OtherRatios: map[string]float64{
@@ -513,6 +617,129 @@ func TestTaskBillingContextPriceDataFiltersMultiplier(t *testing.T) {
 	}, priceData.OtherRatios())
 }
 
+func TestTaskBillingRatiosForContextUsesPersistedPolicy(t *testing.T) {
+	enabled := true
+	disabled := false
+	ratios := map[string]float64{"seconds": 8, "resolution": 2}
+
+	tests := []struct {
+		name    string
+		context *model.TaskBillingContext
+		want    map[string]float64
+	}{
+		{
+			name:    "legacy task defaults to duration enabled",
+			context: &model.TaskBillingContext{PerCallBilling: true},
+			want:    ratios,
+		},
+		{
+			name: "fixed price duration enabled",
+			context: &model.TaskBillingContext{
+				PerCallBilling:     true,
+				MultiplyByDuration: &enabled,
+			},
+			want: ratios,
+		},
+		{
+			name: "fixed price duration disabled preserves other ratios",
+			context: &model.TaskBillingContext{
+				PerCallBilling:     true,
+				MultiplyByDuration: &disabled,
+			},
+			want: map[string]float64{"resolution": 2},
+		},
+		{
+			name: "token billing does not use the fixed price duration policy",
+			context: &model.TaskBillingContext{
+				MultiplyByDuration: &disabled,
+			},
+			want: ratios,
+		},
+		{
+			name: "task price patch ignores every task ratio",
+			context: &model.TaskBillingContext{
+				PerCallBilling:     true,
+				ApplyBillingRatios: &disabled,
+			},
+			want: nil,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.want, taskBillingRatiosForContext(test.context, ratios))
+		})
+	}
+}
+
+func TestMergeTaskBillingRatiosUsesPersistedPolicy(t *testing.T) {
+	disabled := false
+	task := makeTask(1, 0, 100, 0, BillingSourceWallet, 0)
+	task.PrivateData.BillingContext.PerCallBilling = true
+	task.PrivateData.BillingContext.MultiplyByDuration = &disabled
+	task.PrivateData.BillingContext.OtherRatios = map[string]float64{"resolution": 2}
+
+	MergeTaskBillingRatios(task, map[string]float64{"seconds": 8, "resolution": 3})
+
+	assert.Equal(t, map[string]float64{"resolution": 3}, task.PrivateData.BillingContext.OtherRatios)
+}
+
+func TestSettleTaskBillingFiltersDurationAndPreservesOtherRatios(t *testing.T) {
+	truncate(t)
+
+	const (
+		userID       = 154
+		initialQuota = 10_000
+	)
+	seedUser(t, userID, initialQuota)
+	baseQuota, clamp := common.QuotaFromFloatChecked(0.001 * common.QuotaPerUnit)
+	require.Nil(t, clamp)
+	disabled := false
+	task := makeTask(userID, 0, baseQuota*2, 0, BillingSourceWallet, 0)
+	task.PrivateData.BillingContext.ModelPrice = 0.001
+	task.PrivateData.BillingContext.GroupRatio = 1
+	task.PrivateData.BillingContext.OtherRatios = map[string]float64{"resolution": 3}
+	task.PrivateData.BillingContext.PerCallBilling = true
+	task.PrivateData.BillingContext.MultiplyByDuration = &disabled
+	require.NoError(t, model.DB.Create(task).Error)
+
+	settleTaskBillingOnComplete(context.Background(), &taskPollingFetchAdaptor{}, task, &relaycommon.TaskInfo{
+		BillingRatios: map[string]float64{"seconds": 8, "resolution": 3},
+	})
+
+	assert.Equal(t, baseQuota*3, getTaskQuota(t, task.ID))
+	assert.Equal(t, initialQuota-baseQuota, getUserQuota(t, userID))
+	assert.Equal(t, int64(1), countLogs(t))
+}
+
+func TestSettleTaskBillingPreservesTaskPricePatchBehavior(t *testing.T) {
+	truncate(t)
+
+	const (
+		userID       = 155
+		initialQuota = 10_000
+	)
+	seedUser(t, userID, initialQuota)
+	baseQuota, clamp := common.QuotaFromFloatChecked(0.001 * common.QuotaPerUnit)
+	require.Nil(t, clamp)
+	disabled := false
+	task := makeTask(userID, 0, baseQuota, 0, BillingSourceWallet, 0)
+	task.PrivateData.BillingContext.ModelPrice = 0.001
+	task.PrivateData.BillingContext.GroupRatio = 1
+	task.PrivateData.BillingContext.OtherRatios = map[string]float64{"seconds": 8, "resolution": 3}
+	task.PrivateData.BillingContext.PerCallBilling = true
+	task.PrivateData.BillingContext.ApplyBillingRatios = &disabled
+	require.NoError(t, model.DB.Create(task).Error)
+
+	settleTaskBillingOnComplete(context.Background(), &taskPollingFetchAdaptor{}, task, &relaycommon.TaskInfo{
+		BillingRatios: map[string]float64{"seconds": 8, "resolution": 3},
+	})
+
+	assert.Equal(t, baseQuota, getTaskQuota(t, task.ID))
+	assert.Equal(t, initialQuota, getUserQuota(t, userID))
+	assert.Equal(t, int64(0), countLogs(t))
+}
+
 // ---------------------------------------------------------------------------
 // Read-back helpers
 // ---------------------------------------------------------------------------
@@ -522,6 +749,20 @@ func getUserQuota(t *testing.T, id int) int {
 	var user model.User
 	require.NoError(t, model.DB.Select("quota").Where("id = ?", id).First(&user).Error)
 	return user.Quota
+}
+
+func getUserUsedQuota(t *testing.T, id int) int {
+	t.Helper()
+	var user model.User
+	require.NoError(t, model.DB.Select("used_quota").Where("id = ?", id).First(&user).Error)
+	return user.UsedQuota
+}
+
+func getUserRequestCount(t *testing.T, id int) int {
+	t.Helper()
+	var user model.User
+	require.NoError(t, model.DB.Select("request_count").Where("id = ?", id).First(&user).Error)
+	return user.RequestCount
 }
 
 func getUserUsageAccounting(t *testing.T, id int) (int, int) {
@@ -918,6 +1159,24 @@ func TestRefundTaskQuota_Wallet(t *testing.T) {
 	assert.Zero(t, getTaskQuota(t, task.ID))
 }
 
+func TestRefundTaskQuotaAdjustsCumulativeUsage(t *testing.T) {
+	truncate(t)
+	ctx := context.Background()
+
+	const userID, channelID, preConsumed = 6, 6, 1800
+	seedUser(t, userID, 10_000)
+	seedChannel(t, channelID)
+	model.UpdateUserUsedQuota(userID, preConsumed)
+	model.UpdateChannelUsedQuota(channelID, preConsumed)
+
+	task := makeTask(userID, channelID, preConsumed, 0, BillingSourceWallet, 0)
+	require.NoError(t, model.DB.Create(task).Error)
+
+	require.True(t, RefundTaskQuota(ctx, task, "task failed"))
+	assert.Zero(t, getUserUsedQuota(t, userID))
+	assert.Zero(t, getChannelUsedQuota(t, channelID))
+}
+
 func TestRefundTaskQuota_Subscription(t *testing.T) {
 	truncate(t)
 	ctx := context.Background()
@@ -973,6 +1232,59 @@ func TestRefundTaskQuota_ZeroQuota(t *testing.T) {
 	assert.Equal(t, int64(0), countLogs(t))
 }
 
+func TestFinalizeTaskTerminalState_ZeroQuotaFailureRefundsPromotionReservation(t *testing.T) {
+	truncate(t)
+	ctx := context.Background()
+
+	const userID = 31
+	seedUser(t, userID, 5000)
+	granted, err := model.ReservePromotionUse(userID, "free-task-request", "v1:absolute:100:200")
+	require.NoError(t, err)
+	require.True(t, granted)
+
+	task := makeTask(userID, 0, 0, 0, BillingSourceWallet, 0)
+	task.Status = model.TaskStatusFailure
+	task.PrivateData.PromotionRequestId = "free-task-request"
+
+	FinalizeTaskTerminalState(ctx, &mockAdaptor{}, task, &relaycommon.TaskInfo{Status: model.TaskStatusFailure})
+
+	var usage model.PromotionUsage
+	require.NoError(t, model.DB.Where("user_id = ?", userID).Take(&usage).Error)
+	assert.Zero(t, usage.ReservedCount)
+	assert.Zero(t, usage.UsedCount)
+	var reservationCount int64
+	require.NoError(t, model.DB.Model(&model.PromotionReservation{}).
+		Where("request_id = ?", "free-task-request").
+		Count(&reservationCount).Error)
+	assert.Zero(t, reservationCount)
+}
+
+func TestFinalizeTaskTerminalState_SuccessCommitsPromotionReservation(t *testing.T) {
+	truncate(t)
+	ctx := context.Background()
+
+	const userID = 32
+	seedUser(t, userID, 5000)
+	granted, err := model.ReservePromotionUse(userID, "successful-task-request", "v1:absolute:200:300")
+	require.NoError(t, err)
+	require.True(t, granted)
+
+	task := makeTask(userID, 0, 0, 0, BillingSourceWallet, 0)
+	task.Status = model.TaskStatusSuccess
+	task.PrivateData.PromotionRequestId = "successful-task-request"
+	FinalizeTaskTerminalState(ctx, &mockAdaptor{}, task, &relaycommon.TaskInfo{Status: model.TaskStatusSuccess})
+
+	var usage model.PromotionUsage
+	require.NoError(t, model.DB.Where("user_id = ?", userID).Take(&usage).Error)
+	assert.Zero(t, usage.ReservedCount)
+	assert.Equal(t, 1, usage.UsedCount)
+	var reservationCount int64
+	require.NoError(t, model.DB.Model(&model.PromotionReservation{}).
+		Where("request_id = ?", "successful-task-request").
+		Count(&reservationCount).Error)
+	assert.Zero(t, reservationCount)
+}
+
 func TestRefundTaskQuota_NoToken(t *testing.T) {
 	truncate(t)
 	ctx := context.Background()
@@ -1023,6 +1335,23 @@ func TestRefundTaskQuota_FundingFailureKeepsAccountingAndPendingMarker(t *testin
 	assert.Equal(t, preConsumed, usedQuota)
 	assert.Equal(t, 1, requestCount)
 	assert.Equal(t, int64(preConsumed), getChannelUsedQuota(t, channelID))
+	assert.Equal(t, int64(0), countLogs(t))
+}
+
+func TestRefundTaskQuota_TokenFailureCompensatesFunding(t *testing.T) {
+	truncate(t)
+	ctx := context.Background()
+
+	const userID, missingTokenID, preConsumed = 7, 7007, 1200
+	const initialQuota = 5000
+	seedUser(t, userID, initialQuota)
+
+	task := makeTask(userID, 0, preConsumed, missingTokenID, BillingSourceWallet, 0)
+	require.NoError(t, model.DB.Create(task).Error)
+
+	assert.False(t, RefundTaskQuota(ctx, task, "token was deleted"))
+	assert.Equal(t, initialQuota, getUserQuota(t, userID), "funding must be compensated when token refund fails")
+	assert.Equal(t, preConsumed, getTaskQuota(t, task.ID), "pending marker must remain for retry")
 	assert.Equal(t, int64(0), countLogs(t))
 }
 
@@ -1108,6 +1437,25 @@ func TestRecalculate_NegativeDelta(t *testing.T) {
 	assert.Equal(t, preConsumed-actualQuota, log.Quota)
 }
 
+func TestRecalculateAdjustsNetUsageWithoutCountingRequestAgain(t *testing.T) {
+	truncate(t)
+	ctx := context.Background()
+
+	const userID, channelID, preConsumed, actualQuota = 15, 15, 5000, 3000
+	seedUser(t, userID, 10_000)
+	seedChannel(t, channelID)
+	model.UpdateUserUsedQuota(userID, preConsumed)
+	model.UpdateChannelUsedQuota(channelID, preConsumed)
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", userID).Update("request_count", 1).Error)
+
+	task := makeTask(userID, channelID, preConsumed, 0, BillingSourceWallet, 0)
+	RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("token adjustment"))
+
+	assert.Equal(t, actualQuota, getUserUsedQuota(t, userID))
+	assert.EqualValues(t, actualQuota, getChannelUsedQuota(t, channelID))
+	assert.Equal(t, 1, getUserRequestCount(t, userID), "settlement must not count a second request")
+}
+
 func TestRecalculate_ZeroDelta(t *testing.T) {
 	truncate(t)
 	ctx := context.Background()
@@ -1128,12 +1476,12 @@ func TestRecalculate_ZeroDelta(t *testing.T) {
 	assert.Equal(t, int64(0), countLogs(t))
 }
 
-func TestRecalculate_ActualQuotaZero(t *testing.T) {
+func TestRecalculate_ActualQuotaZeroRefundsReservation(t *testing.T) {
 	truncate(t)
 	ctx := context.Background()
 
-	const userID, preConsumed = 13, 5000
-	const initQuota = 10000
+	const userID = 13
+	const initQuota, preConsumed = 10_000, 5_000
 
 	seedUser(t, userID, initQuota)
 
@@ -1202,6 +1550,26 @@ func TestRecalculate_Subscription_NegativeDelta(t *testing.T) {
 	log := getLastLog(t)
 	require.NotNil(t, log)
 	assert.Equal(t, model.LogTypeRefund, log.Type)
+}
+
+func TestRecalculateTaskQuota_PersistenceFailureCompensatesAdjustments(t *testing.T) {
+	truncate(t)
+	ctx := context.Background()
+
+	const userID, preConsumed, actualQuota = 16, 5000, 7000
+	const initialQuota = 10_000
+	seedUser(t, userID, initialQuota)
+
+	// A positive ID that is not present makes UpdateQuota fail after funding has
+	// been adjusted, exercising the compensation path.
+	task := makeTask(userID, 0, preConsumed, 0, BillingSourceWallet, 0)
+	task.ID = 160016
+
+	RecalculateTaskQuota(ctx, task, actualQuota, common.NewMessage("missing task row"))
+
+	assert.Equal(t, initialQuota, getUserQuota(t, userID), "funding must be compensated when task persistence fails")
+	assert.Equal(t, preConsumed, task.Quota, "in-memory quota must remain pending")
+	assert.Equal(t, int64(0), countLogs(t))
 }
 
 // ===========================================================================

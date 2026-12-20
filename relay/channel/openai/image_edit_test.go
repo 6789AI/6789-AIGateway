@@ -13,8 +13,146 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestConvertImageGenerationPreservesRatio(t *testing.T) {
+	var request dto.ImageRequest
+	require.NoError(t, common.Unmarshal([]byte(`{"model":"seedream-5.5","prompt":"draw","ratio":"16:9"}`), &request))
+
+	copied, err := common.DeepCopy(&request)
+	require.NoError(t, err)
+	info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeImagesGenerations}
+	converted, err := (&Adaptor{}).ConvertImageRequest(nil, info, *copied)
+	require.NoError(t, err)
+
+	body, err := common.Marshal(converted)
+	require.NoError(t, err)
+	var forwarded map[string]any
+	require.NoError(t, common.Unmarshal(body, &forwarded))
+	assert.Equal(t, "16:9", forwarded["ratio"])
+	assert.Equal(t, "seedream-5.5", forwarded["model"])
+	assert.Equal(t, "draw", forwarded["prompt"])
+}
+
+func TestConvertSeedreamGenerationAspectRatioAlias(t *testing.T) {
+	tests := []struct {
+		name      string
+		body      string
+		wantRatio string
+	}{
+		{
+			name:      "aspect ratio alias",
+			body:      `{"model":"seedream-5.5","prompt":"draw","aspect_ratio":"16:9"}`,
+			wantRatio: "16:9",
+		},
+		{
+			name:      "explicit ratio wins",
+			body:      `{"model":"seedream-5.5","prompt":"draw","ratio":"3:2","aspect_ratio":"16:9"}`,
+			wantRatio: "3:2",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var request dto.ImageRequest
+			require.NoError(t, common.Unmarshal([]byte(tt.body), &request))
+			copied, err := common.DeepCopy(&request)
+			require.NoError(t, err)
+
+			info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeImagesGenerations}
+			converted, err := (&Adaptor{}).ConvertImageRequest(nil, info, *copied)
+			require.NoError(t, err)
+			body, err := common.Marshal(converted)
+			require.NoError(t, err)
+			var forwarded map[string]any
+			require.NoError(t, common.Unmarshal(body, &forwarded))
+			assert.Equal(t, tt.wantRatio, forwarded["ratio"])
+			assert.NotContains(t, forwarded, "aspect_ratio")
+		})
+	}
+}
+
+func TestConvertSeedreamHJMGenerationRatioToSize(t *testing.T) {
+	tests := []struct {
+		name      string
+		body      string
+		baseURL   string
+		wantSize  string
+		wantRatio string
+		wantError bool
+	}{
+		{
+			name:      "landscape ratio controls upstream size",
+			body:      `{"model":"seedream-5.5","prompt":"draw","ratio":"16:9"}`,
+			baseURL:   "https://relay.hjm-mb.com",
+			wantSize:  "2048x1152",
+			wantRatio: "16:9",
+		},
+		{
+			name:      "portrait ratio controls upstream size",
+			body:      `{"model":"seedream-5.5","prompt":"draw","ratio":"9:16"}`,
+			baseURL:   "https://relay.hjm-mb.com",
+			wantSize:  "1152x2048",
+			wantRatio: "9:16",
+		},
+		{
+			name:      "alias also controls upstream size",
+			body:      `{"model":"seedream-5.5","prompt":"draw","aspect_ratio":"16:9"}`,
+			baseURL:   "https://relay.hjm-mb.com",
+			wantSize:  "2048x1152",
+			wantRatio: "16:9",
+		},
+		{
+			name:      "explicit size is preserved",
+			body:      `{"model":"seedream-5.5","prompt":"draw","ratio":"16:9","size":"1024x1024"}`,
+			baseURL:   "https://relay.hjm-mb.com",
+			wantSize:  "1024x1024",
+			wantRatio: "16:9",
+		},
+		{
+			name:      "other upstream is unchanged",
+			body:      `{"model":"seedream-5.5","prompt":"draw","ratio":"16:9"}`,
+			baseURL:   "https://other.example.com",
+			wantRatio: "16:9",
+		},
+		{
+			name:      "unsupported ratio is rejected",
+			body:      `{"model":"seedream-5.5","prompt":"draw","ratio":"5:4"}`,
+			baseURL:   "https://relay.hjm-mb.com",
+			wantError: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var request dto.ImageRequest
+			require.NoError(t, common.Unmarshal([]byte(tt.body), &request))
+			copied, err := common.DeepCopy(&request)
+			require.NoError(t, err)
+
+			info := &relaycommon.RelayInfo{
+				RelayMode:   relayconstant.RelayModeImagesGenerations,
+				ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: tt.baseURL},
+			}
+			converted, err := (&Adaptor{}).ConvertImageRequest(nil, info, *copied)
+			if tt.wantError {
+				require.ErrorContains(t, err, "unsupported seedream-5.5 ratio")
+				return
+			}
+			require.NoError(t, err)
+			body, err := common.Marshal(converted)
+			require.NoError(t, err)
+			var forwarded map[string]any
+			require.NoError(t, common.Unmarshal(body, &forwarded))
+			if tt.wantSize == "" {
+				assert.NotContains(t, forwarded, "size")
+			} else {
+				assert.Equal(t, tt.wantSize, forwarded["size"])
+			}
+			assert.Equal(t, tt.wantRatio, forwarded["ratio"])
+		})
+	}
+}
 
 // TestConvertImageEditRequestMultipart verifies that ConvertImageRequest
 // re-serializes multipart image edit requests with all fields (including

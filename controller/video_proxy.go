@@ -2,10 +2,12 @@ package controller
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -22,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relay/channel/task/fluxport"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
@@ -62,6 +65,30 @@ func videoProxyError(c *gin.Context, status int, errType, message string) {
 	})
 }
 
+func isForwardableVideoResponseStatus(status int) bool {
+	return status == http.StatusOK ||
+		status == http.StatusPartialContent ||
+		status == http.StatusRequestedRangeNotSatisfiable
+}
+
+func copyVideoProxyHeaders(dst, upstream http.Header) {
+	mediaType, _, err := mime.ParseMediaType(upstream.Get("Content-Type"))
+	isVideo := err == nil && strings.HasPrefix(mediaType, "video/")
+	for key, values := range upstream {
+		// A CSP on the media response becomes the document policy when the video
+		// URL is opened directly, and default-src 'none' blocks its own player.
+		if isVideo && strings.EqualFold(key, "Content-Security-Policy") {
+			continue
+		}
+		for _, value := range values {
+			dst.Add(key, value)
+		}
+	}
+	if isVideo {
+		dst.Set("X-Content-Type-Options", "nosniff")
+	}
+}
+
 func VideoProxy(c *gin.Context) {
 	taskID := c.Param("task_id")
 	if taskID == "" {
@@ -69,16 +96,45 @@ func VideoProxy(c *gin.Context) {
 		return
 	}
 
-	task, exists, err := getTaskForArtifactRequest(c, taskID)
+	task, _ := common.GetContextKeyType[*model.Task](c, "public_video_task")
+	exists := task != nil
+	var err error
+	if !exists {
+		task, exists, err = getTaskForArtifactRequest(c, taskID)
+	}
 	if err != nil {
 		logger.LogError(c.Request.Context(), common.LogText("Failed to query task %s: %s", taskID, err.Error()))
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to query task")
 		return
 	}
-	if !exists || task == nil {
+	isFluxPortVideo := task != nil && task.Platform == constant.TaskPlatformFluxPortVideo
+	if !exists || task == nil || task.IsNonVideoTask() {
 		videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
 		return
 	}
+
+	if task.HasUnsupportedVideoProtocol() {
+		videoProxyError(c, http.StatusGone, "unsupported_video_protocol", "Video protocol is no longer supported")
+		return
+	}
+
+	if isFluxPortVideo {
+		c.Header("Cache-Control", "private, no-store")
+		available, expired, err := fluxport.VideoAssetStatus(task.Data)
+		switch {
+		case expired:
+			videoProxyError(c, http.StatusGone, "video_expired", "Video has expired")
+			return
+		case err != nil && task.Status == model.TaskStatusSuccess:
+			videoProxyError(c, http.StatusBadGateway, "server_error", "Invalid video asset status")
+			return
+		case task.Status != model.TaskStatusFailure && (!available || task.Status != model.TaskStatusSuccess):
+			c.Header("Retry-After", cmp.Or(fluxport.VideoRetryAfter(task), "5"))
+			videoProxyError(c, http.StatusConflict, "video_not_ready", "Video is not ready, retry the same task")
+			return
+		}
+	}
+
 	if task.Status != model.TaskStatusSuccess {
 		videoProxyError(c, http.StatusBadRequest, "invalid_request_error",
 			fmt.Sprintf("Task is not completed yet, current status: %s", task.Status))
@@ -86,7 +142,29 @@ func VideoProxy(c *gin.Context) {
 	}
 
 	var descriptor *relaychannel.TaskContentRequest
-	if taskHasPluginExecution(task) {
+	if !task.ResultRetrievable() {
+		videoProxyError(c, http.StatusGone, "artifact_gone", "Video is no longer available")
+		return
+	}
+	if isFluxPortVideo {
+		poll, reqErr := fluxport.VideoPollingRequest(task.PrivateData.PollingConfig, task.PrivateData.UpstreamTaskID)
+		if reqErr != nil {
+			videoProxyError(c, http.StatusBadGateway, "server_error", "Invalid video task configuration")
+			return
+		}
+		poll.URL.Path += "/content"
+		descriptor = &relaychannel.TaskContentRequest{URL: poll.URL.String(), Method: c.Request.Method, Headers: map[string]string{"Authorization": poll.Header.Get("Authorization")}}
+	} else if !taskHasPluginExecution(task) && (string(task.Platform) == strconv.Itoa(constant.ChannelTypeSora) || string(task.Platform) == strconv.Itoa(constant.ChannelTypeOpenAI)) && task.GetResultURL() == "" {
+		// Historical Sora tasks predate plugin artifact descriptors.
+		ch, lookupErr := model.CacheGetChannel(task.ChannelId)
+		if lookupErr != nil || (ch.Type != constant.ChannelTypeOpenAI && ch.Type != constant.ChannelTypeSora) {
+			videoProxyError(c, http.StatusServiceUnavailable, "server_error", "Video channel unavailable")
+			return
+		}
+		base := strings.TrimSuffix(strings.TrimRight(ch.GetBaseURL(), "/"), "/v1")
+		key := cmp.Or(task.PrivateData.Key, ch.Key)
+		descriptor = &relaychannel.TaskContentRequest{URL: base + "/v1/videos/" + url.PathEscape(task.GetUpstreamTaskID()) + "/content", Method: c.Request.Method, Headers: map[string]string{"Authorization": "Bearer " + key}}
+	} else if taskHasPluginExecution(task) {
 		artifacts, projectionErr := projectTaskArtifacts(task)
 		if projectionErr == nil {
 			for _, artifact := range artifacts {
@@ -220,7 +298,7 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 	setting := channel.GetSetting()
 	proxy := strings.TrimSpace(setting.Proxy)
 	var trustedOrigin *url.URL
-	if taskHasPluginExecution(task) && !descriptor.Credentialless {
+	if task.Platform != constant.TaskPlatformFluxPortVideo && taskHasPluginExecution(task) && !descriptor.Credentialless {
 		baseURL := channel.GetBaseURL()
 		if baseURL == "" {
 			baseURL = constant.GetChannelBaseURL(channel.Type)
@@ -234,6 +312,9 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 	}
 	if trustedOrigin == nil {
 		if err := validateTaskMediaURL(rawURL, proxy); err != nil {
+			if task.Platform == constant.TaskPlatformFluxPortVideo {
+				return &taskMediaProxyError{status: http.StatusForbidden, code: "artifact_request_rejected", message: "Artifact request was rejected", err: err}
+			}
 			return &taskMediaProxyError{
 				status: http.StatusBadGateway, code: "artifact_request_rejected",
 				message: "Artifact request was rejected", err: err,
@@ -277,7 +358,12 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		req.Header.Set(name, value)
 	}
 
-	client = taskMediaRedirectClient(client, proxy, c, clientHeaders, descriptor.Credentialless, trustedOrigin)
+	if task.Platform == constant.TaskPlatformFluxPortVideo {
+		// A signed CDN redirect must pass the fetch policy and receive no credentials.
+		client = fluxPortVideoDownloadClient(taskMediaRedirectClient(client, proxy, c, clientHeaders, true, nil))
+	} else {
+		client = taskMediaRedirectClient(client, proxy, c, clientHeaders, descriptor.Credentialless, trustedOrigin)
+	}
 	clientWithoutBodyTimeout := *client
 	clientWithoutBodyTimeout.Timeout = 0
 	resp, err := doTaskMediaRequest(&clientWithoutBodyTimeout, req, taskMediaResponseHeaderTimeout)
@@ -302,12 +388,17 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 	}
 	defer resp.Body.Close()
 
+	if task.Platform == constant.TaskPlatformFluxPortVideo && !prepareFluxPortVideoDownload(c, resp) {
+		return nil
+	}
 	if len(descriptor.ContentPath) > 0 && resp.StatusCode == http.StatusOK {
 		return writeTaskMediaContentPath(c, resp.Body, descriptor)
 	}
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusPartialContent, http.StatusNotModified, http.StatusRequestedRangeNotSatisfiable:
-		copyTaskMediaResponseHeaders(c.Writer.Header(), resp.Header)
+		if task.Platform != constant.TaskPlatformFluxPortVideo {
+			copyTaskMediaResponseHeaders(c.Writer.Header(), resp.Header)
+		}
 		setTaskMediaResponseSecurityHeaders(c.Writer.Header())
 		c.Status(resp.StatusCode)
 		c.Writer.WriteHeaderNow()

@@ -117,6 +117,9 @@ func serveTaskPluginImageProtocol(c *gin.Context, pinned pluginruntime.PinnedEnd
 	}
 	if task.Status == model.TaskStatusFailure {
 		reason := strings.TrimSpace(task.PublicFailReason())
+		if task.IsUpstreamQuotaFailure() {
+			reason = common.UpstreamQuotaErrorMessage
+		}
 		if reason == "" {
 			reason = "image generation failed"
 		}
@@ -248,6 +251,10 @@ func respondTaskPluginImageError(c *gin.Context, taskErr *dto.TaskError) {
 	status := http.StatusInternalServerError
 	if taskErr.StatusCode >= 400 && taskErr.StatusCode <= 599 {
 		status = taskErr.StatusCode
+	}
+	if !taskErr.LocalError && common.IsQuotaError(taskErr.Code, taskErr.Message) {
+		respondPluginProtocolError(c, status, "upstream_error", common.UpstreamQuotaErrorMessage)
+		return
 	}
 	code := taskErr.Code
 	message := taskErr.Message

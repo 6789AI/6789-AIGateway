@@ -23,11 +23,15 @@ func SetVideoRouter(router *gin.Engine) {
 		},
 	)
 
+	videoQueries := router.Group("/v1", middleware.RouteTag("relay"), middleware.VideoTaskQueryAuth, middleware.Distribute())
+
+	videoQueries.GET("/video/generations/:task_id", controller.RelayTaskFetch)
+
 	videoV1Router := router.Group("/v1")
 	videoV1Router.Use(middleware.RouteTag("relay"))
 	videoV1Router.Use(middleware.TokenAuth(), middleware.Distribute())
 	{
-		videoV1Router.GET("/video/generations/:task_id", controller.RelayTaskFetch)
+
 		videoV1Router.POST("/videos/:video_id/remix", controller.RelayTask)
 	}
 }

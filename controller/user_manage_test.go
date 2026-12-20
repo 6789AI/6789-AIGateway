@@ -154,6 +154,21 @@ func TestManageUserDisableAdvancesAuthVersionOnceAndRevokesSession(t *testing.T)
 	assert.Equal(t, model.UserSessionStatusRevoked, session.Status)
 }
 
+func TestManageUserCannotChangeAnotherRootAccount(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	root := model.User{
+		Username: "peer-root", Password: "password", Role: common.RoleRootUser,
+		Status: common.UserStatusEnabled, AuthVersion: 1,
+	}
+	require.NoError(t, db.Create(&root).Error)
+	recorder := performManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":"disable"}`, root.Id))
+	assert.Contains(t, recorder.Body.String(), `"success":false`)
+	var stored model.User
+	require.NoError(t, db.First(&stored, root.Id).Error)
+	assert.Equal(t, common.UserStatusEnabled, stored.Status)
+	assert.Equal(t, common.RoleRootUser, stored.Role)
+}
+
 func TestManageUserDemoteAdvancesAuthVersionAndRevokesSessionsOnce(t *testing.T) {
 	db := setupManageUserTestDB(t)
 	previousMaster := common.IsMasterNode
@@ -226,6 +241,35 @@ func TestManageUserDeleteReturnsImmediatelyAndUnknownActionFails(t *testing.T) {
 	require.NoError(t, db.First(&unchanged, unchanged.Id).Error)
 	assert.EqualValues(t, 1, unchanged.AuthVersion)
 	assert.Equal(t, common.UserStatusEnabled, unchanged.Status)
+}
+
+func TestManageUserDirectQuotaIncreaseDoesNotGrantAffiliateRebate(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	createQuotaTestOperator(t, db, common.RoleRootUser)
+	inviter := model.User{
+		Username: "quota-inviter", Password: "password", Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, Group: "default", AffCode: "quota-inviter-code",
+	}
+	require.NoError(t, db.Create(&inviter).Error)
+	invitee := model.User{
+		Username: "quota-invitee", Password: "password", Role: common.RoleCommonUser,
+		Status: common.UserStatusEnabled, Group: "default", AffCode: "quota-invitee-code", InviterId: inviter.Id,
+	}
+	require.NoError(t, db.Create(&invitee).Error)
+
+	recorder := performManageUserRequest(t, fmt.Sprintf(
+		`{"id":%d,"action":"add_quota","mode":"add","value":1000}`,
+		invitee.Id,
+	))
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	assert.Contains(t, recorder.Body.String(), `"success":true`)
+
+	var updatedInviter, updatedInvitee model.User
+	require.NoError(t, db.First(&updatedInviter, inviter.Id).Error)
+	require.NoError(t, db.First(&updatedInvitee, invitee.Id).Error)
+	assert.Equal(t, 1000, updatedInvitee.Quota)
+	assert.Zero(t, updatedInviter.AffQuota)
+	assert.Zero(t, updatedInviter.AffHistoryQuota)
 }
 
 func createQuotaTestOperator(t *testing.T, db *gorm.DB, role int) model.User {
@@ -467,9 +511,14 @@ func TestManageUserQuotaTargetsAndWalletBounds(t *testing.T) {
 
 func TestManageUserQuotaMiddlewareKeepsOneOperationPerRequest(t *testing.T) {
 	db := setupManageUserTestDB(t)
-	pat := "quota-middleware-test-token"
-	operator := model.User{Id: 9999, Username: "root-operator", Role: common.RoleRootUser, Status: common.UserStatusEnabled, AuthVersion: 1, AccessToken: &pat, Quota: 1000}
+	operator := model.User{Id: 9999, Username: "root-operator", Role: common.RoleRootUser, Status: common.UserStatusEnabled, AuthVersion: 1, Quota: 1000}
 	require.NoError(t, db.Create(&operator).Error)
+	suffix, err := common.GenerateRandomCharsKey(43)
+	require.NoError(t, err)
+	pat := model.AccessTokenPrefix + suffix
+	token := model.UserAccessToken{Name: "quota-middleware", TokenHash: model.AccessTokenFingerprint(pat), TokenHint: model.AccessTokenHint(pat)}
+	require.NoError(t, token.SetScopes([]string{"user:write"}))
+	require.NoError(t, model.CreateUserAccessToken(operator.Id, &token, service.AccessTokenMaxPerUser))
 	router := gin.New()
 	router.Use(middleware.RequestId(), middleware.AccessTokenAudit())
 	router.POST("/api/user/manage", middleware.AdminAuth(), ManageUser)

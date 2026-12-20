@@ -532,6 +532,32 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 }
 
 func TokenAuth() func(c *gin.Context) {
+	return tokenAuth(model.ValidateUserToken)
+}
+
+// TaskQueryTokenAuth is only for free task lookups that verify the original
+// user and token. Keep all normal relay access checks except remaining quota.
+func TaskQueryTokenAuth() func(c *gin.Context) {
+	return tokenAuth(model.ValidateTaskQueryToken)
+}
+
+// VideoTaskQueryAuth lets a FluxPort task owner read the result after the
+// reservation consumed their last unit. Other video protocols retain TokenAuth.
+func VideoTaskQueryAuth(c *gin.Context) {
+	tokenAuth(func(key string) (*model.Token, error) {
+		token, err := model.ValidateTaskQueryToken(key)
+		if err != nil || (token.Status == common.TokenStatusEnabled && (token.UnlimitedQuota || token.RemainQuota > 0)) {
+			return token, err
+		}
+		task, found, err := model.GetByTaskId(token.UserId, c.Param("task_id"))
+		if err == nil && found && task.Platform == constant.TaskPlatformFluxPortVideo && task.PrivateData.TokenId == token.Id {
+			return token, nil
+		}
+		return model.ValidateUserToken(key)
+	})(c)
+}
+
+func tokenAuth(validate func(string) (*model.Token, error)) func(c *gin.Context) {
 	return func(c *gin.Context) {
 		// 先检测是否为ws
 		applyWebSocketSubprotocolAuthorization(c.Request.Header)
@@ -575,7 +601,7 @@ func TokenAuth() func(c *gin.Context) {
 			parts = strings.Split(key, "-")
 			key = parts[0]
 		}
-		token, err := model.ValidateUserToken(key)
+		token, err := validate(key)
 		if token != nil {
 			id := c.GetInt("id")
 			if id == 0 {
@@ -634,7 +660,7 @@ func TokenAuth() func(c *gin.Context) {
 		tokenGroup := token.Group
 		if tokenGroup != "" {
 			// check common.UserUsableGroups[userGroup]
-			if _, ok := service.GetUserUsableGroups(userGroup)[tokenGroup]; !ok {
+			if _, ok := service.GetUserUsableGroups(userGroup, userCache.GetAuthorizedGroups()...)[tokenGroup]; !ok {
 				abortTokenAuthMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAuthTokenGroupForbidden, map[string]any{"Group": tokenGroup}))
 				return
 			}

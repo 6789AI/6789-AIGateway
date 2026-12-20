@@ -4,11 +4,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relay/channel"
 	jspluginadaptor "github.com/QuantumNous/new-api/relay/channel/task/jsplugin"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -95,4 +100,44 @@ func TestGetTaskAdaptorForRequestPinsLegacyMappedPlugin(t *testing.T) {
 	require.NotNil(t, pinned.Plugin)
 	assert.Equal(t, "sora", pinned.Plugin.Meta.Key)
 	assert.Same(t, pinned.Generation, pluginruntime.DefaultRegistry.Generation())
+}
+
+// An explicit async image request can retry on a channel using a different
+// protocol. The retry must still use the channel's own URL and task platform.
+func TestAsyncImageRetryUsesSelectedChannelProtocol(t *testing.T) {
+	previous := constant.UpdateTask
+	constant.UpdateTask = true
+	t.Cleanup(func() { constant.UpdateTask = previous })
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"wanx-v1","prompt":"draw","async":true}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	for _, attempt := range []struct {
+		protocol    constant.TaskPlatform
+		channelType int
+		path        string
+	}{
+		{constant.TaskPlatformAsyncImageAli, constant.ChannelTypeAli, "/api/v1/services/aigc/text2image/image-synthesis"},
+		{constant.TaskPlatformAsyncImageNewAPI, constant.ChannelTypeOpenAI, "/v1/images/generations"},
+		{constant.TaskPlatformAsyncImageAli, constant.ChannelTypeAli, "/api/v1/services/aigc/text2image/image-synthesis"},
+	} {
+		platform, adaptor := getTaskAdaptorForRequest(c, attempt.protocol)
+		require.NotNil(t, adaptor)
+		require.Equal(t, attempt.protocol, platform)
+		info := &relaycommon.RelayInfo{
+			RelayMode: relayconstant.RelayModeImageSubmit, OriginModelName: "wanx-v1",
+			TaskRelayInfo: &relaycommon.TaskRelayInfo{},
+			ChannelMeta:   &relaycommon.ChannelMeta{ChannelType: attempt.channelType, UpstreamModelName: "wanx-v1", ChannelBaseUrl: "https://example.invalid", ApiKey: "test"},
+		}
+		adaptor.Init(info)
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		validator, ok := adaptor.(channel.MappedTaskRequestValidator)
+		require.True(t, ok)
+		require.Nil(t, validator.ValidateMappedTaskRequest(c, info))
+		builder, ok := adaptor.(channel.TaskRequestBuilder)
+		require.True(t, ok)
+		url, err := builder.BuildRequestURL(info)
+		require.NoError(t, err)
+		assert.Equal(t, "https://example.invalid"+attempt.path, url)
+	}
 }

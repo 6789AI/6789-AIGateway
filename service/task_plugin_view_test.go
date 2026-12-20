@@ -108,3 +108,16 @@ func TestBuildTaskPluginViewEncodesKeysInMapOrder(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(reencoded), string(encoded))
 }
+
+func TestPluginViewsHideQuotaFailuresBeforeRendering(t *testing.T) {
+	task := &model.Task{TaskID: "public", Status: model.TaskStatusFailure, FailReason: "vendor details", Data: []byte(`{"error":{"code":"insufficient_quota","message":"balance 4813"},"debug":"private-account"}`)}
+	view, err := BuildTaskPluginView(task)
+	require.NoError(t, err)
+	assert.Nil(t, view.Data)
+	assert.Equal(t, common.UpstreamQuotaErrorMessage, view.FailReason)
+	task.Status = model.TaskStatusSuccess
+	task.Data = []byte(`{"text":"Explain insufficient_quota"}`)
+	view, err = BuildTaskPluginView(task)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"text": "Explain insufficient_quota"}, view.Data)
+}

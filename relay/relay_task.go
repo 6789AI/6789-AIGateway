@@ -21,11 +21,13 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relay/channel/task/fluxport"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
+	relaykitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -92,9 +94,15 @@ type TaskSubmitResult struct {
 	ClientResponse any
 	Platform       constant.TaskPlatform
 	Quota          int
+	PollingConfig  *model.TaskPollingConfig
 	Immediate      *relaycommon.TaskInfo
 	PluginState    []byte
 	//PerCallPrice   types.PriceData
+}
+
+type TaskClientResponse struct {
+	StatusCode int
+	Header     http.Header
 }
 
 // ResolveOriginTask 处理基于已有任务的提交（remix / continuation）：
@@ -127,8 +135,12 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	if err != nil {
 		return service.TaskErrorWrapper(err, "get_origin_task_failed", http.StatusInternalServerError, common.UpstreamAddresses(c)...)
 	}
-	if !exist {
+	if !exist || originTask.Platform.IsFluxPort() {
 		return service.TaskErrorWrapperLocal(errors.New("task_origin_not_exist"), "task_not_exist", http.StatusBadRequest)
+	}
+
+	if originTask.HasUnsupportedVideoProtocol() {
+		return service.TaskErrorWrapperLocal(errors.New("video protocol is no longer supported"), "unsupported_video_protocol", http.StatusGone)
 	}
 
 	// 从原始任务推导模型名称
@@ -154,6 +166,9 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	if ch.Status != common.ChannelStatusEnabled {
 		return service.TaskErrorWrapperLocal(errors.New("the channel of the origin task is disabled"), "task_channel_disable", http.StatusBadRequest)
 	}
+	if info.Action == constant.TaskActionRemix && !model.IsSupportedVideoProtocol(ch.GetOtherSettings().VideoProtocol) {
+		return service.TaskErrorWrapperLocal(errors.New("unsupported video protocol"), "unsupported_video_protocol", http.StatusBadRequest)
+	}
 	info.LockedChannel = ch
 
 	if originTask.ChannelId != info.ChannelId {
@@ -175,6 +190,7 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	// 提取 remix 参数（时长、分辨率 → OtherRatios）
 	if info.Action == constant.TaskActionRemix {
 		if originTask.PrivateData.BillingContext != nil {
+			info.TaskVideoResolution = originTask.PrivateData.BillingContext.VideoResolution
 			// 新的 remix 逻辑：直接从原始任务的 BillingContext 中提取 OtherRatios（如果存在）
 			for s, f := range originTask.PrivateData.BillingContext.OtherRatios {
 				info.PriceData.AddOtherRatio(s, f)
@@ -270,6 +286,35 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 
 	// 1. 确定 platform → 创建适配器 → 验证请求
 	platform := constant.TaskPlatform(c.GetString("platform"))
+	isTripo := info.RelayMode == relayconstant.RelayModeTripo3DSubmit
+	if info.RelayMode == relayconstant.RelayModeVideoSubmit && !model.IsSupportedVideoProtocol(info.ChannelOtherSettings.VideoProtocol) {
+		return nil, service.TaskErrorWrapperLocal(errors.New("unsupported video protocol"), "unsupported_video_protocol", http.StatusBadRequest)
+	}
+	isFluxVideo := info.RelayMode == relayconstant.RelayModeVideoSubmit && model.IsFluxPortVideoChannel(info.ChannelType, info.ChannelOtherSettings)
+	if isFluxVideo {
+		platform = constant.TaskPlatformFluxPortVideo
+	}
+	if isTripo {
+		if !info.ChannelOtherSettings.AsyncImageEnabled || model.AsyncImageProvider(info.ChannelOtherSettings) != relaykitdto.AsyncImageProviderFluxPort {
+			return nil, service.TaskErrorWrapperLocal(errors.New("Tripo3D requires a FluxPort channel"), "tripo3d_not_supported", http.StatusBadRequest)
+		}
+		platform = constant.TaskPlatformTripo3D
+	}
+	if info.RelayMode == relayconstant.RelayModeImageSubmit {
+		if !info.ChannelOtherSettings.AsyncImageEnabled {
+			return nil, service.TaskErrorWrapperLocal(errors.New("asynchronous image generation is disabled for the selected channel"), "async_image_not_supported", http.StatusBadRequest)
+		}
+		switch model.AsyncImageProvider(info.ChannelOtherSettings) {
+		case relaykitdto.AsyncImageProviderAli:
+			platform = constant.TaskPlatformAsyncImageAli
+		case relaykitdto.AsyncImageProviderFluxPort:
+			platform = constant.TaskPlatformFluxPort
+		case relaykitdto.AsyncImageProviderNewAPI:
+			platform = constant.TaskPlatformAsyncImageNewAPI
+		default:
+			return nil, service.TaskErrorWrapperLocal(errors.New("invalid asynchronous image protocol"), "async_image_not_supported", http.StatusBadRequest)
+		}
+	}
 	if platform == "" {
 		platform = GetTaskPlatform(c)
 	}
@@ -314,10 +359,25 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			return nil, service.TaskErrorWrapperLocal(err, "model_mapping_failed", http.StatusBadRequest)
 		}
 	}
-
+	if info.RelayMode == relayconstant.RelayModeImageSubmit && !model.ChannelMetadataSupportsAsyncImage(
+		info.ChannelType,
+		info.ChannelBaseUrl,
+		info.ChannelOtherSettings,
+		info.UpstreamModelName,
+	) {
+		return nil, service.TaskErrorWrapperLocal(errors.New("the selected channel does not support native asynchronous image generation for this model"), "async_image_not_supported", http.StatusBadRequest)
+	}
+	if validator, ok := adaptor.(channel.MappedTaskRequestValidator); ok {
+		if taskErr := validator.ValidateMappedTaskRequest(c, info); taskErr != nil {
+			return nil, taskErr
+		}
+	}
 	// 4. 价格计算：基础模型价格。重试可能换了插件或渠道，每次尝试都重新定价，
 	//    不沿用上一次尝试的表达式快照。
 	info.OriginModelName = modelName
+	if info.Action != constant.TaskActionRemix {
+		info.TaskVideoResolution = ""
+	}
 	info.TieredBillingSnapshot = nil
 	var priceData types.PriceData
 	var err error
@@ -368,12 +428,32 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			}
 			return nil, service.TaskErrorWrapper(runErr, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 		}
-		groupRatioInfo := helper.HandleGroupRatio(c, info)
-		quota, clamp := common.QuotaRoundChecked(cost * common.QuotaPerUnit * groupRatioInfo.GroupRatio)
-		noteTaskQuotaClamp(info, clamp)
-		priceData = types.PriceData{Quota: quota, QuotaToPreConsume: quota, GroupRatioInfo: groupRatioInfo}
-		info.TieredBillingSnapshot = &billingexpr.BillingSnapshot{BillingMode: billing_setting.BillingModeTieredExpr, ModelName: modelName, ExprString: exprStr, ExprHash: billingexpr.ExprHashString(exprStr), GroupRatio: groupRatioInfo.GroupRatio, EstimatedQuotaBeforeGroup: cost * common.QuotaPerUnit, EstimatedQuotaAfterGroup: quota, EstimatedTier: trace.MatchedTier, QuotaPerUnit: common.QuotaPerUnit, ExprVersion: billingexpr.ExprVersion(exprStr), TaskUsageBilling: true, UsageFacts: facts}
+		priceData, err = helper.TaskExpressionPrice(c, info, modelName, exprStr, cost, trace.MatchedTier, facts)
+		if err != nil {
+			return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+		}
+	} else if info.RelayMode == relayconstant.RelayModeImageSubmit {
+		meta := info.Request.GetTokenCountMeta()
+		promptTokens, countErr := service.EstimateRequestToken(c, meta, info)
+		if countErr != nil {
+			return nil, service.TaskErrorWrapper(countErr, "count_token_failed", http.StatusInternalServerError)
+		}
+		info.SetEstimatePromptTokens(promptTokens)
+		priceData, err = helper.ModelPriceHelper(c, info, promptTokens, meta)
+		if err == nil && !priceData.UsePrice {
+			priceData.Quota = priceData.QuotaToPreConsume
+		}
+		if err != nil {
+			return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
+		}
 	} else {
+		if provider, ok := adaptor.(channel.TaskVideoResolutionProvider); ok {
+			resolution, resolutionErr := provider.VideoBillingResolution(c, info)
+			if resolutionErr != nil {
+				return nil, service.TaskErrorWrapperLocal(resolutionErr, "invalid_video_resolution", http.StatusBadRequest)
+			}
+			info.TaskVideoResolution = billing_setting.NormalizeVideoResolution(resolution)
+		}
 		priceData, err = helper.ModelPriceHelperPerCall(c, info)
 		if err == nil && relaysModel && !priceData.UsePrice {
 			err = errors.New(i18n.T(c, i18n.MsgRelayTaskPriceNotConfigured, map[string]any{"Model": modelName, "Plugin": pluginKey}))
@@ -381,6 +461,16 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		if err != nil {
 			return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 		}
+	}
+	if isFluxVideo && !useTiered && !priceData.UsePrice {
+		return nil, service.TaskErrorWrapperLocal(errors.New("configure a fixed video price for the FluxPort model"), "model_price_error", http.StatusBadRequest)
+	}
+	if isTripo && !useTiered && !priceData.UsePrice {
+		return nil, service.TaskErrorWrapperLocal(errors.New("configure a per-call price for the Tripo3D model"), "model_price_error", http.StatusBadRequest)
+	}
+	if info.Action == constant.TaskActionRemix && !useTiered {
+		inherited := taskBillingRatios(modelName, priceData.UsePrice, info.PriceData.OtherRatios())
+		priceData.ReplaceOtherRatios(billing_setting.FilterTaskBillingRatios(inherited, true, info.TaskResolutionPrice))
 	}
 	info.PriceData = priceData
 
@@ -397,6 +487,11 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		} else {
 			estimatedRatios = adaptor.EstimateBilling(c, info)
 		}
+		estimatedRatios = taskBillingRatios(modelName, info.PriceData.UsePrice, estimatedRatios)
+		if info.TaskResolutionPrice {
+			estimatedRatios = billing_setting.FilterTaskBillingRatios(estimatedRatios, true, true)
+			info.PriceData.ReplaceOtherRatios(billing_setting.FilterTaskBillingRatios(info.PriceData.OtherRatios(), true, true))
+		}
 		if len(estimatedRatios) > 0 {
 			for k, v := range estimatedRatios {
 				info.PriceData.AddOtherRatio(k, v)
@@ -406,8 +501,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 
 	// 6. 将 OtherRatios 应用到基础额度（饱和转换，防止溢出成负数）
 	if info.TieredBillingSnapshot == nil && !common.StringsContains(constant.TaskPricePatches, modelName) {
-		quotaWithRatios := info.PriceData.ApplyOtherRatiosToFloat(float64(info.PriceData.Quota))
-		quota, clamp := common.QuotaFromFloatChecked(quotaWithRatios)
+		quota, clamp := taskQuotaFromPriceData(info.PriceData, float64(info.PriceData.Quota))
 		info.PriceData.Quota = quota
 		noteTaskQuotaClamp(info, clamp)
 	}
@@ -434,8 +528,12 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}
 
 	// 9. 发送请求
+	info.DiscardUnsentSubmission = false
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
+		if isFluxVideo {
+			return nil, service.TaskErrorWrapper(errors.New("FluxPort video submission could not be confirmed. Contact support with your request ID before resubmitting."), "video_submission_uncertain", http.StatusBadGateway)
+		}
 		return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError, common.UpstreamAddresses(c)...)
 	}
 	if resp == nil {
@@ -444,7 +542,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	defer resp.Body.Close()
 	// Any 2xx is a successful submission: task APIs commonly answer 201 Created
 	// or 202 Accepted, and parseSubmitResponse receives the exact status code.
-	if resp.StatusCode/100 != 2 {
+	if !platform.IsFluxPort() && resp.StatusCode/100 != 2 {
 		pinned, _ := common.GetContextKeyType[jsplugin.PinnedRoute](c, jsplugin.ContextKeyPinnedRoute)
 		if pinned.Route.Type == jsplugin.RouteTypeSubmit && pinned.Route.UpstreamError == jsplugin.RouteUpstreamErrorStructured {
 			return nil, &dto.TaskError{
@@ -484,7 +582,15 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			}
 		}
 	} else {
-		if adjustedRatios := adaptor.AdjustBillingOnSubmit(info, parsed.TaskData); len(adjustedRatios) > 0 {
+		adjustedRatios := taskBillingRatios(
+			modelName,
+			info.PriceData.UsePrice,
+			adaptor.AdjustBillingOnSubmit(info, parsed.TaskData),
+		)
+		if info.TaskResolutionPrice {
+			adjustedRatios = billing_setting.FilterTaskBillingRatios(adjustedRatios, true, true)
+		}
+		if !common.StringsContains(constant.TaskPricePatches, modelName) && len(adjustedRatios) > 0 {
 			if adjustedQuota, ok := recalcQuotaFromRatios(info, adjustedRatios); ok {
 				// 基于调整后的 ratios 重新计算 quota
 				finalQuota = adjustedQuota
@@ -493,18 +599,49 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			}
 		}
 	}
+	clientResponse := parsed.ClientResponse
+	var pollingConfig *model.TaskPollingConfig
+	if provider, ok := adaptor.(channel.TaskPollingConfigProvider); ok {
+		pollingConfig, err = provider.TaskPollingConfig(parsed.UpstreamTaskID)
+		if err != nil {
+			return nil, service.TaskErrorWrapperLocal(err, "build_task_polling_config_failed", http.StatusInternalServerError)
+		}
+	}
+	if info.RelayMode == relayconstant.RelayModeImageSubmit {
+		clientResponse = &TaskClientResponse{
+			StatusCode: http.StatusAccepted,
+			Header: http.Header{
+				"Location":    []string{fmt.Sprintf("/v1/images/generations/%s", info.PublicTaskID)},
+				"Retry-After": []string{"5"},
+			},
+		}
+	}
+
+	if isTripo || isFluxVideo {
+		// Persist and reserve exactly once before returning the native receipt.
+		clientResponse = &TaskClientResponse{StatusCode: http.StatusAccepted}
+	}
 
 	info.PriceData.Quota = finalQuota
 
 	return &TaskSubmitResult{
 		UpstreamTaskID: parsed.UpstreamTaskID,
 		TaskData:       parsed.TaskData,
-		ClientResponse: parsed.ClientResponse,
+		ClientResponse: clientResponse,
 		Platform:       platform,
 		Quota:          finalQuota,
-		Immediate:      parsed.Immediate,
-		PluginState:    parsed.PluginState,
+
+		PollingConfig: pollingConfig,
+		Immediate:     parsed.Immediate,
+		PluginState:   parsed.PluginState,
 	}, nil
+}
+
+func taskBillingRatios(modelName string, usePrice bool, ratios map[string]float64) map[string]float64 {
+	if len(ratios) == 0 || !usePrice {
+		return ratios
+	}
+	return billing_setting.FilterTaskBillingRatios(ratios, billing_setting.ShouldMultiplyTaskDuration(modelName), false)
 }
 
 // recalcQuotaFromRatios 根据 adjustedRatios 重新计算 quota。
@@ -516,11 +653,17 @@ func recalcQuotaFromRatios(info *relaycommon.RelayInfo, ratios map[string]float6
 	if !priceData.ReplaceOtherRatios(ratios) {
 		return 0, false
 	}
-	// 应用新的 ratios
-	result := priceData.ApplyOtherRatiosToFloat(baseQuota)
-	quota, clamp := common.QuotaFromFloatChecked(result)
+	quota, clamp := taskQuotaFromPriceData(priceData, baseQuota)
 	noteTaskQuotaClamp(info, clamp)
 	return quota, true
+}
+
+func taskQuotaFromPriceData(priceData types.PriceData, fallbackBaseQuota float64) (int, *common.QuotaClamp) {
+	baseQuota := fallbackBaseQuota
+	if priceData.UsePrice {
+		baseQuota = priceData.ModelPrice * common.QuotaPerUnit * priceData.GroupRatioInfo.GroupRatio
+	}
+	return common.QuotaFromFloatChecked(priceData.ApplyOtherRatiosToFloat(baseQuota))
 }
 
 // noteTaskQuotaClamp records the first quota saturation event onto the task's
@@ -537,12 +680,13 @@ func noteTaskQuotaClamp(info *relaycommon.RelayInfo, clamp *common.QuotaClamp) {
 
 var fetchRespBuilders = map[int]func(c *gin.Context) (respBody []byte, taskResp *dto.TaskError){
 	relayconstant.RelayModeVideoFetchByID: videoFetchByIDRespBodyBuilder,
+	relayconstant.RelayModeImageFetch:     imageFetchByIDRespBodyBuilder,
 }
 
 func RelayTaskFetch(c *gin.Context, relayMode int) (taskResp *dto.TaskError) {
 	respBuilder, ok := fetchRespBuilders[relayMode]
 	if !ok {
-		taskResp = service.TaskErrorWrapperLocal(errors.New("invalid_relay_mode"), "invalid_relay_mode", http.StatusBadRequest)
+		return service.TaskErrorWrapperLocal(errors.New("invalid_relay_mode"), "invalid_relay_mode", http.StatusBadRequest)
 	}
 
 	respBody, taskErr := respBuilder(c)
@@ -562,6 +706,44 @@ func RelayTaskFetch(c *gin.Context, relayMode int) (taskResp *dto.TaskError) {
 	return
 }
 
+func imageFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dto.TaskError) {
+	taskID := c.Param("task_id")
+	if taskID == "" {
+		return nil, service.TaskErrorWrapperLocal(errors.New("task_id is required"), "invalid_request", http.StatusBadRequest)
+	}
+
+	originTask, exist, err := model.GetByTaskId(c.GetInt("id"), taskID)
+	if err != nil {
+		return nil, service.TaskErrorWrapper(err, "get_task_failed", http.StatusInternalServerError)
+	}
+	if !exist || originTask.Action != constant.TaskActionImageGenerate {
+		return nil, service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusNotFound)
+	}
+
+	platform := originTask.Platform
+	if platform == constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeAli)) {
+		platform = constant.TaskPlatformAsyncImageAli
+	}
+	adaptor := GetTaskAdaptor(platform)
+	if adaptor == nil {
+		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid task platform: %s", originTask.Platform), "invalid_task_platform", http.StatusInternalServerError)
+	}
+	converter, ok := adaptor.(channel.OpenAIImageTaskConverter)
+	if !ok {
+		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("image task conversion is not implemented for platform %s", originTask.Platform), "not_implemented", http.StatusNotImplemented)
+	}
+	if originTask.IsUpstreamQuotaFailure() {
+		// 图片适配器可能优先读取上游原始响应中的 error。
+		originTask.Data = nil
+		originTask.FailReason = common.UpstreamQuotaErrorMessage
+	}
+	respBody, err = converter.ConvertToOpenAIImageTask(originTask)
+	if err != nil {
+		return nil, service.TaskErrorWrapper(err, "convert_to_openai_image_task_failed", http.StatusInternalServerError)
+	}
+	return respBody, nil
+}
+
 func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dto.TaskError) {
 	taskId := c.Param("task_id")
 	if taskId == "" {
@@ -574,15 +756,28 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		taskResp = service.TaskErrorWrapper(err, "get_task_failed", http.StatusInternalServerError)
 		return
 	}
-	if !exist || !originTask.ResultRetrievable() {
+	if !exist || !originTask.ResultRetrievable() || (originTask.Platform.IsFluxPort() && originTask.Platform != constant.TaskPlatformFluxPortVideo) {
 		taskResp = service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusBadRequest)
 		return
 	}
 
+	if originTask.HasUnsupportedVideoProtocol() {
+		return nil, service.TaskErrorWrapperLocal(errors.New("video protocol is no longer supported"), "unsupported_video_protocol", http.StatusGone)
+	}
+
 	isOpenAIVideoAPI := strings.HasPrefix(c.Request.RequestURI, "/v1/videos/")
 
-	// Gemini/Vertex 支持实时查询：用户 fetch 时直接从上游拉取最新状态
-	if realtimeResp := tryRealtimeFetch(originTask, isOpenAIVideoAPI); len(realtimeResp) > 0 {
+	// FluxPort clients read the persisted snapshot. Gemini and Vertex
+	// retain their realtime lookup when supported.
+	if originTask.Platform == constant.TaskPlatformFluxPortVideo {
+		if originTask.PrivateData.TokenId != common.GetContextKeyInt(c, constant.ContextKeyTokenId) {
+			return nil, service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusNotFound)
+		}
+		c.Header("Cache-Control", "private, no-store")
+		if retry := fluxport.VideoRetryAfter(originTask); retry != "" {
+			c.Header("Retry-After", retry)
+		}
+	} else if realtimeResp := tryRealtimeFetch(c.Request.Context(), originTask, isOpenAIVideoAPI); len(realtimeResp) > 0 {
 		respBody = realtimeResp
 		return
 	}
@@ -594,23 +789,34 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 			taskResp = service.TaskErrorWrapperLocal(fmt.Errorf("invalid channel id: %d", originTask.ChannelId), "invalid_channel_id", http.StatusBadRequest)
 			return
 		}
-		if converter, ok := adaptor.(channel.OpenAIVideoConverter); ok {
-			openAIVideoData, err := converter.ConvertToOpenAIVideo(originTask)
-			if err != nil {
-				taskResp = service.TaskErrorWrapper(err, "convert_to_openai_video_failed", http.StatusInternalServerError)
-				return
-			}
-			respBody = openAIVideoData
-			return
+		converter, ok := adaptor.(channel.OpenAIVideoConverter)
+		if !ok {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("not_implemented:%s", originTask.Platform), "not_implemented", http.StatusNotImplemented)
 		}
-		taskResp = service.TaskErrorWrapperLocal(fmt.Errorf("not_implemented:%s", originTask.Platform), "not_implemented", http.StatusNotImplemented)
-		return
+		if originTask.IsUpstreamQuotaFailure() {
+			// 视频适配器可能直接透传上游响应，只返回公开任务信息。
+			video := relaykitdto.NewOpenAIVideo()
+			video.ID = originTask.TaskID
+			video.Model = originTask.Properties.OriginModelName
+			video.Status = relaykitdto.VideoStatusFailed
+			video.Progress = 100
+			video.CreatedAt = originTask.CreatedAt
+			video.CompletedAt = originTask.FinishTime
+			video.Error = &relaykitdto.OpenAIVideoError{Code: "upstream_error", Message: common.UpstreamQuotaErrorMessage}
+			respBody, err = common.Marshal(video)
+		} else {
+			respBody, err = converter.ConvertToOpenAIVideo(originTask)
+		}
+		if err != nil {
+			return nil, service.TaskErrorWrapper(err, "convert_to_openai_video_failed", http.StatusInternalServerError)
+		}
+		return respBody, nil
 	}
 
 	// 通用 TaskDto 格式
 	respBody, err = common.Marshal(dto.TaskResponse[any]{
 		Code: "success",
-		Data: TaskModel2Dto(originTask),
+		Data: TaskModel2Dto(originTask, false),
 	})
 	if err != nil {
 		taskResp = service.TaskErrorWrapper(err, "marshal_response_failed", http.StatusInternalServerError)
@@ -621,7 +827,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 // tryRealtimeFetch 尝试从上游实时拉取 Gemini/Vertex 任务状态。
 // 仅当渠道类型为 Gemini 或 Vertex 时触发；其他渠道或出错时返回 nil。
 // 当非 OpenAI Video API 时，还会构建自定义格式的响应体。
-func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
+func tryRealtimeFetch(ctx context.Context, task *model.Task, isOpenAIVideoAPI bool) []byte {
 	channelModel, err := model.GetChannelById(task.ChannelId, true)
 	if err != nil {
 		return nil
@@ -694,8 +900,8 @@ func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
 		}
 	}
 
-	// OpenAI Video API 由调用者的 ConvertToOpenAIVideo 分支处理
-	if isOpenAIVideoAPI {
+	// 统一由调用者处理 OpenAI 格式和额度错误，避免把失败原因当作 URL 透传。
+	if isOpenAIVideoAPI || task.IsUpstreamQuotaFailure() {
 		return nil
 	}
 
@@ -755,8 +961,9 @@ func mapTaskStatusToSimple(status model.TaskStatus) string {
 	}
 }
 
-func TaskModel2Dto(task *model.Task) *dto.TaskDto {
-	return &dto.TaskDto{
+func TaskModel2Dto(task *model.Task, admin ...bool) *dto.TaskDto {
+	isAdmin := len(admin) > 0 && admin[0]
+	result := &dto.TaskDto{
 		ID:         task.ID,
 		CreatedAt:  task.CreatedAt,
 		UpdatedAt:  task.UpdatedAt,
@@ -778,4 +985,28 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		Username:   task.Username,
 		Data:       task.PublicData(),
 	}
+	if !isAdmin && task.Platform == constant.TaskPlatformFluxPort {
+		// The raw provider receipt contains private task IDs and asset paths.
+		result.Data, _ = (&fluxport.TaskAdaptor{}).ConvertToOpenAIImageTask(task)
+		result.ResultURL = ""
+	}
+	if !isAdmin && task.Platform == constant.TaskPlatformFluxPortVideo {
+		result.Data, _ = fluxport.VideoResponse(task)
+		result.ResultURL = ""
+		if task.Status == model.TaskStatusSuccess {
+			if ready, _, err := fluxport.VideoAssetStatus(task.Data); err == nil && ready {
+				result.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
+			}
+		}
+	}
+	if !isAdmin && task.Platform == constant.TaskPlatformTripo3D {
+		result.Data, _ = fluxport.Tripo3DResponse(task)
+		result.ResultURL = ""
+	}
+	if !isAdmin && task.IsUpstreamQuotaFailure() {
+		result.FailReason = common.UpstreamQuotaErrorMessage
+		result.ResultURL = ""
+		result.Data = nil
+	}
+	return result
 }

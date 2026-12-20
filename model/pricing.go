@@ -1,6 +1,7 @@
 package model
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -53,7 +54,14 @@ type Pricing struct {
 	// OrdinaryPricing reports that requests outside the plugin variants still
 	// pay the model-level price: chat requests to a plugin relaying the model,
 	// or requests to ordinary channels.
-	OrdinaryPricing bool `json:"ordinary_pricing,omitempty"`
+	OrdinaryPricing        bool                            `json:"ordinary_pricing,omitempty"`
+	BaseModelPrice         *float64                        `json:"base_model_price,omitempty"`
+	BaseModelRatio         *float64                        `json:"base_model_ratio,omitempty"`
+	ActiveDiscountRate     *float64                        `json:"active_discount_rate,omitempty"`
+	ActivePromotion        *billing_setting.ModelPromotion `json:"active_promotion,omitempty"`
+	PriceSchedules         []billing_setting.PriceSchedule `json:"price_schedules,omitempty"`
+	VideoResolutionPrices  map[string]float64              `json:"video_resolution_prices,omitempty"`
+	TaskDurationMultiplier *bool                           `json:"task_duration_multiplier,omitempty"`
 }
 
 type PricingVendor struct {
@@ -81,18 +89,67 @@ var (
 	modelSupportEndpointsLock = sync.RWMutex{}
 )
 
+// Refreshes replace these slices instead of modifying a published catalog.
+// Capture both headers under the refresh lock, then calculate time-dependent
+// discounts outside the lock.
+func cachedPricingCatalog() ([]Pricing, []PricingVendor) {
+	updatePricingLock.Lock()
+	defer updatePricingLock.Unlock()
+	if time.Since(lastGetPricingTime) > time.Minute || len(pricingMap) == 0 {
+		modelSupportEndpointsLock.Lock()
+		defer modelSupportEndpointsLock.Unlock()
+		updatePricing()
+	}
+	return pricingMap, vendorsList
+}
+
 func GetPricing() []Pricing {
-	if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-		updatePricingLock.Lock()
-		defer updatePricingLock.Unlock()
-		// Double check after acquiring the lock
-		if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-			modelSupportEndpointsLock.Lock()
-			defer modelSupportEndpointsLock.Unlock()
-			updatePricing()
+	prices, _ := cachedPricingCatalog()
+	result := make([]Pricing, len(prices))
+	copy(result, prices)
+	now := time.Now()
+	activePromotions := billing_setting.GetActiveModelPromotions(now)
+	taskDurationMultipliers := billing_setting.GetTaskDurationMultiplierCopy()
+	videoResolutionPrices := billing_setting.GetVideoResolutionPricesCopy()
+	promotionByModel := make(map[string]billing_setting.ModelPromotion, len(activePromotions))
+	for _, promotion := range activePromotions {
+		promotionByModel[promotion.ModelName] = promotion
+	}
+	for index := range result {
+		if result[index].QuotaType == 1 && result[index].BillingMode != billing_setting.BillingModeTieredExpr {
+			result[index].VideoResolutionPrices = videoResolutionPrices[result[index].ModelName]
+		}
+		if multiply, configured := taskDurationMultipliers[result[index].ModelName]; configured {
+			multiplyCopy := multiply
+			result[index].TaskDurationMultiplier = &multiplyCopy
+		}
+		if promotion, ok := promotionByModel[result[index].ModelName]; ok {
+			promotionCopy := promotion
+			result[index].ActivePromotion = &promotionCopy
+		}
+		schedules := billing_setting.GetPriceSchedules(result[index].ModelName)
+		if len(schedules) == 0 {
+			continue
+		}
+		result[index].PriceSchedules = schedules
+		if result[index].QuotaType == 1 && result[index].BillingMode != billing_setting.BillingModeTieredExpr {
+			basePrice := result[index].ModelPrice
+			result[index].BaseModelPrice = &basePrice
+			if price, matched := billing_setting.GetScheduledPrice(result[index].ModelName, basePrice, now); matched {
+				result[index].ModelPrice = price
+			}
+			continue
+		}
+		if discountRate, matched := billing_setting.GetScheduledDiscount(result[index].ModelName, now); matched {
+			baseRatio := result[index].ModelRatio
+			result[index].BaseModelRatio = &baseRatio
+			result[index].ActiveDiscountRate = &discountRate
+			if result[index].BillingMode != billing_setting.BillingModeTieredExpr {
+				result[index].ModelRatio *= discountRate
+			}
 		}
 	}
-	return pricingMap
+	return result
 }
 
 func InvalidatePricingCache() {
@@ -106,11 +163,8 @@ func InvalidatePricingCache() {
 
 // GetVendors 返回当前定价接口使用到的供应商信息
 func GetVendors() []PricingVendor {
-	if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-		// 保证先刷新一次
-		GetPricing()
-	}
-	return vendorsList
+	_, vendors := cachedPricingCatalog()
+	return slices.Clone(vendors)
 }
 
 func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
@@ -125,83 +179,127 @@ func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
 	return make([]constant.EndpointType, 0)
 }
 
-func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCustomConfigs map[int]*dto.AdvancedCustomConfig) []constant.EndpointType {
-	if !pricingUsesRelayRoutes(ability.ChannelType) {
-		return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
+type pricingChannelConfig struct {
+	advancedCustom *dto.AdvancedCustomConfig
+	fluxPort       bool
+	fluxPortVideo  bool
+	asyncImage     bool
+	modelMapping   map[string]string
+}
+
+func (config pricingChannelConfig) tripo3DEndpoint(model string) constant.EndpointType {
+	if !config.fluxPort {
+		return ""
 	}
-	if config := advancedCustomConfigs[ability.ChannelId]; config != nil {
-		endpoints := config.SupportedEndpointTypesForModel(ability.Model)
-		// A task plugin channel also serves the task models of its plugin,
-		// which its relay routes may leave out.
-		if len(endpoints) > 0 || ability.ChannelType == constant.ChannelTypeAdvancedCustom {
+	mapped := resolveTaskModelMapping(config.modelMapping, model)
+	if mapped == "" {
+		return ""
+	}
+	switch constant.Tripo3DModel(constant.Tripo3DGeneratePath, mapped) {
+	case constant.Tripo3DV31, constant.Tripo3DV30:
+		return constant.EndpointTypeTripo3DGenerate
+	}
+	// Mesh requests are routed by path, so a model alias cannot select them.
+	if mapped != model {
+		return ""
+	}
+	switch model {
+	case constant.Tripo3DModel(constant.Tripo3DSegmentPath, ""):
+		return constant.EndpointTypeTripo3DSegment
+	case constant.Tripo3DModel(constant.Tripo3DDecimatePath, ""):
+		return constant.EndpointTypeTripo3DDecimate
+	case constant.Tripo3DModel(constant.Tripo3DImage2DecimatePath, ""):
+		return constant.EndpointTypeTripo3DImage2Decimate
+	}
+	return ""
+}
+
+func getPricingEndpointTypesForAbility(ability AbilityWithChannel, config pricingChannelConfig) []constant.EndpointType {
+	if config.asyncImage {
+		return []constant.EndpointType{constant.EndpointTypeImageGeneration}
+	}
+	if config.fluxPortVideo && resolveTaskModelMapping(config.modelMapping, ability.Model) == constant.FluxPortH3Model {
+		return []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
+	}
+	var endpoints []constant.EndpointType
+	if endpoint := config.tripo3DEndpoint(ability.Model); endpoint != "" {
+		endpoints = append(endpoints, endpoint)
+	}
+	if config.advancedCustom != nil {
+		endpoints = append(endpoints, config.advancedCustom.SupportedEndpointTypesForModel(ability.Model)...)
+		if ability.ChannelType == constant.ChannelTypeAdvancedCustom {
 			return endpoints
 		}
+	}
+	if len(endpoints) > 0 {
+		return endpoints
 	}
 	return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
 }
 
-// pricingUsesRelayRoutes reports a channel type whose endpoints come from its
-// relay routes: Advanced Custom settings, or a task plugin's meta.relay.
-func pricingUsesRelayRoutes(channelType int) bool {
-	return channelType == constant.ChannelTypeAdvancedCustom || channelType == constant.ChannelTypeTaskPlugin
-}
-
-// loadPricingAdvancedCustomConfigs runs inside updatePricing while
-// updatePricingLock is held, and nests channelSyncLock.RLock. This defines the
-// global lock order updatePricingLock -> channelSyncLock: any code path holding
-// channelSyncLock must release it before touching the pricing cache (see
-// InitChannelCache / CacheUpdateChannel), otherwise it deadlocks.
-// The returned configs are pointers shared with the channel cache; they are
-// replaced wholesale on update and never mutated in place, so reading them after
-// RUnlock is safe.
-func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[int]*dto.AdvancedCustomConfig {
-	channelIDs := make([]int, 0)
-	seen := make(map[int]struct{})
-	for _, ability := range enableAbilities {
-		if !pricingUsesRelayRoutes(ability.ChannelType) {
-			continue
-		}
-		if _, exists := seen[ability.ChannelId]; exists {
-			continue
-		}
-		seen[ability.ChannelId] = struct{}{}
-		channelIDs = append(channelIDs, ability.ChannelId)
+// Snapshot only routing fields. GetPricing holds updatePricingLock before taking
+// channelSyncLock, so cache writers must release channelSyncLock before invalidation.
+// Parse settings once per channel, outside the cache lock; GetOtherSettings can
+// write back malformed settings and must not be called on this partial snapshot.
+func loadPricingChannelConfigs() map[int]pricingChannelConfig {
+	type routingFields struct {
+		ID           int
+		Type         int
+		Settings     string
+		ModelMapping *string
+		Setting      *string
 	}
-	if len(channelIDs) == 0 {
+	var channels []routingFields
+	if common.MemoryCacheEnabled {
+		channelSyncLock.RLock()
+		for _, channel := range channelsIDM {
+			if channel.Status == common.ChannelStatusEnabled && (channel.OtherSettings != "" || channel.Type == constant.ChannelTypeTaskPlugin) {
+				channels = append(channels, routingFields{
+					ID: channel.Id, Type: channel.Type, Setting: channel.Setting, Settings: channel.OtherSettings, ModelMapping: channel.ModelMapping,
+				})
+			}
+		}
+		channelSyncLock.RUnlock()
+	} else if err := DB.Model(&Channel{}).Select("id", "type", "setting", "settings", "model_mapping").
+		Where("status = ? AND (settings <> ? OR type = ?)", common.ChannelStatusEnabled, "", constant.ChannelTypeTaskPlugin).Find(&channels).Error; err != nil {
+		common.SysLog(common.LogText("load pricing channel settings error: %v", err))
 		return nil
 	}
 
-	configs := make(map[int]*dto.AdvancedCustomConfig, len(channelIDs))
-	if common.MemoryCacheEnabled {
-		channelSyncLock.RLock()
-		defer channelSyncLock.RUnlock()
-		for _, channelID := range channelIDs {
-			if config := channel2advancedCustomConfig[channelID]; config != nil {
-				configs[channelID] = config
-			} else if channel := channelsIDM[channelID]; channel != nil {
-				if config := channelRelayConfig(channel); config != nil {
-					configs[channelID] = config
-				}
+	configs := make(map[int]pricingChannelConfig)
+	for _, channel := range channels {
+		if channel.Type != constant.ChannelTypeTaskPlugin && !ChannelTypeSupportsImageGeneration(channel.Type) {
+			continue
+		}
+		var settings dto.ChannelOtherSettings
+		if channel.Settings != "" && common.UnmarshalJsonStr(channel.Settings, &settings) != nil {
+			continue
+		}
+		var config pricingChannelConfig
+		if channel.Type == constant.ChannelTypeAdvancedCustom {
+			config.advancedCustom = settings.AdvancedCustom
+		}
+		config.fluxPort = settings.AsyncImageEnabled && AsyncImageProvider(settings) == dto.AsyncImageProviderFluxPort
+		// Sora already advertises the video endpoint for every model.
+		config.fluxPortVideo = IsFluxPortVideoChannel(channel.Type, settings)
+		if channel.Type == constant.ChannelTypeTaskPlugin {
+			config.advancedCustom = channelRelayConfig(&Channel{Type: channel.Type, Setting: channel.Setting, OtherSettings: channel.Settings})
+			var binding dto.ChannelSettings
+			if channel.Setting != nil && common.UnmarshalJsonStr(*channel.Setting, &binding) == nil {
+				config.asyncImage = binding.TaskPluginKey == constant.TaskPlatformFluxPort ||
+					binding.TaskPluginKey == constant.TaskPlatformAsyncImageAli ||
+					binding.TaskPluginKey == constant.TaskPlatformAsyncImageNewAPI
+				config.fluxPort = binding.TaskPluginKey == constant.TaskPlatformTripo3D
+				config.fluxPortVideo = binding.TaskPluginKey == constant.TaskPlatformFluxPortVideo
 			}
 		}
-		return configs
-	}
-
-	for _, channelID := range channelIDs {
-		channel, err := CacheGetChannel(channelID)
-		if err != nil {
-			common.SysLog(common.LogText("load advanced custom channel settings error: channel_id=%d, error=%v", channelID, err))
-			continue
+		if (config.fluxPort || config.fluxPortVideo) && channel.ModelMapping != nil && *channel.ModelMapping != "" {
+			if common.UnmarshalJsonStr(*channel.ModelMapping, &config.modelMapping) != nil {
+				config.fluxPort, config.fluxPortVideo = false, false
+			}
 		}
-		if config := channelRelayConfig(channel); config != nil {
-			configs[channelID] = config
-			continue
-		}
-		if channel.Type != constant.ChannelTypeAdvancedCustom {
-			continue
-		}
-		if config := channel.GetOtherSettings().AdvancedCustom; config != nil {
-			configs[channelID] = config
+		if config.asyncImage || config.fluxPort || config.fluxPortVideo || config.advancedCustom != nil {
+			configs[channel.ID] = config
 		}
 	}
 	return configs
@@ -278,12 +376,12 @@ func updatePricing() {
 
 	//这里使用切片而不是Set，因为一个模型可能支持多个端点类型，并且第一个端点是优先使用端点
 	modelSupportEndpointsStr := make(map[string][]string)
-	advancedCustomConfigs := loadPricingAdvancedCustomConfigs(enableAbilities)
+	channelConfigs := loadPricingChannelConfigs()
 
 	// 先根据已有能力填充原生端点
 	for _, ability := range enableAbilities {
 		endpoints := modelSupportEndpointsStr[ability.Model]
-		channelTypes := getPricingEndpointTypesForAbility(ability, advancedCustomConfigs)
+		channelTypes := getPricingEndpointTypesForAbility(ability, channelConfigs[ability.ChannelId])
 		for _, channelType := range channelTypes {
 			if !common.StringsContains(endpoints, string(channelType)) {
 				endpoints = append(endpoints, string(channelType))
@@ -407,11 +505,13 @@ func updatePricing() {
 			audioCompletionRatio := ratio_setting.GetAudioCompletionRatio(model)
 			pricing.AudioCompletionRatio = &audioCompletionRatio
 		}
-		if billingMode := billing_setting.GetBillingMode(model); billingMode == "tiered_expr" {
+		if billingMode := billing_setting.GetBillingMode(model); billingMode == billing_setting.BillingModeTieredExpr {
 			if expr, ok := billing_setting.GetBillingExpr(model); ok && strings.TrimSpace(expr) != "" {
 				pricing.BillingMode = billingMode
 				pricing.BillingExpr = expr
 			}
+		} else if billingMode == billing_setting.BillingModeScheduled && findPrice && len(billing_setting.GetPriceSchedules(model)) > 0 {
+			pricing.BillingMode = billingMode
 		} else if target, resolved := ResolveTaskModelAlias(pluginGeneration, model); resolved && target.Declared != "" {
 			if tailMode := billing_setting.GetBillingMode(target.Declared); tailMode == "tiered_expr" {
 				if expr, ok := billing_setting.GetBillingExpr(target.Declared); ok && strings.TrimSpace(expr) != "" {
@@ -498,5 +598,7 @@ func updatePricing() {
 
 // GetSupportedEndpointMap 返回全局端点到路径的映射
 func GetSupportedEndpointMap() map[string]common.EndpointInfo {
-	return supportedEndpointMap
+	modelSupportEndpointsLock.RLock()
+	defer modelSupportEndpointsLock.RUnlock()
+	return maps.Clone(supportedEndpointMap)
 }

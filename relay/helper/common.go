@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"github.com/tidwall/gjson"
 )
 
 // streamKeepAliveWriter 在业务写入前保活，写入开始时等待心跳退出。
@@ -246,7 +248,7 @@ func writeStreamEvent(c *gin.Context, eventType, data string) error {
 	if err := event.Render(c.Writer); err != nil {
 		return err
 	}
-	event.Data = fmt.Sprintf("data: %s", data)
+	event.Data = fmt.Sprintf("data: %s", ClientStreamData(data))
 	if err := event.Render(c.Writer); err != nil {
 		return err
 	}
@@ -262,8 +264,43 @@ func StringData(c *gin.Context, str string) error {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	c.Render(-1, common.CustomEvent{Data: "data: " + str})
+	c.Render(-1, common.CustomEvent{Data: "data: " + ClientStreamData(str)})
 	return FlushWriter(c)
+}
+
+// ClientStreamData only inspects errors in upstream events. Model text may
+// itself discuss quotas and must pass through unchanged.
+func ClientStreamData(data string) string {
+	if !strings.Contains(data, `"error"`) && !strings.Contains(data, `"upstream_error"`) {
+		return data
+	}
+	event := gjson.Parse(data)
+	kind := event.Get("type").String()
+	detail := event.Get("error")
+	if kind == "response.failed" {
+		detail = event.Get("response.error")
+	}
+	if !common.IsQuotaError(detail.String(), detail.Get("message").String()) {
+		if kind != "error" && kind != "upstream_error" {
+			return data
+		}
+		if !common.IsQuotaError(event.Get("code").String(), event.Get("message").String()) {
+			return data
+		}
+	}
+	public := gin.H{"code": "upstream_error", "message": common.UpstreamQuotaErrorMessage}
+	if kind == "response.failed" {
+		return common.GetJsonString(gin.H{"type": kind, "response": gin.H{"status": "failed", "error": public}})
+	}
+	if !detail.Exists() {
+		public["type"] = kind
+		return common.GetJsonString(public)
+	}
+	public["type"] = "upstream_error"
+	if kind == "" {
+		return common.GetJsonString(gin.H{"error": public})
+	}
+	return common.GetJsonString(gin.H{"type": kind, "error": public})
 }
 
 func PingData(c *gin.Context) error {

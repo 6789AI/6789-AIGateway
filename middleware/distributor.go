@@ -27,8 +27,9 @@ import (
 )
 
 type ModelRequest struct {
-	Model string `json:"model"`
-	Group string `json:"group,omitempty"`
+	Model         string `json:"model"`
+	Group         string `json:"group,omitempty"`
+	ImageParentID string `json:"-"`
 }
 
 func Distribute() func(c *gin.Context) {
@@ -41,16 +42,23 @@ func Distribute() func(c *gin.Context) {
 		}()
 		requestPath := common.NormalizeRelayPath(c.Request.URL.Path)
 		constraints := service.GetChannelConstraints(c)
+		modelRequest, shouldSelectChannel, err := getModelRequest(c)
+		if err != nil {
+			if constant.IsTripo3DPath(c.Request.URL.Path) && common.IsRequestBodyTooLargeError(err) {
+				abortWithOpenAiMessage(c, http.StatusRequestEntityTooLarge, "Tripo3D request exceeds the upload limit")
+				return
+			}
+			abortWithOpenAiMessage(c, invalidRequestStatus(err), i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
+			return
+		}
+		if override := common.GetContextKeyString(c, constant.ContextKeyChannelSelectionPath); override != "" {
+			requestPath = override
+		}
+		service.AppendTaskPluginIdentityFilter(c, c.GetString("expected_task_plugin_key"))
 		constraints.AddFilter(taskdto.ChannelFilter{
 			Kind:        taskdto.FilterRequestPath,
 			RequestPath: requestPath,
 		})
-		service.AppendTaskPluginIdentityFilter(c, c.GetString("expected_task_plugin_key"))
-		modelRequest, shouldSelectChannel, err := getModelRequest(c)
-		if err != nil {
-			abortWithOpenAiMessage(c, invalidRequestStatus(err), i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
-			return
-		}
 		_, pinned, _ := constraints.ResolvedPin()
 		if !pinned {
 			// Select a channel for the user
@@ -89,7 +97,7 @@ func Distribute() func(c *gin.Context) {
 						return
 					}
 					if playgroundRequest.Group != "" {
-						if !service.GroupInUserUsableGroups(usingGroup, playgroundRequest.Group) && playgroundRequest.Group != usingGroup {
+						if !service.GroupInUserUsableGroups(usingGroup, playgroundRequest.Group, common.GetContextKeyStringSlice(c, constant.ContextKeyUserAuthorizedGroups)...) && playgroundRequest.Group != usingGroup {
 							abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupAccessDenied))
 							return
 						}
@@ -131,8 +139,47 @@ func Distribute() func(c *gin.Context) {
 				return
 			}
 		}
+		if constant.IsTripo3DPath(requestPath) && !model.ChannelSupportsTripo3D(channel, requestPath, modelRequest.Model) {
+			abortWithOpenAiMessage(c, http.StatusBadRequest, "Select a FluxPort channel configured for this Tripo3D operation")
+			return
+		}
+		if modelRequest.ImageParentID != "" {
+			channel, err = fluxPortParentChannel(c, channel, modelRequest)
+			if err != nil {
+				abortWithOpenAiMessage(c, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+		if channel != nil && c.Request.URL.Path == "/v1/images/generations" && c.Request.Method == http.MethodPost {
+			if model.AsyncImageProvider(channel.TaskProtocolSettings()) == dto.AsyncImageProviderFluxPort &&
+				model.ChannelSupportsAsyncImage(channel, modelRequest.Model) {
+				// FluxPort also accepts its native JSON without an async flag.
+				common.SetContextKey(c, constant.ContextKeyAsyncImageRequest, true)
+				common.SetContextKey(c, constant.ContextKeyChannelSelectionPath, relayconstant.AsyncImageGenerationSelectionPath)
+				c.Set("relay_mode", relayconstant.RelayModeImageSubmit)
+			} else if key := strings.TrimSpace(c.GetHeader("Idempotency-Key")); key != "" {
+				// A different protocol cannot safely replay a FluxPort submission.
+				scope := model.TaskSubmissionScopeHash(c.GetInt("id"), common.GetContextKeyInt(c, constant.ContextKeyTokenId), c.Request.URL.Path, key)
+				if exists, err := model.HasTaskSubmission(scope); err != nil {
+					abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "Cannot check image request identity")
+					return
+				} else if exists {
+					abortWithOpenAiMessage(c, http.StatusConflict, "This request is bound to FluxPort. Query the original image task.")
+					return
+				}
+			}
+		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-		SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		if setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model); setupErr != nil && constant.IsTripo3DPath(requestPath) {
+			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "No enabled Tripo3D channel credential")
+			return
+		}
+		if parent, ok := common.GetContextKeyType[*model.Task](c, constant.ContextKeyFluxPortParent); ok {
+			if err := bindFluxPortParentKey(c, channel, parent); err != nil {
+				abortWithOpenAiMessage(c, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
 		c.Next()
 		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
 			service.RecordChannelAffinity(c, channel.Id)
@@ -187,7 +234,7 @@ func channelMatchesExpectedTaskPlugin(c *gin.Context, channel *model.Channel, ex
 	if !exists || !ok || pinned.Generation == nil || pinned.Plugin == nil || pinned.Plugin.Meta.Key != expected {
 		return false
 	}
-	return slices.Contains(pinned.Plugin.Meta.ChannelTypes, channel.Type)
+	return channel.LegacyFluxPortVideoBinding(expected) || slices.Contains(pinned.Plugin.Meta.ChannelTypes, channel.Type)
 }
 
 // pinnedCandidatePlugins returns the plugins a pinned shared host endpoint, or
@@ -255,7 +302,7 @@ func pinnedEndpointCandidateForChannel(c *gin.Context, channel *model.Channel, e
 			}
 			continue
 		}
-		if slices.Contains(candidate.Meta.ChannelTypes, channel.Type) {
+		if channel.LegacyFluxPortVideoBinding(candidate.Meta.Key) || slices.Contains(candidate.Meta.ChannelTypes, channel.Type) {
 			selected = index
 		}
 	}
@@ -423,6 +470,42 @@ func getJSONStringValue(result ojson.Result, field string) (string, error) {
 }
 
 func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
+	if path := c.Request.URL.Path; constant.IsTripo3DPath(path) {
+		var name string
+		if path == constant.Tripo3DUploadPath {
+			// The controller streams the same parsed file. Bound multipart
+			// overhead separately from the upstream's 50 MiB file limit.
+			if c.ContentType() != gin.MIMEMultipartPOSTForm {
+				return nil, false, errors.New("Tripo3D upload requires multipart/form-data")
+			}
+			maxMB := 51
+			if constant.MaxRequestBodyMB > 0 {
+				maxMB = min(maxMB, constant.MaxRequestBodyMB)
+			}
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, int64(maxMB)<<20)
+			if err := c.Request.ParseMultipartForm(1 << 20); err != nil {
+				return nil, false, err
+			}
+			if values := c.Request.MultipartForm.Value["model"]; len(values) > 0 {
+				name = values[0]
+			}
+		} else {
+			if c.ContentType() != gin.MIMEJSON {
+				return nil, false, errors.New("Tripo3D tasks require application/json")
+			}
+			request, err := getModelFromJSONBody(c)
+			if err != nil {
+				return nil, false, err
+			}
+			name = request.Model
+			if path != constant.Tripo3DGeneratePath && name != "" && name != constant.Tripo3DModel(path, "") {
+				return nil, false, errors.New("model does not match the Tripo3D operation")
+			}
+			c.Set("platform", constant.TaskPlatformTripo3D)
+			c.Set("relay_mode", relayconstant.RelayModeTripo3DSubmit)
+		}
+		return &ModelRequest{Model: constant.Tripo3DModel(path, name)}, true, nil
+	}
 	var modelRequest ModelRequest
 	shouldSelectChannel := true
 	var err error
@@ -499,6 +582,35 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		if _, ok := c.Get("relay_mode"); !ok {
 			c.Set("relay_mode", relayMode)
 		}
+	} else if strings.HasPrefix(c.Request.URL.Path, "/v1/images/generations") {
+		if c.Request.Method == http.MethodGet {
+			shouldSelectChannel = false
+			modelRequest.Model = getTaskOriginModelName(c)
+			c.Set("relay_mode", relayconstant.RelayModeImageFetch)
+		} else {
+			imageRequest := dto.ImageRequest{}
+			if err := common.UnmarshalBodyReusable(c, &imageRequest); err != nil {
+				return nil, false, errors.New(i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
+			}
+			modelRequest.Model = imageRequest.Model
+			if rawID := imageRequest.Extra["parent_task_id"]; rawID != nil && imageRequest.Extra["operation"] != nil {
+				var parentID string
+				if common.Unmarshal(rawID, &parentID) == nil && strings.HasPrefix(parentID, "task_") {
+					modelRequest.ImageParentID = parentID
+				}
+			}
+			async := imageRequest.Async != nil && *imageRequest.Async
+			if common.HasPreferDirective(c.Request.Header, "respond-async") {
+				async = true
+			}
+			common.SetContextKey(c, constant.ContextKeyAsyncImageRequest, async)
+			if async {
+				common.SetContextKey(c, constant.ContextKeyChannelSelectionPath, relayconstant.AsyncImageGenerationSelectionPath)
+				c.Set("relay_mode", relayconstant.RelayModeImageSubmit)
+			} else {
+				c.Set("relay_mode", relayconstant.RelayModeImagesGenerations)
+			}
+		}
 	} else if strings.HasPrefix(c.Request.URL.Path, "/v1beta/models/") || strings.HasPrefix(c.Request.URL.Path, "/v1/models/") {
 		// Gemini API 路径处理: /v1beta/models/gemini-2.0-flash:generateContent
 		relayMode := relayconstant.RelayModeGemini
@@ -535,7 +647,7 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 	} else if strings.HasPrefix(c.Request.URL.Path, "/v1/tools/fetch") {
 		modelRequest.Model = constant.DeepSeekFetchModel
 	}
-	if strings.HasPrefix(c.Request.URL.Path, "/v1/images/generations") {
+	if strings.HasPrefix(c.Request.URL.Path, "/v1/images/generations") && c.Request.Method != http.MethodGet {
 		modelRequest.Model = common.GetStringIfEmpty(modelRequest.Model, "dall-e")
 	} else if strings.HasPrefix(c.Request.URL.Path, "/v1/images/edits") {
 		//modelRequest.Model = common.GetStringIfEmpty(c.PostForm("model"), "gpt-image-1")
@@ -677,7 +789,7 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	common.SetContextKey(c, constant.ContextKeyChannelType, channel.Type)
 	common.SetContextKey(c, constant.ContextKeyChannelCreateTime, channel.CreatedTime)
 	common.SetContextKey(c, constant.ContextKeyChannelSetting, channel.GetSetting())
-	otherSettings := channel.GetOtherSettings()
+	otherSettings := channel.TaskProtocolSettings()
 	// An ordinary request on a task plugin channel runs on the relay routes of
 	// its plugin, pinned for the request like a task relay pins its plugin.
 	var providerPlugin any

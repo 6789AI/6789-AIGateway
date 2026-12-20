@@ -108,6 +108,10 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 			newApiErr.Err = buildErrWithBody("")
 		} else {
 			logger.LogError(ctx, common.LogText("bad response status code %d, body: %s", resp.StatusCode, responseBodyPreview))
+			if common.IsQuotaError(responseBodyText) {
+				// 纯文本错误只保留故障类别，不把未解析的响应体传给客户端。
+				return types.NewOpenAIError(errors.New(common.UpstreamQuotaErrorMessage), "insufficient_quota", resp.StatusCode)
+			}
 			newApiErr.Err = fmt.Errorf("bad response status code %d", resp.StatusCode)
 		}
 		return
@@ -227,6 +231,7 @@ func TaskErrorFromAPIError(apiErr *types.NewAPIError) *taskdto.TaskError {
 		Code:       string(apiErr.GetErrorCode()),
 		Message:    common.PublicError(apiErr.Err).Error(),
 		StatusCode: apiErr.StatusCode,
+		LocalError: true,
 		Error:      apiErr.Err,
 	}
 }

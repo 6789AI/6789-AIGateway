@@ -30,6 +30,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -2297,6 +2298,13 @@ func TestTaskSubmitStreamRelaysToNativeClients(t *testing.T) {
 		parsed, taskErr := adaptor.ParseResponse(c, &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(body)}, info)
 		return adaptor, info, recorder, parsed, taskErr
 	}
+	t.Run("redacts upstream quota errors on native SSE", func(t *testing.T) {
+		const frame = "event: error\ndata: {\"error\":{\"code\":\"insufficient_quota\",\"message\":\"private-balance-4813\"}}\n\n"
+		_, _, recorder, _, _ := nativeSubmit(t, strings.NewReader(frame))
+		assert.Contains(t, recorder.Body.String(), common.UpstreamQuotaErrorMessage)
+		assert.NotContains(t, recorder.Body.String(), "4813")
+		assert.NotContains(t, recorder.Body.String(), "insufficient_quota")
+	})
 	for _, tc := range []struct {
 		name, body string
 		breaks     bool
@@ -3027,4 +3035,113 @@ export function buildContentRequest(ctx) {
 			assert.Equal(t, "video/mp4", descriptor.MimeType)
 		})
 	}
+}
+
+func videoPluginFixture(t *testing.T, key, modelName string, req map[string]any) (*TaskAdaptor, *gin.Context, *relaycommon.RelayInfo) {
+	t.Helper()
+	source, err := plugins.Source(key)
+	require.NoError(t, err)
+	plugin, err := pluginruntime.NewRegistry().Register(source, pluginruntime.Options{})
+	require.NoError(t, err)
+	provider := New(plugin)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/videos", nil)
+	req["model"] = modelName
+	req["prompt"] = "cat"
+	ctx.Set("task_request", req)
+	info := &relaycommon.RelayInfo{
+		ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: modelName, ChannelBaseUrl: "https://example.com"},
+		TaskRelayInfo:   &relaycommon.TaskRelayInfo{Action: constant.TaskActionTextToVideo},
+		OriginModelName: modelName,
+	}
+	provider.Init(info)
+	return provider, ctx, info
+}
+
+func TestVideoResolutionBillingReadsConvertedProviderParameters(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, model string
+		req              map[string]any
+		want             string
+	}{
+		{"Veo metadata beats size", "google", "veo-3.1-generate-preview", map[string]any{"size": "1280x720", "metadata": map[string]any{"resolution": "1080p"}}, "1080p"},
+		{"Vertex default", "vertex-ai", "veo-3.1-generate-preview", map[string]any{}, "720p"},
+		{"Vidu metadata beats size", "vidu", "viduq4-preview", map[string]any{"size": "720p", "image": "https://example.com/a.jpg", "metadata": map[string]any{"resolution": "2K"}}, "2k"},
+		{"Vidu default", "vidu", "viduq1", map[string]any{}, "1080p"},
+		{"Hailuo 768p", "hailuo", "MiniMax-Hailuo-2.3", map[string]any{"size": "720p", "metadata": map[string]any{"resolution": "768P"}}, "768p"},
+		{"Doubao metadata", "doubao", "doubao-seedance-2-0-260128", map[string]any{"metadata": map[string]any{"resolution": "1080p"}}, "1080p"},
+		{"Ali nested parameters beat size", "alibaba", "wan2.5-i2v-preview", map[string]any{"size": "720p", "image": "https://example.com/a.png", "metadata": map[string]any{"parameters": map[string]any{"resolution": "1080P"}}}, "1080p"},
+		{"Sora explicit resolution", "sora", "sora-2", map[string]any{"resolution": "1080p", "size": "720x1280"}, "1080p"},
+		{"Sora portrait", "sora", "sora-2", map[string]any{"size": "1080x1920"}, "1080p"},
+		{"Sora metadata", "sora", "sora-2", map[string]any{"metadata": `{"resolution":"2K"}`}, "2k"},
+		{"Sora default", "sora", "sora-2", map[string]any{}, "720p"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider, ctx, info := videoPluginFixture(t, tc.key, tc.model, tc.req)
+			resolution, err := provider.VideoBillingResolution(ctx, info)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, billing_setting.NormalizeVideoResolution(resolution))
+		})
+	}
+}
+
+func TestVideoLegacyRatiosRespectExplicitResolutionPricing(t *testing.T) {
+	for _, tc := range []struct {
+		key, model string
+		req        map[string]any
+		ratio      string
+		multiplier float64
+	}{
+		{"google", "veo-3.1-fast-generate-preview", map[string]any{"metadata": map[string]any{"resolution": "4k"}}, "resolution-4k", 2.333333},
+		{"vertex-ai", "veo-3.1-generate-preview", map[string]any{"metadata": map[string]any{"resolution": "4k"}}, "resolution-4k", 1.5},
+		{"sora", "sora-2-pro", map[string]any{"size": "1792x1024"}, "resolution-large", 1.666667},
+		{"doubao", "doubao-seedance-2-0-260128", map[string]any{"metadata": map[string]any{"resolution": "1080p"}}, "resolution-price", 51.0 / 46},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			provider, ctx, info := videoPluginFixture(t, tc.key, tc.model, tc.req)
+			facts, err := provider.ExtractUsageFactsValidated(ctx, info)
+			require.NoError(t, err)
+			assert.NotContains(t, facts, tc.ratio)
+			ratios, err := provider.EstimateBillingValidated(ctx, info)
+			require.NoError(t, err)
+			assert.InDelta(t, tc.multiplier, ratios[tc.ratio], 0.00000001)
+			assert.Empty(t, billing_setting.FilterTaskBillingRatios(ratios, false, true))
+		})
+	}
+	provider, ctx, info := videoPluginFixture(t, "sora", "sora-2", map[string]any{})
+	info.Action = constant.TaskActionRemix
+	info.TaskVideoResolution = "1080p"
+	resolution, err := provider.VideoBillingResolution(ctx, info)
+	require.NoError(t, err)
+	assert.Equal(t, "1080p", resolution)
+}
+
+func TestSoraPollWaitsForArtifactAndReportsActualDuration(t *testing.T) {
+	provider, _, _ := videoPluginFixture(t, "sora", "sora-2", map[string]any{})
+	bc := &model.TaskBillingContext{PerCallBilling: true, OtherRatios: map[string]float64{"seconds": 4}}
+	task := &model.Task{TaskID: "public", PrivateData: model.TaskPrivateData{UpstreamTaskID: "upstream", BillingContext: bc}}
+	for _, tc := range []struct {
+		body, status, reason string
+	}{
+		{`{"status":"pending_confirmation"}`, model.TaskStatusInProgress, ""},
+		{`{"status":"completed","video_available":false}`, model.TaskStatusInProgress, ""},
+		{`{"status":"unknown","model":"minimax_h3","task_id":"upstream"}`, model.TaskStatusInProgress, ""},
+		{`{"status":"failed","error":"video failed"}`, model.TaskStatusFailure, "video failed"},
+		{`{"status":"cancelled","error":{"code":"cancelled"}}`, model.TaskStatusFailure, "cancelled"},
+	} {
+		result, err := provider.ParseTaskResult(task, nil, []byte(tc.body))
+		require.NoError(t, err)
+		assert.Equal(t, tc.status, result.Status)
+		assert.Equal(t, tc.reason, result.Reason)
+		assert.Empty(t, result.BillingRatios)
+	}
+	body := []byte(`{"status":"completed","seconds":6}`)
+	result, err := provider.ParseTaskResult(task, nil, body)
+	require.NoError(t, err)
+	assert.Equal(t, model.TaskStatusSuccess, result.Status)
+	assert.Equal(t, 6.0, result.BillingRatios["seconds"])
+	bc.OtherRatios = nil
+	result, err = provider.ParseTaskResult(task, nil, body)
+	require.NoError(t, err)
+	assert.Empty(t, result.BillingRatios)
 }

@@ -70,6 +70,9 @@ var modelPricingOptionKeys = []string{
 	"AudioCompletionRatio", "AudioRatio", "CacheRatio", "CompletionRatio",
 	"CreateCacheRatio", "ImageRatio", "ModelPrice", "ModelRatio",
 	"billing_setting.billing_expr", "billing_setting.billing_mode", billing_setting.PluginBillingExprOption,
+	"billing_setting." + billing_setting.PriceSchedulesField,
+	"billing_setting." + billing_setting.TaskDurationMultiplierField,
+	"billing_setting." + billing_setting.VideoResolutionPricesField,
 }
 
 var modelPricingMutationMu sync.Mutex
@@ -542,8 +545,28 @@ func validateModelPricing(name string, values, previous PricingValues) error {
 		if !IsModelPricingOption(key) {
 			return fmt.Errorf("unsupported pricing field: %s", key)
 		}
-		if key == "billing_setting.billing_mode" {
-			if value != "ratio" && value != "tiered_expr" {
+		switch key {
+		case "billing_setting." + billing_setting.TaskDurationMultiplierField:
+			if _, ok := value.(bool); !ok {
+				return errors.New("task duration multiplier must be a boolean")
+			}
+			continue
+		case "billing_setting." + billing_setting.PriceSchedulesField, "billing_setting." + billing_setting.VideoResolutionPricesField:
+			encoded, err := common.Marshal(map[string]any{name: value})
+			if err != nil {
+				return err
+			}
+			if key == "billing_setting."+billing_setting.PriceSchedulesField {
+				err = billing_setting.ValidatePriceSchedulesJSON(string(encoded))
+			} else {
+				err = billing_setting.ValidateVideoResolutionPricesJSON(string(encoded))
+			}
+			if err != nil {
+				return err
+			}
+			continue
+		case "billing_setting.billing_mode":
+			if value != billing_setting.BillingModeRatio && value != billing_setting.BillingModeTieredExpr && value != billing_setting.BillingModeScheduled {
 				return errors.New("invalid billing mode")
 			}
 			continue

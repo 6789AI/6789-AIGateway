@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -48,6 +49,46 @@ func isPositiveOptionValue(value string) bool {
 	return err == nil && floatValue > 0
 }
 
+func validateBotProtectionConfiguration(provider string) error {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	var name string
+	var configured bool
+	switch provider {
+	case common.BotProtectionProviderTurnstile:
+		name = "Turnstile"
+		configured = common.TurnstileSiteKey != "" && common.TurnstileSecretKey != ""
+	case common.BotProtectionProviderReCaptcha:
+		name = "reCAPTCHA"
+		configured = common.ReCaptchaSiteKey != "" && common.ReCaptchaSecretKey != ""
+	case common.BotProtectionProviderGeeTestV4:
+		name = "GeeTest V4"
+		configured = common.GeeTestCaptchaId != "" && common.GeeTestSecretKey != ""
+	case common.BotProtectionProviderCap:
+		name = "Cap"
+		configured = common.CapServerURL != "" && common.CapSiteKey != "" && common.CapSecretKey != ""
+	default:
+		return common.NewMessage("Invalid provider ID")
+	}
+	if !configured {
+		return common.NewMessage("Enter all required settings before enabling {{provider}}", map[string]any{"provider": name})
+	}
+	return nil
+}
+
+func validateCapServerURL(rawURL string) error {
+	parsed, err := url.ParseRequestURI(strings.TrimSpace(rawURL))
+	if err != nil ||
+		parsed.Host == "" ||
+		(parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		parsed.User != nil ||
+		parsed.RawQuery != "" ||
+		parsed.Fragment != "" {
+		return common.NewMessage("Provide a valid URL starting with http:// or https://")
+	}
+	return nil
+}
+
 func collectModelNamesFromOptionValue(raw string, modelNames map[string]struct{}) {
 	if strings.TrimSpace(raw) == "" {
 		return
@@ -84,18 +125,23 @@ func buildCompletionRatioMetaValue(optionValues map[string]string) string {
 func GetOptions(c *gin.Context) {
 	var options []*model.Option
 	optionValues := make(map[string]string)
-	common.OptionMapRWMutex.Lock()
+	common.OptionMapRWMutex.RLock()
 	for k, v := range common.OptionMap {
 		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" || k == "ResendKeyConfigured" {
 			continue
 		}
 		value := common.Interface2String(v)
-		isSensitiveKey := strings.HasSuffix(k, "Token") ||
+		isPublicBotProtectionKey := k == "TurnstileSiteKey" ||
+			k == "ReCaptchaSiteKey" ||
+			k == "GeeTestCaptchaId" ||
+			k == "CapSiteKey"
+		isSensitiveKey := !isPublicBotProtectionKey && (strings.HasSuffix(k, "Token") ||
 			strings.HasSuffix(k, "Secret") ||
 			strings.HasSuffix(k, "Key") ||
+			strings.HasSuffix(k, "Password") ||
 			strings.HasSuffix(k, "secret") ||
 			strings.HasSuffix(k, "api_key") ||
-			strings.HasSuffix(k, "private_key")
+			strings.HasSuffix(k, "private_key"))
 		if isSensitiveKey {
 			continue
 		}
@@ -110,7 +156,14 @@ func GetOptions(c *gin.Context) {
 	options = append(options, &model.Option{
 		Key: "ResendKeyConfigured", Value: strconv.FormatBool(strings.TrimSpace(common.OptionMap["ResendApiKey"]) != ""),
 	})
-	common.OptionMapRWMutex.Unlock()
+	options = append(options,
+		&model.Option{Key: "TurnstileSecretKeyConfigured", Value: strconv.FormatBool(common.TurnstileSecretKey != "")},
+		&model.Option{Key: "ReCaptchaSecretKeyConfigured", Value: strconv.FormatBool(common.ReCaptchaSecretKey != "")},
+		&model.Option{Key: "GeeTestSecretKeyConfigured", Value: strconv.FormatBool(common.GeeTestSecretKey != "")},
+		&model.Option{Key: "CapSecretKeyConfigured", Value: strconv.FormatBool(common.CapSecretKey != "")},
+		&model.Option{Key: "BTMailPasswordConfigured", Value: strconv.FormatBool(common.BTMailPassword != "")},
+	)
+	common.OptionMapRWMutex.RUnlock()
 	// Display the same effective expressions used by pricing and settlement,
 	// including built-in defaults absent from persisted administrator options.
 	for key, values := range map[string]map[string]string{
@@ -202,8 +255,13 @@ func UpdateOption(c *gin.Context) {
 		option.Value = fmt.Sprintf("%v", option.Value)
 	}
 	switch option.Key {
-	case "QuotaForInviter", "QuotaForInvitee":
+	case "QuotaForInviter", "QuotaForInvitee", "AffiliateRebatePercentage":
 		if isPositiveOptionValue(option.Value.(string)) && !operation_setting.IsPaymentComplianceConfirmed() {
+			common.ApiErrorT(c, "Payment, redemption, subscription, and invitation reward features are disabled. The administrator must confirm compliance terms before enabling them.")
+			return
+		}
+	case "QuotaForInviterEnabled", "QuotaForInviteeEnabled", "AffiliateRebateEnabled":
+		if option.Value == "true" && !operation_setting.IsPaymentComplianceConfirmed() {
 			common.ApiErrorT(c, "Payment, redemption, subscription, and invitation reward features are disabled. The administrator must confirm compliance terms before enabling them.")
 			return
 		}
@@ -225,6 +283,44 @@ func UpdateOption(c *gin.Context) {
 		}
 	}
 	switch option.Key {
+	case "EmailSenderProvider":
+		provider := option.Value.(string)
+		if !common.IsEmailSenderProvider(provider) {
+			common.ApiErrorT(c, "Invalid provider ID")
+			return
+		}
+		if provider == common.EmailSenderProviderBTMail {
+			if err := common.ValidateBTMailConfiguration(); err != nil {
+				common.ApiError(c, err)
+				return
+			}
+		}
+	case "BTMailAPIURL":
+		if option.Value != "" {
+			if err := common.ValidateBTMailAPIURL(option.Value.(string)); err != nil {
+				common.ApiError(c, err)
+				return
+			}
+		}
+	case "BotProtectionProvider":
+		provider := option.Value.(string)
+		if !common.IsBotProtectionProvider(provider) {
+			common.ApiErrorT(c, "Invalid provider ID")
+			return
+		}
+		if common.TurnstileCheckEnabled {
+			if err := validateBotProtectionConfiguration(provider); err != nil {
+				common.ApiError(c, err)
+				return
+			}
+		}
+	case "CapServerURL":
+		if option.Value != "" {
+			if err := validateCapServerURL(option.Value.(string)); err != nil {
+				common.ApiError(c, err)
+				return
+			}
+		}
 	case "GitHubOAuthEnabled":
 		if option.Value == "true" && common.GitHubClientId == "" {
 			common.ApiErrorT(c, "Cannot enable {{provider}}. Enter the {{provider}} Client ID and Client Secret first.", map[string]any{"provider": "GitHub OAuth"})
@@ -256,8 +352,18 @@ func UpdateOption(c *gin.Context) {
 			return
 		}
 	case "TurnstileCheckEnabled":
-		if option.Value == "true" && common.TurnstileSiteKey == "" {
-			common.ApiErrorT(c, "Cannot enable Turnstile verification. Enter the Turnstile settings first.")
+		if option.Value == "true" {
+			if err := validateBotProtectionConfiguration(common.BotProtectionProvider); err != nil {
+				common.ApiError(c, err)
+				return
+			}
+		}
+		if option.Value == "true" && !common.BotProtectionLoginEnabled &&
+			!common.BotProtectionRegisterEnabled &&
+			!common.BotProtectionEmailVerificationEnabled &&
+			!common.BotProtectionPasswordResetEnabled &&
+			!common.BotProtectionCheckinEnabled {
+			common.ApiErrorT(c, "Enable at least one action for bot protection")
 			return
 		}
 	case "TelegramOAuthEnabled":
@@ -296,6 +402,74 @@ func UpdateOption(c *gin.Context) {
 		err = operation_setting.ValidateToolPricesJSON(option.Value.(string))
 		if err != nil {
 			common.ApiError(c, err)
+			return
+		}
+	case "billing_setting." + billing_setting.PriceSchedulesField:
+		err = billing_setting.ValidatePriceSchedulesJSON(option.Value.(string))
+		if err != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": "模型时段价格设置失败: " + err.Error(),
+			})
+			return
+		}
+	case "billing_setting." + billing_setting.VideoResolutionPricesField:
+		err = billing_setting.ValidateVideoResolutionPricesJSON(option.Value.(string))
+		if err != nil {
+			c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
+			return
+		}
+	case "billing_setting." + billing_setting.TaskDurationMultiplierField:
+		err = billing_setting.ValidateTaskDurationMultiplierJSON(option.Value.(string))
+		if err != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": "模型视频时长计费设置失败: " + err.Error(),
+			})
+			return
+		}
+	case system_setting.GlobalBannerOptionPrefix + "enabled",
+		system_setting.GlobalBannerOptionPrefix + "content",
+		system_setting.GlobalBannerOptionPrefix + "button_text",
+		system_setting.GlobalBannerOptionPrefix + "button_color",
+		system_setting.GlobalBannerOptionPrefix + "background_color",
+		system_setting.GlobalBannerOptionPrefix + "effect_enabled",
+		system_setting.GlobalBannerOptionPrefix + "effect_preset",
+		system_setting.GlobalBannerOptionPrefix + "effect_color",
+		system_setting.GlobalBannerOptionPrefix + "effect_highlight_color",
+		system_setting.GlobalBannerOptionPrefix + "effect_emoji_theme",
+		system_setting.GlobalBannerOptionPrefix + "effect_emoji_density",
+		system_setting.GlobalBannerOptionPrefix + "text_color",
+		system_setting.GlobalBannerOptionPrefix + "icon",
+		system_setting.GlobalBannerOptionPrefix + "countdown_enabled",
+		system_setting.GlobalBannerOptionPrefix + "countdown_end_at",
+		system_setting.GlobalBannerOptionPrefix + "link_url",
+		system_setting.MarketingBannerOptionPrefix + "enabled",
+		system_setting.MarketingBannerOptionPrefix + "content",
+		system_setting.MarketingBannerOptionPrefix + "button_text",
+		system_setting.MarketingBannerOptionPrefix + "button_color",
+		system_setting.MarketingBannerOptionPrefix + "background_color",
+		system_setting.MarketingBannerOptionPrefix + "effect_enabled",
+		system_setting.MarketingBannerOptionPrefix + "effect_preset",
+		system_setting.MarketingBannerOptionPrefix + "effect_color",
+		system_setting.MarketingBannerOptionPrefix + "effect_highlight_color",
+		system_setting.MarketingBannerOptionPrefix + "effect_emoji_theme",
+		system_setting.MarketingBannerOptionPrefix + "effect_emoji_density",
+		system_setting.MarketingBannerOptionPrefix + "text_color",
+		system_setting.MarketingBannerOptionPrefix + "icon",
+		system_setting.MarketingBannerOptionPrefix + "countdown_enabled",
+		system_setting.MarketingBannerOptionPrefix + "countdown_end_at",
+		system_setting.MarketingBannerOptionPrefix + "link_url":
+		if option.Key == system_setting.GlobalBannerOptionPrefix+"icon" ||
+			option.Key == system_setting.MarketingBannerOptionPrefix+"icon" {
+			option.Value = strings.TrimSpace(option.Value.(string))
+		}
+		err = system_setting.ValidateBannerOption(option.Key, option.Value.(string))
+		if err != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": "横幅设置失败: " + err.Error(),
+			})
 			return
 		}
 	case "ImageRatio":
@@ -440,4 +614,18 @@ func UpdateOption(c *gin.Context) {
 		"success": true,
 		"message": "",
 	})
+}
+
+func RecalculateAffiliateInviteCounts(c *gin.Context) {
+	result, err := model.RecalculateInviteCounts()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	recordManageAudit(c, "affiliate.invite_count_recalculate", map[string]any{
+		"users_scanned":        result.UsersScanned,
+		"invitation_relations": result.InvitationRelations,
+		"users_updated":        result.UsersUpdated,
+	})
+	common.ApiSuccess(c, result)
 }

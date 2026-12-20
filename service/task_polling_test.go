@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -38,6 +39,34 @@ type batchPollingAdaptor struct {
 	batchCalls int
 	batchIDs   []string
 	results    map[string]*BatchTaskResult
+}
+
+type pollingSnapshotAdaptor struct {
+	videoProtocol string
+	pollingConfig *model.TaskPollingConfig
+}
+
+func (a *pollingSnapshotAdaptor) Init(info *relaycommon.RelayInfo) {
+	a.videoProtocol = info.ChannelOtherSettings.VideoProtocol
+}
+
+func (a *pollingSnapshotAdaptor) FetchTask(_ string, _ string, task *model.Task, _ string) (*http.Response, error) {
+	a.pollingConfig = task.PrivateData.PollingConfig
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(bytes.NewBufferString(`{"id":"upstream_snapshot","status":"completed"}`)),
+	}, nil
+}
+
+func (a *pollingSnapshotAdaptor) ParseTaskResult(*model.Task, *http.Response, []byte) (*relaycommon.TaskInfo, error) {
+	if a.videoProtocol != dto.VideoProtocolOpenAI {
+		return &relaycommon.TaskInfo{}, nil
+	}
+	return &relaycommon.TaskInfo{Status: model.TaskStatusSuccess}, nil
+}
+
+func (a *pollingSnapshotAdaptor) AdjustBillingOnComplete(_ *model.Task, _ *relaycommon.TaskInfo) int {
+	return 0
 }
 
 func (a *batchPollingAdaptor) FetchMode() string { return "batch" }
@@ -513,6 +542,123 @@ func TestUpdateVideoTasksCanSkipPollingSleepPerChannel(t *testing.T) {
 	assert.Equal(t, 2, adaptor.fetchCount())
 }
 
+func TestUpdateVideoTasksRefundsWhenChannelIsMissing(t *testing.T) {
+	truncate(t)
+
+	const (
+		userID       = 109
+		channelID    = 999999
+		initialQuota = 10_000
+		taskQuota    = 1_200
+	)
+	seedUser(t, userID, initialQuota)
+	task := makeTask(userID, channelID, taskQuota, 0, BillingSourceWallet, 0)
+	task.TaskID = "task_missing_channel"
+	task.Platform = constant.TaskPlatform("17")
+	task.Action = constant.TaskActionImageGenerate
+	task.Progress = "30%"
+	task.SubmitTime = time.Now().Unix()
+	task.PrivateData.UpstreamTaskID = "upstream_missing_channel"
+	require.NoError(t, model.DB.Create(task).Error)
+
+	err := updateVideoTasks(context.Background(), task.Platform, channelID, []string{
+		task.GetUpstreamTaskID(),
+	}, map[string]*model.Task{
+		task.GetUpstreamTaskID(): task,
+	})
+
+	require.Error(t, err)
+	var reloaded model.Task
+	require.NoError(t, model.DB.First(&reloaded, task.ID).Error)
+	assert.EqualValues(t, model.TaskStatusFailure, reloaded.Status)
+	assert.Equal(t, "100%", reloaded.Progress)
+	assert.Zero(t, reloaded.Quota)
+	assert.Equal(t, initialQuota+taskQuota, getUserQuota(t, userID))
+	assert.Equal(t, int64(1), countLogs(t))
+}
+
+func TestUpdateVideoTasksRestoresProtocolFromPollingSnapshot(t *testing.T) {
+	truncate(t)
+
+	const channelID = 1099
+	baseURL := "https://changed.example.com"
+	channel := &model.Channel{
+		Id:      channelID,
+		Type:    constant.ChannelTypeSora,
+		Name:    "changed_sora_channel",
+		Key:     "changed-key",
+		Status:  common.ChannelStatusEnabled,
+		BaseURL: &baseURL,
+	}
+	channel.SetOtherSettings(dto.ChannelOtherSettings{
+		VideoProtocol:           dto.VideoProtocolFluxPort,
+		DisableTaskPollingSleep: true,
+	})
+	require.NoError(t, model.DB.Create(channel).Error)
+
+	task := seedPollingTask(t, channelID, "task_snapshot", "upstream_snapshot")
+	task.Platform = constant.TaskPlatform("55")
+	task.PrivateData.PollingConfig = &model.TaskPollingConfig{
+		URL:           "https://original.example.com/v1/videos/upstream_snapshot",
+		Headers:       map[string][]string{"Authorization": {"Bearer original-key"}},
+		VideoProtocol: dto.VideoProtocolOpenAI,
+	}
+	require.NoError(t, model.DB.Save(task).Error)
+
+	adaptor := &pollingSnapshotAdaptor{}
+	previousFactory := GetTaskAdaptorFunc
+	GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor { return adaptor }
+	t.Cleanup(func() { GetTaskAdaptorFunc = previousFactory })
+
+	err := updateVideoTasks(context.Background(), task.Platform, channelID, []string{
+		task.GetUpstreamTaskID(),
+	}, map[string]*model.Task{
+		task.GetUpstreamTaskID(): task,
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, dto.VideoProtocolOpenAI, adaptor.videoProtocol)
+	require.NotNil(t, adaptor.pollingConfig)
+	assert.Equal(t, "https://original.example.com/v1/videos/upstream_snapshot", adaptor.pollingConfig.URL)
+}
+
+func TestRunTaskPollingOnceRefundsTaskWithoutUpstreamID(t *testing.T) {
+	truncate(t)
+
+	const userID, channelID, initialQuota, taskQuota = 110, 110, 10_000, 1200
+	seedUser(t, userID, initialQuota)
+	seedChannel(t, channelID)
+	model.UpdateUserUsedQuota(userID, taskQuota)
+	model.UpdateChannelUsedQuota(channelID, taskQuota)
+
+	task := makeTask(userID, channelID, taskQuota, 0, BillingSourceWallet, 0)
+	task.TaskID = ""
+	task.Platform = constant.TaskPlatform("kling")
+	task.Progress = "30%"
+	task.SubmitTime = time.Now().Unix()
+	require.NoError(t, model.DB.Create(task).Error)
+
+	previousFactory := GetTaskAdaptorFunc
+	GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor {
+		return &taskPollingFetchAdaptor{}
+	}
+	t.Cleanup(func() { GetTaskAdaptorFunc = previousFactory })
+	previousQueryLimit := constant.TaskQueryLimit
+	constant.TaskQueryLimit = 100
+	t.Cleanup(func() { constant.TaskQueryLimit = previousQueryLimit })
+
+	summary := RunTaskPollingOnce(context.Background(), nil)
+
+	assert.Equal(t, 1, summary.NullTasksFailed)
+	var reloaded model.Task
+	require.NoError(t, model.DB.First(&reloaded, task.ID).Error)
+	assert.EqualValues(t, model.TaskStatusFailure, reloaded.Status)
+	assert.Zero(t, reloaded.Quota)
+	assert.Equal(t, initialQuota+taskQuota, getUserQuota(t, userID))
+	assert.Zero(t, getUserUsedQuota(t, userID))
+	assert.Zero(t, getChannelUsedQuota(t, channelID))
+}
+
 func TestUpdateVideoTasksDefaultSleepDoesNotBlockOtherChannels(t *testing.T) {
 	truncate(t)
 
@@ -852,6 +998,26 @@ func TestSweepTimedOutTasksHonorsRefundRolloutBoundary(t *testing.T) {
 	assert.Equal(t, "Task timed out", reloadedModern.FailReason)
 	assert.Equal(t, initialQuota+modernTaskQuota, getUserQuota(t, userID))
 	assert.Equal(t, int64(1), countLogs(t))
+}
+
+func TestFluxPortPollDeadline(t *testing.T) {
+	now := time.Date(2026, 12, 11, 1, 2, 3, 0, time.UTC)
+	for _, tc := range []struct {
+		name         string
+		platform     constant.TaskPlatform
+		header, body string
+		seconds      int64
+	}{
+		{"minimum", constant.TaskPlatformFluxPortVideo, "1", `{"poll_after_ms":0}`, 5},
+		{"milliseconds round up", constant.TaskPlatformFluxPortVideo, "8", `{"poll_after_ms":8001}`, 9},
+		{"HTTP date takes precedence", constant.TaskPlatformFluxPortVideo, now.Add(20 * time.Second).Format(http.TimeFormat), `{"poll_after_ms":15000}`, 20},
+		{"avoid duration overflow", constant.TaskPlatformFluxPortVideo, "", `{"poll_after_ms":9223372036854775807}`, 7 * 24 * 60 * 60},
+		{"Tripo3D keeps header rule", constant.TaskPlatformTripo3D, "6", `{"poll_after_ms":15000}`, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, now.Unix()+tc.seconds, NextTaskPollAt(tc.platform, tc.header, []byte(tc.body), now))
+		})
+	}
 }
 
 // TASK_TIMEOUT_MINUTES defaults to 72 hours, the longest a vendor keeps a
@@ -1226,4 +1392,40 @@ func TestTaskReportsOnceAtTheFinalState(t *testing.T) {
 	sweepTimedOutTasks(context.Background())
 	sweepTimedOutTasks(context.Background())
 	assert.Equal(t, []string{"report_once:SUCCESS", "fails:FAILURE", "times_out:FAILURE"}, reported)
+}
+
+func TestFluxPortVideoPollingBacksOffWithoutOverwritingTheReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		adaptor        scriptedPollingAdaptor
+		minimumSeconds int64
+	}{
+		{"transport", scriptedPollingAdaptor{fetchErr: errors.New("connection closed")}, 5},
+		{"defer", scriptedPollingAdaptor{statusCode: 429, body: []byte(`{"poll_after_ms":18500}`)}, 19},
+		{"unexpected ID", scriptedPollingAdaptor{parse: &relaycommon.TaskInfo{TaskID: "different", Status: model.TaskStatusFailure}}, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			const channelID, userID, initialQuota, taskQuota = 533, 533, 10_000, 1_200
+			seedUser(t, userID, initialQuota)
+			task := makeTask(userID, channelID, taskQuota, 0, BillingSourceWallet, 0)
+			task.TaskID = "public"
+			task.PrivateData.UpstreamTaskID = "upstream"
+			task.Platform = constant.TaskPlatformFluxPortVideo
+			task.Data = []byte(`{"receipt":"original"}`)
+			require.NoError(t, model.DB.Create(task).Error)
+			ch := &model.Channel{Id: channelID, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled}
+			before := time.Now().Unix()
+			err := updateVideoSingleTask(t.Context(), &tc.adaptor, ch, task.TaskID, map[string]*model.Task{task.TaskID: task})
+			require.Error(t, err)
+			var saved model.Task
+			require.NoError(t, model.DB.First(&saved, task.ID).Error)
+			assert.GreaterOrEqual(t, saved.NextPollAt, before+tc.minimumSeconds)
+			assert.JSONEq(t, `{"receipt":"original"}`, string(saved.Data))
+			assert.EqualValues(t, model.TaskStatusInProgress, saved.Status)
+			assert.Equal(t, taskQuota, saved.Quota)
+			assert.Equal(t, initialQuota, getUserQuota(t, userID))
+			assert.Zero(t, countLogs(t))
+		})
+	}
 }

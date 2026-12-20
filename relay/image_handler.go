@@ -116,12 +116,18 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	} else {
 		convertedRequest, err := adaptor.ConvertImageRequest(c, info, *request)
 		if err != nil {
+			if common.IsRequestBodyTooLargeError(err) {
+				return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusRequestEntityTooLarge, types.ErrOptionWithSkipRetry())
+			}
 			// An adaptor that already classified its rejection (status code
 			// and retry policy) keeps that classification instead of being
 			// downgraded to a retryable conversion failure.
 			var apiErr *types.NewAPIError
 			if errors.As(err, &apiErr) {
 				return apiErr
+			}
+			if info.ChannelType == constant.ChannelTypeGemini || info.ChannelType == constant.ChannelTypeVertexAi {
+				return types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 			}
 			return newConvertRequestFailedError(c, info, err)
 		}
@@ -180,7 +186,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		}
 	}
 	if jsonData != nil {
-		logger.LogDebug(c, "image request body: %s", jsonData)
+		logger.LogDebug(c, "image request body size: %d bytes", len(jsonData))
 		body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())

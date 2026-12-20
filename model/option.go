@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 )
 
@@ -47,6 +48,12 @@ func InitOptionMap() {
 	common.OptionMap["TelegramOAuthEnabled"] = strconv.FormatBool(common.TelegramOAuthEnabled)
 	common.OptionMap["WeChatAuthEnabled"] = strconv.FormatBool(common.WeChatAuthEnabled)
 	common.OptionMap["TurnstileCheckEnabled"] = strconv.FormatBool(common.TurnstileCheckEnabled)
+	common.OptionMap["BotProtectionProvider"] = common.BotProtectionProvider
+	common.OptionMap["BotProtectionLoginEnabled"] = strconv.FormatBool(common.BotProtectionLoginEnabled)
+	common.OptionMap["BotProtectionRegisterEnabled"] = strconv.FormatBool(common.BotProtectionRegisterEnabled)
+	common.OptionMap["BotProtectionEmailVerificationEnabled"] = strconv.FormatBool(common.BotProtectionEmailVerificationEnabled)
+	common.OptionMap["BotProtectionPasswordResetEnabled"] = strconv.FormatBool(common.BotProtectionPasswordResetEnabled)
+	common.OptionMap["BotProtectionCheckinEnabled"] = strconv.FormatBool(common.BotProtectionCheckinEnabled)
 	common.OptionMap["RegisterEnabled"] = strconv.FormatBool(common.RegisterEnabled)
 	common.OptionMap["AutomaticDisableChannelEnabled"] = strconv.FormatBool(common.AutomaticDisableChannelEnabled)
 	common.OptionMap["AutomaticEnableChannelEnabled"] = strconv.FormatBool(common.AutomaticEnableChannelEnabled)
@@ -70,6 +77,7 @@ func InitOptionMap() {
 	common.OptionMap["ResendApiKey"] = ""
 	common.OptionMap["ResendFrom"] = ""
 	common.OptionMap["SMTPFrom"] = ""
+	common.OptionMap["SMTPFromName"] = ""
 	common.OptionMap["SMTPPort"] = strconv.Itoa(common.SMTPPort)
 	common.OptionMap["SMTPAccount"] = ""
 	common.OptionMap["SMTPToken"] = ""
@@ -77,8 +85,14 @@ func InitOptionMap() {
 	common.OptionMap["SMTPStartTLSEnabled"] = strconv.FormatBool(common.SMTPStartTLSEnabled)
 	common.OptionMap["SMTPInsecureSkipVerify"] = strconv.FormatBool(common.SMTPInsecureSkipVerify)
 	common.OptionMap["SMTPForceAuthLogin"] = strconv.FormatBool(common.SMTPForceAuthLogin)
+	common.OptionMap["EmailSenderProvider"] = common.EmailSenderProvider
+	common.OptionMap["BTMailAPIURL"] = ""
+	common.OptionMap["BTMailFrom"] = ""
+	common.OptionMap["BTMailFromName"] = ""
+	common.OptionMap["BTMailPassword"] = ""
 	common.OptionMap["Notice"] = ""
 	common.OptionMap["About"] = ""
+	common.OptionMap["SidebarNavColors"] = "{}"
 	common.OptionMap["HomePageContent"] = ""
 	common.OptionMap["Footer"] = common.Footer
 	common.OptionMap["SystemName"] = common.SystemName
@@ -143,9 +157,20 @@ func InitOptionMap() {
 	common.OptionMap["WeChatAccountQRCodeImageURL"] = ""
 	common.OptionMap["TurnstileSiteKey"] = ""
 	common.OptionMap["TurnstileSecretKey"] = ""
+	common.OptionMap["ReCaptchaSiteKey"] = ""
+	common.OptionMap["ReCaptchaSecretKey"] = ""
+	common.OptionMap["GeeTestCaptchaId"] = ""
+	common.OptionMap["GeeTestSecretKey"] = ""
+	common.OptionMap["CapServerURL"] = ""
+	common.OptionMap["CapSiteKey"] = ""
+	common.OptionMap["CapSecretKey"] = ""
 	common.OptionMap["QuotaForNewUser"] = strconv.Itoa(common.QuotaForNewUser)
 	common.OptionMap["QuotaForInviter"] = strconv.Itoa(common.QuotaForInviter)
 	common.OptionMap["QuotaForInvitee"] = strconv.Itoa(common.QuotaForInvitee)
+	common.OptionMap["QuotaForInviterEnabled"] = strconv.FormatBool(common.QuotaForInviterEnabled)
+	common.OptionMap["QuotaForInviteeEnabled"] = strconv.FormatBool(common.QuotaForInviteeEnabled)
+	common.OptionMap["AffiliateRebateEnabled"] = strconv.FormatBool(common.AffiliateRebateEnabled)
+	common.OptionMap["AffiliateRebatePercentage"] = decimal.NewFromInt(common.AffiliateRebateBasisPoints).Shift(-2).String()
 	common.OptionMap["QuotaRemindEnabled"] = strconv.FormatBool(common.QuotaRemindEnabled)
 	common.OptionMap["QuotaRemindThreshold"] = strconv.Itoa(common.QuotaRemindThreshold)
 	common.OptionMap["PreConsumedQuota"] = strconv.Itoa(common.PreConsumedQuota)
@@ -180,6 +205,7 @@ func InitOptionMap() {
 	common.OptionMap["DemoSiteEnabled"] = strconv.FormatBool(operation_setting.DemoSiteEnabled)
 	common.OptionMap["SelfUseModeEnabled"] = strconv.FormatBool(operation_setting.SelfUseModeEnabled)
 	common.OptionMap["ModelRequestRateLimitEnabled"] = strconv.FormatBool(setting.ModelRequestRateLimitEnabled)
+	common.OptionMap[common.GatewayRateLimitOptionKey] = common.GatewayRateLimitsJSON()
 	common.OptionMap["AutomaticDisableKeywords"] = operation_setting.AutomaticDisableKeywordsToString()
 	common.OptionMap["AutomaticDisableStatusCodes"] = operation_setting.AutomaticDisableStatusCodesToString()
 	common.OptionMap["AutomaticRetryStatusCodes"] = operation_setting.AutomaticRetryStatusCodesToString()
@@ -236,7 +262,43 @@ func SyncOptions(frequency int) {
 	}
 }
 
+func affiliateRebateBasisPoints(value string) (int64, error) {
+	value = strings.TrimSpace(value)
+	invalid := common.NewMessage("Referral rebate must be between 0 and 100 with at most two decimal places")
+	if len(value) > 16 || strings.ContainsAny(value, "eE") {
+		return 0, invalid
+	}
+	percentage, err := decimal.NewFromString(value)
+	if err != nil || percentage.Exponent() < -2 || percentage.IsNegative() || percentage.GreaterThan(decimal.NewFromInt(100)) {
+		return 0, invalid
+	}
+	return percentage.Shift(2).IntPart(), nil
+}
+
 func validateOptionValue(key string, value string) error {
+	if key == common.GatewayRateLimitOptionKey {
+		_, err := common.ParseGatewayRateLimits(value)
+		return err
+	}
+	switch key {
+	case "SidebarModulesAdmin":
+		return system_setting.ValidateSidebarModules(value)
+	case "QuotaForNewUser", "QuotaForInviter", "QuotaForInvitee":
+		quota, err := strconv.Atoi(value)
+		if err != nil || quota < 0 {
+			return common.NewMessage("Quota must be zero or greater")
+		}
+		if quota > common.MaxWalletQuota {
+			return ErrWalletQuotaLimitExceeded
+		}
+	case "QuotaForInviterEnabled", "QuotaForInviteeEnabled", "AffiliateRebateEnabled":
+		if value != "true" && value != "false" {
+			return common.NewMessage("Invalid parameters")
+		}
+	case "AffiliateRebatePercentage":
+		_, err := affiliateRebateBasisPoints(value)
+		return err
+	}
 	if key == legacyAccessTokenRetireAtKey {
 		return errLegacyRetireAtReadOnly
 	}
@@ -307,12 +369,16 @@ func UpdateOption(key string, value string) error {
 		Key: key,
 	}
 	// https://gorm.io/docs/update.html#Save-All-Fields
-	DB.FirstOrCreate(&option, Option{Key: key})
+	if err := DB.FirstOrCreate(&option, Option{Key: key}).Error; err != nil {
+		return err
+	}
 	option.Value = value
 	// Save is a combination function.
 	// If save value does not contain primary key, it will execute Create,
 	// otherwise it will execute Update (with all fields).
-	DB.Save(&option)
+	if err := DB.Save(&option).Error; err != nil {
+		return err
+	}
 	BumpSyncTopic(SyncTopicOptions)
 	// Update OptionMap
 	return updateOptionMap(key, value)
@@ -387,6 +453,17 @@ func UpdateOptionsBulk(values map[string]string) error {
 }
 
 func updateOptionMap(key string, value string) (err error) {
+	if key == common.GatewayRateLimitOptionKey {
+		config, parseErr := common.ParseGatewayRateLimits(value)
+		if parseErr != nil {
+			return parseErr
+		}
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap[key] = value
+		common.OptionMapRWMutex.Unlock()
+		common.SetGatewayRateLimits(config)
+		return nil
+	}
 	if key == retiredThemeOptionKey || key == legacyAccessTokenRetireAtKey {
 		common.OptionMapRWMutex.Lock()
 		delete(common.OptionMap, key)
@@ -435,6 +512,16 @@ func updateOptionMap(key string, value string) (err error) {
 			common.TelegramOAuthEnabled = boolValue
 		case "TurnstileCheckEnabled":
 			common.TurnstileCheckEnabled = boolValue
+		case "BotProtectionLoginEnabled":
+			common.BotProtectionLoginEnabled = boolValue
+		case "BotProtectionRegisterEnabled":
+			common.BotProtectionRegisterEnabled = boolValue
+		case "BotProtectionEmailVerificationEnabled":
+			common.BotProtectionEmailVerificationEnabled = boolValue
+		case "BotProtectionPasswordResetEnabled":
+			common.BotProtectionPasswordResetEnabled = boolValue
+		case "BotProtectionCheckinEnabled":
+			common.BotProtectionCheckinEnabled = boolValue
 		case "RegisterEnabled":
 			common.RegisterEnabled = boolValue
 		case "EmailDomainRestrictionEnabled":
@@ -502,6 +589,12 @@ func updateOptionMap(key string, value string) (err error) {
 			setting.DefaultUseAutoGroup = boolValue
 		case "ExposeRatioEnabled":
 			ratio_setting.SetExposeRatioEnabled(boolValue)
+		case "QuotaForInviterEnabled":
+			common.QuotaForInviterEnabled = boolValue
+		case "QuotaForInviteeEnabled":
+			common.QuotaForInviteeEnabled = boolValue
+		case "AffiliateRebateEnabled":
+			common.AffiliateRebateEnabled = boolValue
 		}
 	}
 	if key == setting.TaskPluginDisabledFactoryKeysKey {
@@ -519,8 +612,20 @@ func updateOptionMap(key string, value string) (err error) {
 		common.SMTPAccount = value
 	case "SMTPFrom":
 		common.SMTPFrom = value
+	case "SMTPFromName":
+		common.SMTPFromName = value
 	case "SMTPToken":
 		common.SMTPToken = value
+	case "EmailSenderProvider":
+		common.EmailSenderProvider = value
+	case "BTMailAPIURL":
+		common.BTMailAPIURL = value
+	case "BTMailFrom":
+		common.BTMailFrom = value
+	case "BTMailFromName":
+		common.BTMailFromName = value
+	case "BTMailPassword":
+		common.BTMailPassword = value
 	case "ServerAddress":
 		system_setting.ServerAddress = value
 	case "TaskPublicAddress":
@@ -645,12 +750,34 @@ func updateOptionMap(key string, value string) (err error) {
 		common.TurnstileSiteKey = value
 	case "TurnstileSecretKey":
 		common.TurnstileSecretKey = value
+	case "BotProtectionProvider":
+		common.BotProtectionProvider = value
+	case "ReCaptchaSiteKey":
+		common.ReCaptchaSiteKey = value
+	case "ReCaptchaSecretKey":
+		common.ReCaptchaSecretKey = value
+	case "GeeTestCaptchaId":
+		common.GeeTestCaptchaId = value
+	case "GeeTestSecretKey":
+		common.GeeTestSecretKey = value
+	case "CapServerURL":
+		common.CapServerURL = value
+	case "CapSiteKey":
+		common.CapSiteKey = value
+	case "CapSecretKey":
+		common.CapSecretKey = value
 	case "QuotaForNewUser":
 		common.QuotaForNewUser, _ = strconv.Atoi(value)
 	case "QuotaForInviter":
 		common.QuotaForInviter, _ = strconv.Atoi(value)
 	case "QuotaForInvitee":
 		common.QuotaForInvitee, _ = strconv.Atoi(value)
+	case "AffiliateRebatePercentage":
+		basisPoints, parseErr := affiliateRebateBasisPoints(value)
+		if parseErr != nil {
+			return parseErr
+		}
+		common.AffiliateRebateBasisPoints = basisPoints
 	case "QuotaRemindThreshold":
 		common.QuotaRemindThreshold, _ = strconv.Atoi(value)
 	case "PreConsumedQuota":

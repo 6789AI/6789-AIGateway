@@ -21,6 +21,7 @@ const (
 var legacySensitiveLogOtherKeys = []string{
 	"channel_id",
 	"channel_name",
+	"upstream_request_id",
 	"channel_type",
 	"reject_reason",
 }

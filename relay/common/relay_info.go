@@ -115,6 +115,8 @@ type RelayInfo struct {
 	InputAudioFormat   string
 	OutputAudioFormat  string
 	RealtimeTools      []dto.RealTimeTool
+	// Cumulative usage price through the previous response.done, for per-event reporting only.
+	RealtimeUsageQuota int
 	IsFirstRequest     bool
 	AudioUsage         bool
 	ReasoningEffort    string
@@ -154,6 +156,12 @@ type RelayInfo struct {
 	SubscriptionPlanTitle string
 	// RequestId is used for idempotent pre-consume/refund
 	RequestId string
+	// PromotionActivityKey is non-empty after one scheduled activity use has
+	// been reserved for this request.
+	PromotionActivityKey string
+	// PromotionFreeUsage marks requests whose reserved scheduled activity
+	// reduced the effective model price or discount rate to zero.
+	PromotionFreeUsage bool
 	// SubscriptionAmountTotal / SubscriptionAmountUsedAfterPreConsume are used to compute remaining in logs.
 	SubscriptionAmountTotal               int64
 	SubscriptionAmountUsedAfterPreConsume int64
@@ -177,7 +185,9 @@ type RelayInfo struct {
 	// RequestPluginRecord, which every attempt keeps.
 	requestPluginIngressRecord int
 
-	PriceData hosttypes.PriceData
+	PriceData           hosttypes.PriceData
+	TaskVideoResolution string
+	TaskResolutionPrice bool
 
 	// QuotaClamp is set (non-nil) when a quota conversion saturated at the
 	// supported single-request bound (or NaN fallback) while computing this request's charge.
@@ -1043,9 +1053,21 @@ type OriginTaskRef struct {
 type TaskRelayInfo struct {
 	Action       string
 	OriginTaskID string
+	// ImageOperation is the validated provider action for per-operation pricing.
+	ImageOperation string
 	// PublicTaskID 是提交时预生成的 task_xxxx 格式公开 ID，
 	// 供 DoResponse 在返回给客户端时使用（避免暴露上游真实 ID）。
 	PublicTaskID string
+	// UpstreamIdempotencyKey is a gateway-scoped key. It prevents callers that
+	// share one provider credential from colliding at the upstream service.
+	UpstreamIdempotencyKey string
+	// TaskSubmissionScope identifies the durable client idempotency reservation.
+	// FluxPort modal confirmations are also scoped to their editing window.
+	TaskSubmissionScope        string
+	TaskSubmissionLeaseToken   string
+	TaskSubmissionCompleted    bool
+	TaskSubmissionChannelBound bool
+	DiscardUnsentSubmission    bool
 
 	ConsumeQuota bool
 
@@ -1085,6 +1107,7 @@ func (t *TaskSubmitReq) UnmarshalJSON(data []byte) error {
 	aux := &struct {
 		Metadata json.RawMessage `json:"metadata,omitempty"`
 		Duration json.RawMessage `json:"duration,omitempty"`
+		Seconds  json.RawMessage `json:"seconds,omitempty"`
 		*Alias
 	}{
 		Alias: (*Alias)(t),
@@ -1104,6 +1127,18 @@ func (t *TaskSubmitReq) UnmarshalJSON(data []byte) error {
 				if v, err := strconv.Atoi(durationStr); err == nil {
 					t.Duration = v
 				}
+			}
+		}
+	}
+
+	if len(aux.Seconds) > 0 {
+		var secondsInt int
+		if err := common.Unmarshal(aux.Seconds, &secondsInt); err == nil {
+			t.Seconds = strconv.Itoa(secondsInt)
+		} else {
+			var secondsStr string
+			if err := common.Unmarshal(aux.Seconds, &secondsStr); err == nil {
+				t.Seconds = secondsStr
 			}
 		}
 	}
@@ -1142,17 +1177,18 @@ func (t *TaskSubmitReq) UnmarshalMetadata(v any) error {
 }
 
 type TaskInfo struct {
-	Code             int             `json:"code"`
-	TaskID           string          `json:"task_id"`
-	Status           string          `json:"status"`
-	Reason           string          `json:"reason,omitempty"`
-	Url              string          `json:"url,omitempty"`
-	RemoteUrl        string          `json:"remote_url,omitempty"`
-	Progress         string          `json:"progress,omitempty"`
-	CompletionTokens int             `json:"completion_tokens,omitempty"` // 用于按倍率计费
-	TotalTokens      int             `json:"total_tokens,omitempty"`      // 用于按倍率计费
-	UsageFacts       map[string]any  `json:"usage_facts,omitempty"`
-	PluginState      json.RawMessage `json:"plugin_state,omitempty"`
+	Code             int                `json:"code"`
+	TaskID           string             `json:"task_id"`
+	Status           string             `json:"status"`
+	Reason           string             `json:"reason,omitempty"`
+	Url              string             `json:"url,omitempty"`
+	RemoteUrl        string             `json:"remote_url,omitempty"`
+	Progress         string             `json:"progress,omitempty"`
+	CompletionTokens int                `json:"completion_tokens,omitempty"` // 用于按倍率计费
+	TotalTokens      int                `json:"total_tokens,omitempty"`      // 用于按倍率计费
+	BillingRatios    map[string]float64 `json:"billing_ratios,omitempty"`
+	UsageFacts       map[string]any     `json:"usage_facts,omitempty"`
+	PluginState      json.RawMessage    `json:"plugin_state,omitempty"`
 }
 
 func FailTaskInfo(reason string) *TaskInfo {

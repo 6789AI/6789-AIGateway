@@ -6,6 +6,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 )
 
 var filterEvalOrder = []dto.ChannelFilterKind{
@@ -76,7 +77,7 @@ func filtersByKind(filters []dto.ChannelFilter, kind dto.ChannelFilterKind) []dt
 
 func candidatePassesKindFilters(ch *Channel, exists bool, modelName string, kind dto.ChannelFilterKind, filters []dto.ChannelFilter) bool {
 	if kind == dto.FilterRequestPath && !exists {
-		return true
+		return !slices.ContainsFunc(filters, requiresAsyncChannel)
 	}
 	if !exists || ch == nil {
 		return false
@@ -89,11 +90,21 @@ func candidatePassesKindFilters(ch *Channel, exists bool, modelName string, kind
 	return true
 }
 
+func requiresAsyncChannel(filter dto.ChannelFilter) bool {
+	return filter.Kind == dto.FilterRequestPath && (filter.RequestPath == relayconstant.AsyncImageGenerationSelectionPath || constant.IsTripo3DPath(filter.RequestPath))
+}
+
 func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilter) bool {
 	switch filter.Kind {
 	case dto.FilterRequestPath:
 		if filter.RequestPath == "" {
 			return true
+		}
+		if filter.RequestPath == relayconstant.AsyncImageGenerationSelectionPath {
+			return ChannelSupportsAsyncImage(ch, modelName)
+		}
+		if constant.IsTripo3DPath(filter.RequestPath) {
+			return ChannelSupportsTripo3D(ch, filter.RequestPath, modelName)
 		}
 		if !constant.IsAdvancedCustomChannel(ch.Type) {
 			return true
@@ -102,7 +113,7 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 		return config != nil && config.SupportsPathForModel(filter.RequestPath, modelName)
 	case dto.FilterTaskPluginIdentity:
 		if filter.TaskPluginKey == "" {
-			return ch.Type != constant.ChannelTypeTaskPlugin || providerChannelServes(ch, filter.RequestPath, modelName)
+			return ch.Type != constant.ChannelTypeTaskPlugin || channelServesImageTask(ch, filter.RequestPath, modelName) || providerChannelServes(ch, filter.RequestPath, modelName)
 		}
 		if ch.Type == constant.ChannelTypeTaskPlugin || ch.Type == constant.ChannelTypeNewAPI {
 			// A New API channel serves every plugin it is extended with; the
@@ -110,13 +121,13 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 			setting := ch.GetSetting()
 			return setting.BindsTaskPlugin(filter.TaskPluginKey) || slices.ContainsFunc(filter.TaskPluginKeys, setting.BindsTaskPlugin)
 		}
-		return slices.Contains(filter.TaskPluginChannelTypes, ch.Type)
+		return ch.LegacyFluxPortVideoBinding(filter.TaskPluginKey) || slices.ContainsFunc(filter.TaskPluginKeys, ch.LegacyFluxPortVideoBinding) || slices.Contains(filter.TaskPluginChannelTypes, ch.Type)
 	case dto.FilterTaskPluginEndpoint:
-		pluginChannel := slices.Contains(filter.TaskPluginChannelTypes, ch.Type)
+		pluginChannel := slices.ContainsFunc(filter.TaskPluginKeys, ch.LegacyFluxPortVideoBinding) || slices.Contains(filter.TaskPluginChannelTypes, ch.Type)
 		if ch.Type == constant.ChannelTypeTaskPlugin || ch.Type == constant.ChannelTypeNewAPI {
 			pluginChannel = slices.ContainsFunc(filter.TaskPluginKeys, ch.GetSetting().BindsTaskPlugin)
 		}
-		relayChannel := ch.Type != constant.ChannelTypeTaskPlugin || providerChannelServes(ch, filter.RequestPath, modelName)
+		relayChannel := ch.Type != constant.ChannelTypeTaskPlugin || channelServesImageTask(ch, filter.RequestPath, modelName) || providerChannelServes(ch, filter.RequestPath, modelName)
 		if filter.TaskPluginRelayOnly {
 			return relayChannel && !pluginChannel
 		}
@@ -146,6 +157,19 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 	default:
 		return true
 	}
+}
+
+func channelServesImageTask(ch *Channel, path, modelName string) bool {
+	switch {
+	case path == relayconstant.AsyncImageGenerationSelectionPath:
+		return ChannelSupportsAsyncImage(ch, modelName)
+	case constant.IsTripo3DPath(path):
+		return ChannelSupportsTripo3D(ch, path, modelName)
+	case path == "/v1/images/generations" && ch.GetSetting().TaskPluginKey == constant.TaskPlatformFluxPort:
+		// The native Midjourney operation has no asynchronous flag.
+		return ChannelSupportsAsyncImage(ch, modelName)
+	}
+	return false
 }
 
 // providerChannelServes reports a task plugin channel whose plugin relays

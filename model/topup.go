@@ -170,23 +170,75 @@ func UpdatePendingTopUpStatus(tradeNo string, expectedPaymentProvider string, ta
 	})
 }
 
-// RechargeEpay 原子完成易支付订单：订单行锁、状态校验、成功更新与用户额度增加
-// 在同一个事务内完成，因此同一订单的并发/重复回调（包括多实例部署下）最多充值一次。
-// alreadyDone=true 表示订单此前已完成，本次为幂等重复回调。
-// 进程内的 LockOrder 只是优化，正确性由本函数的数据库行锁保证。
-func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (alreadyDone bool, err error) {
+// topUpQuota returns the exact quota credited for a completed order. Stripe
+// stores the converted money value, while the other gateways store the
+// requested quota amount and convert it with QuotaPerUnit.
+func topUpQuota(topUp *TopUp) (int, error) {
+	if topUp == nil {
+		return 0, errors.New("充值订单为空")
+	}
+	var quotaDecimal decimal.Decimal
+	if topUp.PaymentProvider == PaymentProviderCreem {
+		quotaDecimal = decimal.NewFromInt(topUp.Amount)
+	} else if topUp.PaymentProvider == PaymentProviderStripe {
+		quotaDecimal = decimal.NewFromFloat(topUp.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+	} else {
+		quotaDecimal = decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+	}
+	quota, err := common.WalletQuotaFromDecimalStrict(quotaDecimal)
+	if err != nil || quota <= 0 {
+		return 0, ErrInvalidTopUpQuota
+	}
+	return quota, nil
+}
+
+// markTopUpSuccessTx performs a compare-and-swap status transition. SQLite
+// does not support row-level FOR UPDATE locks, so the status predicate is also
+// required to prevent duplicate credits when callbacks arrive on two nodes.
+func markTopUpSuccessTx(tx *gorm.DB, topUp *TopUp, paymentMethod string) (bool, error) {
+	if tx == nil || topUp == nil || topUp.Id <= 0 {
+		return false, errors.New("充值订单为空")
+	}
+	completeTime := common.GetTimestamp()
+	updates := map[string]any{
+		"complete_time": completeTime,
+		"status":        common.TopUpStatusSuccess,
+	}
+	if paymentMethod != "" {
+		updates["payment_method"] = paymentMethod
+	}
+	result := tx.Model(&TopUp{}).
+		Where("id = ? AND status = ?", topUp.Id, common.TopUpStatusPending).
+		Updates(updates)
+	if result.Error != nil {
+		return false, result.Error
+	}
+	if result.RowsAffected == 0 {
+		return false, nil
+	}
+	topUp.CompleteTime = completeTime
+	topUp.Status = common.TopUpStatusSuccess
+	if paymentMethod != "" {
+		topUp.PaymentMethod = paymentMethod
+	}
+	return true, nil
+}
+
+// CompleteEpayTopUp atomically completes an Epay order, credits the user and
+// issues the referral reward. A repeated callback for an already successful
+// order is treated as an idempotent no-op.
+func CompleteEpayTopUp(tradeNo string, actualPaymentMethod string) (*TopUp, int, error) {
 	if tradeNo == "" {
-		return false, errors.New("payment order number not provided")
+		return nil, 0, errors.New("未提供支付单号")
 	}
 
 	refCol := "`trade_no`"
 	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 		refCol = `"trade_no"`
 	}
-
-	var quotaToAdd int
 	topUp := &TopUp{}
-	err = DB.Transaction(func(tx *gorm.DB) error {
+	quotaToAdd := 0
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
 			return ErrTopUpNotFound
 		}
@@ -194,40 +246,49 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (
 			return ErrPaymentMethodMismatch
 		}
 		if topUp.Status == common.TopUpStatusSuccess {
-			alreadyDone = true
 			return nil
 		}
 		if topUp.Status != common.TopUpStatusPending {
 			return ErrTopUpStatusInvalid
 		}
-		if actualPaymentMethod != "" && topUp.PaymentMethod != actualPaymentMethod {
-			topUp.PaymentMethod = actualPaymentMethod
-		}
-		var quotaErr error
-		quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
-		if quotaErr != nil || quotaToAdd <= 0 {
-			return ErrInvalidTopUpQuota
-		}
-		topUp.CompleteTime = common.GetTimestamp()
-		topUp.Status = common.TopUpStatusSuccess
-		if err := tx.Save(topUp).Error; err != nil {
+		quota, err := topUpQuota(topUp)
+		if err != nil {
 			return err
 		}
-		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
+		quotaToAdd = quota
+		marked, err := markTopUpSuccessTx(tx, topUp, actualPaymentMethod)
+		if err != nil {
+			return err
+		}
+		if !marked {
+			quotaToAdd = 0
+			return nil
+		}
+		if err := creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil); err != nil {
+			return err
+		}
+		_, err = grantAffiliateRewardTx(tx, topUp.UserId, AffiliateRewardSourcePayment, topUp.TradeNo, quotaToAdd)
+		return err
 	})
 	if err != nil {
-		if !errors.Is(err, ErrTopUpNotFound) && !errors.Is(err, ErrPaymentMethodMismatch) && !errors.Is(err, ErrTopUpStatusInvalid) {
-			common.SysError(common.LogText("epay topup failed: %s", err.Error()))
-		}
-		return false, err
-	}
-	if alreadyDone {
-		return true, nil
+		return nil, 0, err
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("epay topup"))
+	return topUp, quotaToAdd, nil
+}
 
+// RechargeEpay 原子完成易支付订单：订单行锁、状态校验、成功更新与用户额度增加
+// 在同一个事务内完成，因此同一订单的并发/重复回调（包括多实例部署下）最多充值一次。
+// alreadyDone=true 表示订单此前已完成，本次为幂等重复回调。
+// 进程内的 LockOrder 只是优化，正确性由本函数的数据库行锁保证。
+func RechargeEpay(tradeNo string, actualPaymentMethod string, callerIp string) (alreadyDone bool, err error) {
+	topUp, quotaToAdd, err := CompleteEpayTopUp(tradeNo, actualPaymentMethod)
+	if err != nil {
+		return false, err
+	}
+	if quotaToAdd == 0 {
+		return true, nil
+	}
 	common.SysLog(common.LogText("Epay top-up succeeded trade_no=%s user_id=%d quota_to_add=%d money=%.2f", topUp.TradeNo, topUp.UserId, quotaToAdd, topUp.Money))
 	RecordTopupLog(topUp.UserId, common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", topUp.Money)}), callerIp, topUp.PaymentMethod, PaymentProviderEpay)
 	return false, nil
@@ -256,31 +317,36 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 			return ErrPaymentMethodMismatch
 		}
 
-		if topUp.Status != common.TopUpStatusPending {
-			return errors.New("invalid top-up order status")
+		if topUp.Status == common.TopUpStatusSuccess {
+			return nil
 		}
-
-		topUp.CompleteTime = common.GetTimestamp()
-		topUp.Status = common.TopUpStatusSuccess
-		err = tx.Save(topUp).Error
+		if topUp.Status != common.TopUpStatusPending {
+			return ErrTopUpStatusInvalid
+		}
+		marked, err := markTopUpSuccessTx(tx, topUp, "")
+		if err != nil || !marked {
+			return err
+		}
+		quota, err = topUpQuota(topUp)
 		if err != nil {
 			return err
 		}
 
-		quota, err = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromFloat(topUp.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
-		if err != nil || quota <= 0 {
-			return ErrInvalidTopUpQuota
-		}
-		return creditTopUpQuota(tx, topUp.UserId, quota, map[string]any{
+		if err := creditTopUpQuota(tx, topUp.UserId, quota, map[string]any{
 			"stripe_customer": customerId,
-		})
+		}); err != nil {
+			return err
+		}
+		_, err = grantAffiliateRewardTx(tx, topUp.UserId, AffiliateRewardSourcePayment, topUp.TradeNo, quota)
+		return err
 	})
 
 	if err != nil {
 		common.SysError(common.LogText("topup failed: %s", err.Error()))
 		return errors.New("top-up failed")
+	}
+	if quota == 0 {
+		return nil
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quota, common.LogText("stripe topup"))
 
@@ -446,10 +512,18 @@ func SearchAllTopUps(keyword string, pageInfo *common.PageInfo) (topups []*TopUp
 	return topups, total, nil
 }
 
-// ManualCompleteTopUp 管理员手动完成订单并给用户充值
-func ManualCompleteTopUp(tradeNo string, callerIp string) error {
+type ManualTopUpCompletionResult struct {
+	Completed              bool `json:"completed"`
+	CreditedQuota          int  `json:"credited_quota"`
+	AffiliateRebateGranted bool `json:"affiliate_rebate_granted"`
+	AffiliateRebateQuota   int  `json:"affiliate_rebate_quota"`
+}
+
+// ManualCompleteTopUp 管理员手动完成订单并给用户充值。
+func ManualCompleteTopUp(tradeNo string, callerIp string, grantAffiliateRebate bool) (ManualTopUpCompletionResult, error) {
+	completion := ManualTopUpCompletionResult{}
 	if tradeNo == "" {
-		return common.NewMessage("Order number not provided")
+		return completion, common.NewMessage("Order number not provided")
 	}
 
 	refCol := "`trade_no`"
@@ -478,33 +552,35 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 			return common.NewMessage("Order is not pending payment and cannot be completed")
 		}
 
-		// 计算应充值额度：
-		// - Stripe 订单：Money 代表经分组倍率换算后的美元数量，直接 * QuotaPerUnit
-		// - 其他订单（如易支付）：Amount 为美元数量，* QuotaPerUnit
-		var quotaErr error
-		if topUp.PaymentProvider == PaymentProviderStripe {
-			quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
-				decimal.NewFromFloat(topUp.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-			)
-		} else {
-			quotaToAdd, quotaErr = common.WalletQuotaFromDecimalStrict(
-				decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-			)
-		}
-		if quotaErr != nil || quotaToAdd <= 0 {
-			return ErrInvalidTopUpQuota
+		var err error
+		quotaToAdd, err = topUpQuota(topUp)
+		if err != nil {
+			return err
 		}
 
 		// 标记完成
-		topUp.CompleteTime = common.GetTimestamp()
-		topUp.Status = common.TopUpStatusSuccess
-		if err := tx.Save(topUp).Error; err != nil {
+		marked, err := markTopUpSuccessTx(tx, topUp, "")
+		if err != nil {
 			return err
 		}
+		if !marked {
+			quotaToAdd = 0
+			return nil
+		}
+		completion.Completed = true
+		completion.CreditedQuota = quotaToAdd
 
 		// 增加用户额度（立即写库，保持一致性）
 		if err := creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil); err != nil {
 			return err
+		}
+		if grantAffiliateRebate {
+			rewardQuota, err := grantAffiliateRewardTx(tx, topUp.UserId, AffiliateRewardSourcePayment, topUp.TradeNo, quotaToAdd)
+			if err != nil {
+				return err
+			}
+			completion.AffiliateRebateQuota = rewardQuota
+			completion.AffiliateRebateGranted = rewardQuota > 0
 		}
 
 		userId = topUp.UserId
@@ -514,13 +590,18 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 	})
 
 	if err != nil {
-		return err
+		return completion, err
+	}
+
+	// 已完成订单是幂等空操作，不应使用默认 userId=0 写出误导性的补单日志。
+	if !completion.Completed {
+		return completion, nil
 	}
 
 	// 事务外记录日志，避免阻塞
 	syncCreditUserQuotaCache(userId, quotaToAdd, common.LogText("manual topup"))
 	RecordTopupLog(userId, common.NewMessage("Administrator completed the order, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", payMoney)}), callerIp, paymentMethod, "admin")
-	return nil
+	return completion, nil
 }
 func RechargeCreem(referenceId string, customerEmail string, customerName string, callerIp string) (err error) {
 	if referenceId == "" {
@@ -545,21 +626,19 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 			return ErrPaymentMethodMismatch
 		}
 
-		if topUp.Status != common.TopUpStatusPending {
-			return errors.New("invalid top-up order status")
+		if topUp.Status == common.TopUpStatusSuccess {
+			return nil
 		}
-
-		topUp.CompleteTime = common.GetTimestamp()
-		topUp.Status = common.TopUpStatusSuccess
-		err = tx.Save(topUp).Error
-		if err != nil {
+		if topUp.Status != common.TopUpStatusPending {
+			return ErrTopUpStatusInvalid
+		}
+		marked, err := markTopUpSuccessTx(tx, topUp, "")
+		if err != nil || !marked {
 			return err
 		}
-
-		// Creem 直接使用 Amount 作为充值额度（整数）
-		quota, err = common.WalletQuotaFromDecimalStrict(decimal.NewFromInt(topUp.Amount))
-		if err != nil || quota <= 0 {
-			return ErrInvalidTopUpQuota
+		quota, err = topUpQuota(topUp)
+		if err != nil {
+			return err
 		}
 
 		// 构建更新字段，优先使用邮箱，如果邮箱为空则使用用户名
@@ -580,12 +659,19 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 			}
 		}
 
-		return creditTopUpQuota(tx, topUp.UserId, quota, updateFields)
+		if err := creditTopUpQuota(tx, topUp.UserId, quota, updateFields); err != nil {
+			return err
+		}
+		_, err = grantAffiliateRewardTx(tx, topUp.UserId, AffiliateRewardSourcePayment, topUp.TradeNo, quota)
+		return err
 	})
 
 	if err != nil {
 		common.SysError(common.LogText("creem topup failed: %s", err.Error()))
 		return errors.New("top-up failed")
+	}
+	if quota == 0 {
+		return nil
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quota, common.LogText("creem topup"))
 
@@ -622,23 +708,22 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 		}
 
 		if topUp.Status != common.TopUpStatusPending {
-			return errors.New("invalid top-up order status")
+			return ErrTopUpStatusInvalid
 		}
-
-		quotaToAdd, err = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
-		if err != nil || quotaToAdd <= 0 {
-			return ErrInvalidTopUpQuota
+		marked, err := markTopUpSuccessTx(tx, topUp, "")
+		if err != nil || !marked {
+			return err
 		}
-
-		topUp.CompleteTime = common.GetTimestamp()
-		topUp.Status = common.TopUpStatusSuccess
-		if err := tx.Save(topUp).Error; err != nil {
+		quotaToAdd, err = topUpQuota(topUp)
+		if err != nil {
 			return err
 		}
 
-		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
+		if err := creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil); err != nil {
+			return err
+		}
+		_, err = grantAffiliateRewardTx(tx, topUp.UserId, AffiliateRewardSourcePayment, topUp.TradeNo, quotaToAdd)
+		return err
 	})
 
 	if err != nil {
@@ -682,23 +767,22 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 		}
 
 		if topUp.Status != common.TopUpStatusPending {
-			return errors.New("invalid top-up order status")
+			return ErrTopUpStatusInvalid
 		}
-
-		quotaToAdd, err = common.WalletQuotaFromDecimalStrict(
-			decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-		)
-		if err != nil || quotaToAdd <= 0 {
-			return ErrInvalidTopUpQuota
+		marked, err := markTopUpSuccessTx(tx, topUp, "")
+		if err != nil || !marked {
+			return err
 		}
-
-		topUp.CompleteTime = common.GetTimestamp()
-		topUp.Status = common.TopUpStatusSuccess
-		if err := tx.Save(topUp).Error; err != nil {
+		quotaToAdd, err = topUpQuota(topUp)
+		if err != nil {
 			return err
 		}
 
-		return creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil)
+		if err := creditTopUpQuota(tx, topUp.UserId, quotaToAdd, nil); err != nil {
+			return err
+		}
+		_, err = grantAffiliateRewardTx(tx, topUp.UserId, AffiliateRewardSourcePayment, topUp.TradeNo, quotaToAdd)
+		return err
 	})
 
 	if err != nil {

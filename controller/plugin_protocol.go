@@ -1244,6 +1244,10 @@ func respondPluginProtocolSubmissionError(c *gin.Context, taskErr *dto.TaskError
 	if taskErr != nil && taskErr.StatusCode >= 400 && taskErr.StatusCode <= 599 {
 		status = taskErr.StatusCode
 	}
+	if taskErr != nil && !taskErr.LocalError && common.IsQuotaError(taskErr.Code, taskErr.Message) {
+		respondPluginProtocolError(c, status, "upstream_error", common.UpstreamQuotaErrorMessage)
+		return
+	}
 	if requestplugin.Stopped(taskErr) {
 		// A request plugin's stop keeps its code and message, as on chat
 		// routes.

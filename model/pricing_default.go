@@ -1,8 +1,22 @@
 package model
 
 import (
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
+)
+
+const (
+	sandAIName  = "三呆科技"
+	tripo3DName = "Tripo3D"
+)
+
+// 限定模型名边界，允许命名空间和版本后缀，但排除 MAGI-20、tripod 等名称。
+var (
+	magi2ModelPattern = regexp.MustCompile(`(?:^|[/.:_-])magi[-_ ]?2(?:$|[-_./: ])`)
+	tripoModelPattern = regexp.MustCompile(`(?:^|[/.:_-])tripo(?:[ _-]?3d)?(?:$|[-_./: ])`)
+	iconVariantSuffix = regexp.MustCompile(`\.(?:color|avatar)(?:\..*)?$`)
 )
 
 // 简化的供应商映射规则
@@ -39,6 +53,14 @@ var defaultVendorRules = map[string]string{
 	"vidu":     "Vidu",
 }
 
+// Prefer a more specific model family when several patterns match.
+var defaultVendorPatterns = slices.SortedFunc(maps.Keys(defaultVendorRules), func(a, b string) int {
+	if len(a) != len(b) {
+		return len(b) - len(a)
+	}
+	return strings.Compare(a, b)
+})
+
 // 供应商默认图标映射
 var defaultVendorIcons = map[string]string{
 	"OpenAI":     "OpenAI",
@@ -67,50 +89,109 @@ var defaultVendorIcons = map[string]string{
 	"微软":         "AzureAI",
 	"Microsoft":  "AzureAI",
 	"Azure":      "AzureAI",
+	sandAIName:   "SandAI",
+	tripo3DName:  "Tripo3D",
+	"Muse":       "Muse",
+	"Sub2API":    "Sub2API",
+}
+
+func pricingVendorAlias(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case sandAIName, "三呆", "sand.ai", "sandai", "sand ai", "sand-ai":
+		return sandAIName
+	case "tripo", "tripo3d", "tripo 3d", "tripo-3d", "tripo_3d":
+		return tripo3DName
+	}
+	return ""
+}
+
+// 未绑定供应商时，只接受模型编辑页的内置图标，再按模型名识别。
+func defaultPricingVendorName(modelName string, existing *Model) string {
+	if existing != nil {
+		icon := strings.ToLower(strings.TrimSpace(existing.Icon))
+		switch icon {
+		case "muse":
+			return "Muse"
+		case "sub2api":
+			return "Sub2API"
+		}
+		if name := pricingVendorAlias(iconVariantSuffix.ReplaceAllString(icon, "")); name != "" {
+			return name
+		}
+	}
+	modelLower := strings.ToLower(strings.TrimSpace(modelName))
+	if magi2ModelPattern.MatchString(modelLower) {
+		return sandAIName
+	}
+	// Tripo3D 含有 o3，必须先于 OpenAI 的子串规则匹配。
+	if tripoModelPattern.MatchString(modelLower) {
+		return tripo3DName
+	}
+	for _, pattern := range defaultVendorPatterns {
+		if strings.Contains(modelLower, pattern) {
+			return defaultVendorRules[pattern]
+		}
+	}
+	return ""
+}
+
+// 仅在定价快照中补齐图标。优先复用标准名称，其次选择 ID 最小的别名。
+func resolvePricingVendorAliases(vendorMap map[int]*Vendor) map[string]int {
+	ids := make(map[string]int)
+	for id, vendor := range vendorMap {
+		name := pricingVendorAlias(vendor.Name)
+		if name == "" {
+			continue
+		}
+		current := ids[name]
+		if current == 0 || vendor.Name == name || (id < current && vendorMap[current].Name != name) {
+			ids[name] = id
+		}
+		if strings.TrimSpace(vendor.Icon) == "" {
+			snapshot := *vendor
+			snapshot.Icon = getDefaultVendorIcon(name)
+			vendorMap[id] = &snapshot
+		}
+	}
+	return ids
 }
 
 // initDefaultVendorMapping 简化的默认供应商映射
 func initDefaultVendorMapping(metaMap map[string]*Model, vendorMap map[int]*Vendor, enableAbilities []AbilityWithChannel) {
-	patterns := make([]string, 0, len(defaultVendorRules))
-	for pattern := range defaultVendorRules {
-		patterns = append(patterns, pattern)
-	}
-	slices.SortFunc(patterns, func(a, b string) int {
-		if len(a) != len(b) {
-			return len(b) - len(a)
-		}
-		return strings.Compare(a, b)
-	})
+	vendorIDs := resolvePricingVendorAliases(vendorMap)
 	for _, ability := range enableAbilities {
 		modelName := ability.Model
-		if _, exists := metaMap[modelName]; exists {
+		existing := metaMap[modelName]
+		if existing != nil && (existing.VendorID != 0 || existing.Status != 1) {
 			continue
 		}
 
-		// 匹配供应商
-		vendorID := 0
-		modelLower := strings.ToLower(modelName)
-		for _, pattern := range patterns {
-			vendorName := defaultVendorRules[pattern]
-			if strings.Contains(modelLower, pattern) {
-				vendorID = getDisplayVendor(vendorName, vendorMap)
-				break
-			}
+		vendorName := defaultPricingVendorName(modelName, existing)
+		if vendorName == "" {
+			continue
 		}
 
-		// 创建模型元数据
-		metaMap[modelName] = &Model{
-			ModelName: modelName,
-			VendorID:  vendorID,
-			Status:    1,
-			NameRule:  NameRuleExact,
+		meta := Model{ModelName: modelName, Status: 1, NameRule: NameRuleExact}
+		if existing != nil {
+			// 多个模型可共用同一匹配规则，只为当前模型补齐厂商。
+			meta = *existing
 		}
+		meta.VendorID = vendorIDs[vendorName]
+		if meta.VendorID == 0 {
+			meta.VendorID = getDisplayVendor(vendorName, vendorMap)
+			vendorIDs[vendorName] = meta.VendorID
+		}
+		metaMap[modelName] = &meta
 	}
 }
 
 // Default vendor entries are presentation data. Reading pricing must never
 // recreate a deleted/merged database record.
 var defaultVendorDisplayIDs = map[string]int{
+	sandAIName:   -1024,
+	tripo3DName:  -1025,
+	"Muse":       -1026,
+	"Sub2API":    -1027,
 	"360":        -1001,
 	"Anthropic":  -1002,
 	"Cloudflare": -1003,

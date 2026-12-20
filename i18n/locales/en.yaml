@@ -99,3 +99,5 @@ channel.upstream_update_failed_channels: "Failed channel IDs (showing {{.Shown}}
 channel.upstream_update_more_omitted: " ({{.Count}} more omitted)"
 
 channel.notify_scheduled_subject: "Channel \"{{.Name}}\" (#{{.Id}}) plugin notification"
+
+user.affiliate_lookup_ambiguous: "Multiple users matched. Use id:, email:, or aff: to specify the lookup type."

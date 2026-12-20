@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -25,7 +26,11 @@ import (
 // 实际扣费已由 BillingSession（PreConsumeBilling + SettleBilling）完成。
 func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model.Task) {
 	tokenName := c.GetString("token_name")
-	logContent := []*common.Message{common.NewMessage("Action {{action}}", map[string]any{"action": info.Action})}
+	action := info.Action
+	if info.TaskRelayInfo != nil && info.ImageOperation != "" {
+		action = info.ImageOperation
+	}
+	logContent := []*common.Message{common.NewMessage("Action {{action}}", map[string]any{"action": action})}
 	// 支持任务仅按次计费
 	if common.StringsContains(constant.TaskPricePatches, info.OriginModelName) {
 		logContent = append(logContent, common.NewMessage("Billed per request"))
@@ -54,6 +59,10 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 		other.SetPublic("task_sync", true)
 	}
 	other.SetPublic("model_price", info.PriceData.ModelPrice)
+	if info.TaskResolutionPrice {
+		other.SetPublic("video_resolution", info.TaskVideoResolution)
+		other.SetPublic("resolution_price", true)
+	}
 	if info.PriceData.ModelRatio > 0 {
 		other.SetPublic("model_ratio", info.PriceData.ModelRatio)
 	}
@@ -65,6 +74,7 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 		other.SetPublic("is_model_mapped", true)
 		other.SetPublic("upstream_model_name", info.UpstreamModelName)
 	}
+	appendBillingInfo(info, other)
 	if snap := info.TieredBillingSnapshot; snap != nil {
 		other.SetPublic("billing_mode", "tiered_expr")
 		other.SetPublic("expr_b64", base64.StdEncoding.EncodeToString([]byte(snap.ExprString)))
@@ -130,13 +140,14 @@ func taskAdjustFunding(task *model.Task, delta int) error {
 
 // taskAdjustTokenQuota 调整任务的令牌额度，delta > 0 表示扣费，delta < 0 表示退还。
 // 需要通过 resolveTokenKey 运行时获取 key（不从 PrivateData 中读取）。
-func taskAdjustTokenQuota(ctx context.Context, task *model.Task, delta int) {
+// 令牌调整失败必须返回给账务流程，不能只记录日志后继续清除任务额度。
+func taskAdjustTokenQuota(ctx context.Context, task *model.Task, delta int) error {
 	if task.PrivateData.TokenId <= 0 || delta == 0 {
-		return
+		return nil
 	}
 	tokenKey := resolveTokenKey(ctx, task.PrivateData.TokenId, task.TaskID)
 	if tokenKey == "" {
-		return
+		return fmt.Errorf("token not found or key missing (tokenId=%d)", task.PrivateData.TokenId)
 	}
 	var err error
 	if delta > 0 {
@@ -146,7 +157,9 @@ func taskAdjustTokenQuota(ctx context.Context, task *model.Task, delta int) {
 	}
 	if err != nil {
 		logger.LogWarn(ctx, common.LogText("failed to adjust token quota (delta=%d, task=%s): %s", delta, task.TaskID, err.Error()))
+		return err
 	}
+	return nil
 }
 
 // taskBillingOther 从 task 的 BillingContext 构建日志 Other 字段。
@@ -154,8 +167,15 @@ func taskBillingOther(task *model.Task) *model.LogOther {
 	other := model.NewLogOther()
 	// 前端列表按 is_task 选择任务档位渲染分支,缺失会把差额/退款日志误判成普通 relay 动态计费
 	other.SetPublic("is_task", true)
+	if task.PrivateData.PromotionFreeUsage {
+		other.SetPublic("promotion_free_usage", true)
+	}
 	if bc := task.PrivateData.BillingContext; bc != nil {
 		other.SetPublic("model_price", bc.ModelPrice)
+		if bc.ResolutionPrice {
+			other.SetPublic("video_resolution", bc.VideoResolution)
+			other.SetPublic("resolution_price", true)
+		}
 		if bc.ModelRatio > 0 {
 			other.SetPublic("model_ratio", bc.ModelRatio)
 		}
@@ -244,14 +264,53 @@ func appendTaskLogInfo(task *model.Task, other *model.LogOther) {
 }
 
 func taskBillingContextPriceData(bc *model.TaskBillingContext) *types.PriceData {
-	if bc == nil || len(bc.OtherRatios) == 0 {
+	if bc == nil {
+		return nil
+	}
+	ratios := taskBillingRatiosForContext(bc, bc.OtherRatios)
+	if len(ratios) == 0 {
 		return nil
 	}
 	priceData := &types.PriceData{}
-	if !priceData.ReplaceOtherRatios(bc.OtherRatios) {
+	if !priceData.ReplaceOtherRatios(ratios) {
 		return nil
 	}
 	return priceData
+}
+
+func taskBillingRatiosForContext(bc *model.TaskBillingContext, ratios map[string]float64) map[string]float64 {
+	if len(ratios) == 0 || bc == nil {
+		return ratios
+	}
+	if bc.ApplyBillingRatios != nil && !*bc.ApplyBillingRatios {
+		return nil
+	}
+	if !bc.PerCallBilling {
+		return ratios
+	}
+	multiplyDuration := bc.MultiplyByDuration == nil || *bc.MultiplyByDuration
+	return billing_setting.FilterTaskBillingRatios(ratios, multiplyDuration, bc.ResolutionPrice)
+}
+
+// MergeTaskBillingRatios merges upstream-observed task ratios into the
+// submission-time billing snapshot while preserving its billing policy.
+func MergeTaskBillingRatios(task *model.Task, ratios map[string]float64) {
+	if task == nil || task.PrivateData.BillingContext == nil {
+		return
+	}
+	billingContext := task.PrivateData.BillingContext
+	billingRatios := taskBillingRatiosForContext(billingContext, ratios)
+	if len(billingRatios) == 0 {
+		return
+	}
+	priceData := taskBillingContextPriceData(billingContext)
+	if priceData == nil {
+		priceData = &types.PriceData{}
+	}
+	for name, ratio := range billingRatios {
+		priceData.AddOtherRatio(name, ratio)
+	}
+	billingContext.OtherRatios = priceData.OtherRatios()
 }
 
 // taskModelName 从 BillingContext 或 Properties 中获取模型名称。
@@ -266,6 +325,11 @@ func taskModelName(task *model.Task) string {
 // 当异步任务失败时，退还资金与令牌额度，并回减用户和渠道用量。
 // 返回资金来源是否已成功退还；失败时保留 quota，供显式重试或人工对账。
 func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool {
+	if !refundTaskPromotionUse(ctx, task) {
+		// Keep the quota marker pending so a later reconciliation can retry both
+		// the activity refund and the funding refund without losing accounting.
+		return false
+	}
 	quota := task.Quota
 	if quota == 0 {
 		return true
@@ -277,10 +341,28 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 		return false
 	}
 
-	// 2. 退还令牌额度
-	taskAdjustTokenQuota(ctx, task, -quota)
+	// 2. 退还令牌额度。资金已经调整时，令牌失败必须补偿资金并保留
+	// task quota，避免下一次重试重复退款。
+	if err := taskAdjustTokenQuota(ctx, task, -quota); err != nil {
+		if rollbackErr := taskAdjustFunding(task, quota); rollbackErr != nil {
+			logger.LogError(ctx, common.LogText("task %s token refund and funding rollback failed: token=%v funding=%v", task.TaskID, err, rollbackErr))
+		}
+		return false
+	}
 
-	// 3. 回减预扣时累计的用户和渠道用量，请求次数保持不变
+	// 3. 先清除持久化标记，确保后续重试不会再次退款。回写失败时同时
+	// 补偿令牌和资金，保留原额度供后续重试或人工对账。
+	task.Quota = 0
+	if err := task.UpdateQuota(); err != nil {
+		task.Quota = quota
+		rollbackTokenErr := taskAdjustTokenQuota(ctx, task, quota)
+		rollbackFundingErr := taskAdjustFunding(task, quota)
+		logger.LogError(ctx, common.LogText("task %s refund persistence failed: persist=%v token=%v funding=%v", task.TaskID, err, rollbackTokenErr, rollbackFundingErr))
+		return false
+	}
+
+	// The submit log counted the reservation as cumulative usage. Keep the
+	// user/channel totals aligned with the actual net charge after refund.
 	model.UpdateUserUsedQuota(task.UserId, -quota)
 	model.UpdateChannelUsedQuota(task.ChannelId, -quota)
 
@@ -298,13 +380,6 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 		Group:     task.Group,
 		Other:     other,
 	})
-
-	// 5. 资金退款完成后再清除持久化标记。
-	// 回写失败必须显式告警，避免漏掉潜在的重复退款风险。
-	task.Quota = 0
-	if err := task.UpdateQuota(); err != nil {
-		logger.LogError(ctx, common.LogText("refund succeeded but clearing the task quota failed, task %s: %s", task.TaskID, err.Error()))
-	}
 	return true
 }
 
@@ -313,8 +388,14 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 // reason 写入日志内容（例如按 token 重算或 adaptor 调整）。
 // clamps 可选：若计算 actualQuota 时发生额度饱和，将其记入日志 admin_info（仅管理员可见）。
 func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int, reason *common.Message, clamps ...*common.QuotaClamp) {
+	if err := recalculateTaskQuota(ctx, task, actualQuota, reason, clamps...); err != nil {
+		logger.LogError(ctx, common.LogText("task %s settlement incomplete: %s", task.TaskID, err.Error()))
+	}
+}
+
+func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int, reason *common.Message, clamps ...*common.QuotaClamp) error {
 	if actualQuota < 0 {
-		return
+		return nil
 	}
 	preConsumedQuota := task.Quota
 	quotaDelta := actualQuota - preConsumedQuota
@@ -322,7 +403,7 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	if quotaDelta == 0 {
 		logger.LogInfo(ctx, common.LogText("task %s pre-consumed quota matches the actual quota (%s, %s)",
 			task.TaskID, logger.LogQuota(actualQuota), reason.Error()))
-		return
+		return nil
 	}
 
 	logger.LogInfo(ctx, common.LogText("task %s settles the difference: delta=%s (actual %s, pre-consumed %s, %s)",
@@ -336,15 +417,24 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	// 调整资金来源
 	if err := taskAdjustFunding(task, quotaDelta); err != nil {
 		logger.LogError(ctx, common.LogText("failed to adjust funding for the difference, task %s: %s", task.TaskID, err.Error()))
-		return
+		return err
 	}
 
 	// 调整令牌额度
-	taskAdjustTokenQuota(ctx, task, quotaDelta)
+	if err := taskAdjustTokenQuota(ctx, task, quotaDelta); err != nil {
+		if rollbackErr := taskAdjustFunding(task, -quotaDelta); rollbackErr != nil {
+			logger.LogError(ctx, common.LogText("task %s token adjustment and funding rollback failed: token=%v funding=%v", task.TaskID, err, rollbackErr))
+		}
+		return err
+	}
 
 	task.Quota = actualQuota
 	if err := task.UpdateQuota(); err != nil {
-		logger.LogError(ctx, common.LogText("failed to write back the settled task quota, task %s: %s", task.TaskID, err.Error()))
+		task.Quota = preConsumedQuota
+		rollbackTokenErr := taskAdjustTokenQuota(ctx, task, -quotaDelta)
+		rollbackFundingErr := taskAdjustFunding(task, -quotaDelta)
+		logger.LogError(ctx, common.LogText("task %s settlement persistence failed: persist=%v token=%v funding=%v", task.TaskID, err, rollbackTokenErr, rollbackFundingErr))
+		return err
 	}
 
 	// 提交阶段已经累计过一次请求；结算阶段只调整最终用量。
@@ -379,6 +469,7 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		Other:     other,
 		NodeName:  task.PrivateData.NodeName,
 	})
+	return nil
 }
 
 // RecalculateTaskQuotaByTokens 根据实际 token 消耗重新计费（异步差额结算）。
@@ -390,34 +481,41 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 	}
 
 	modelName := taskModelName(task)
+	var modelRatio, finalGroupRatio float64
+	if billingContext := task.PrivateData.BillingContext; billingContext != nil && billingContext.Version >= model.TaskBillingContextVersion {
+		if billingContext.GroupRatio == 0 {
+			RecalculateTaskQuota(ctx, task, 0, common.NewMessage("Adjusted by the channel adaptor"))
+			return true
+		}
+		modelRatio = billingContext.ModelRatio
+		finalGroupRatio = billingContext.GroupRatio
+	} else {
+		var hasRatioSetting bool
+		modelRatio, hasRatioSetting, _ = ratio_setting.GetModelRatio(modelName)
+		if !hasRatioSetting {
+			return false
+		}
 
-	// 获取模型价格和倍率
-	modelRatio, hasRatioSetting, _ := ratio_setting.GetModelRatio(modelName)
-	// 只有配置了倍率(非固定价格)时才按 token 重新计费
-	if !hasRatioSetting || modelRatio <= 0 {
-		return false
-	}
+		group := task.Group
+		userGroup := ""
+		user, userErr := model.GetUserById(task.UserId, false)
+		if userErr == nil {
+			userGroup = user.Group
+			if group == "" {
+				group = userGroup
+			}
+		}
+		if group == "" {
+			return false
+		}
 
-	// 获取用户和组的倍率信息
-	group := task.Group
-	if group == "" {
-		user, err := model.GetUserById(task.UserId, false)
-		if err == nil {
-			group = user.Group
+		finalGroupRatio = ratio_setting.GetGroupRatio(group)
+		if specialRatio, ok := ratio_setting.GetGroupGroupRatio(userGroup, group); ok {
+			finalGroupRatio = specialRatio
 		}
 	}
-	if group == "" {
+	if modelRatio <= 0 || finalGroupRatio <= 0 {
 		return false
-	}
-
-	groupRatio := ratio_setting.GetGroupRatio(group)
-	userGroupRatio, hasUserGroupRatio := ratio_setting.GetGroupGroupRatio(group, group)
-
-	var finalGroupRatio float64
-	if hasUserGroupRatio {
-		finalGroupRatio = userGroupRatio
-	} else {
-		finalGroupRatio = groupRatio
 	}
 
 	// 计算 OtherRatios 乘积（视频折扣、时长等）

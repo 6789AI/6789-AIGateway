@@ -68,7 +68,12 @@ func modelManagementDB(t *testing.T, kind, dsn string) *gorm.DB {
 	for _, value := range restoreRatios {
 		require.NoError(t, value.restore("{}"))
 	}
-	config.UpdateConfigFromMap(config.GlobalConfig.Get("billing_setting"), map[string]string{"billing_mode": "{}", "billing_expr": "{}", "plugin_billing_expr": "{}"})
+	savedBilling, emptyBilling := make(map[string]string), make(map[string]string)
+	for _, field := range []string{"billing_mode", "billing_expr", "plugin_billing_expr", "price_schedules", "task_duration_multiplier", "video_resolution_prices"} {
+		savedBilling[field] = previousConfig["billing_setting."+field]
+		emptyBilling[field] = "{}"
+	}
+	config.UpdateConfigFromMap(config.GlobalConfig.Get("billing_setting"), emptyBilling)
 	var version string
 	query := "SELECT version()"
 	if kind == "sqlite" {
@@ -80,7 +85,7 @@ func modelManagementDB(t *testing.T, kind, dsn string) *gorm.DB {
 		for _, value := range restoreRatios {
 			require.NoError(t, value.restore(value.value))
 		}
-		config.UpdateConfigFromMap(config.GlobalConfig.Get("billing_setting"), map[string]string{"billing_mode": previousConfig["billing_setting.billing_mode"], "billing_expr": previousConfig["billing_setting.billing_expr"], "plugin_billing_expr": previousConfig[billing_setting.PluginBillingExprOption]})
+		config.UpdateConfigFromMap(config.GlobalConfig.Get("billing_setting"), savedBilling)
 		common.OptionMap = previousOptions
 		common.IsMasterNode, common.SQLitePath = previousMaster, previousSQLite
 		common.RedisEnabled, common.MemoryCacheEnabled = previousRedis, previousMemory
@@ -773,6 +778,55 @@ export function parseTaskResult() { return {}; }
 				require.NoError(t, db.Callback().Query().Remove("fail_listing_channels"))
 				assert.False(t, failed.Success, "a channel lookup failure must not look like an empty configuration")
 
+			})
+
+			t.Run("campaign_and_video_prices_share_one_edit_version", func(t *testing.T) {
+				const name = "matrix-scheduled-video"
+				const path = "/api/option/model_pricing"
+				snapshot, err := model.GetModelPricingSnapshot([]string{name})
+				require.NoError(t, err)
+				draft := model.PricingValues{
+					"ModelPrice":                   0.11,
+					"billing_setting.billing_mode": "scheduled_price",
+					"billing_setting.price_schedules": []any{map[string]any{
+						"type": "absolute", "start_at": float64(100), "end_at": float64(200),
+						"price": float64(0), "show_banner": false,
+					}},
+					"billing_setting.task_duration_multiplier": false,
+					"billing_setting.video_resolution_prices":  map[string]any{"768p": float64(0), "1080p": 0.1},
+				}
+				change := model.ModelPricingChange{ModelName: name, ExpectedVersion: snapshot.EmptyVersion, Pricing: draft}
+				response := modelManagementRequest(t, UpdateModelPricingConfig, http.MethodPatch, path, gin.H{"changes": []model.ModelPricingChange{change}}, nil)
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				loaded, err := model.GetModelPricingSnapshot([]string{name})
+				require.NoError(t, err)
+				require.Len(t, loaded.Entries, 1)
+				assert.Equal(t, draft, loaded.Entries[0].Configured)
+				assert.False(t, billing_setting.ShouldMultiplyTaskDuration(name))
+				price, ok := billing_setting.GetVideoResolutionPrice(name, "768p")
+				assert.True(t, ok)
+				assert.Zero(t, price)
+				require.Len(t, billing_setting.GetPriceSchedules(name), 1)
+
+				change.ExpectedVersion = loaded.Entries[0].Version
+				for field, invalid := range map[string]any{
+					"billing_setting.task_duration_multiplier": "false",
+					"billing_setting.video_resolution_prices":  map[string]any{"1080p": -0.1},
+					"billing_setting.price_schedules":          nil,
+				} {
+					change.Pricing = model.PricingValues{"ModelPrice": 0.15, field: invalid}
+					require.Error(t, model.UpdateModelPricing([]model.ModelPricingChange{change}))
+				}
+				change.Pricing = nil
+				require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{change}))
+				assert.ErrorIs(t, model.UpdateModelPricing([]model.ModelPricingChange{change}), model.ErrModelPricingConflict)
+				deleted, err := model.GetModelPricingSnapshot([]string{name})
+				require.NoError(t, err)
+				assert.Empty(t, deleted.Entries[0].Configured)
+				assert.Empty(t, billing_setting.GetPriceSchedules(name))
+				assert.True(t, billing_setting.ShouldMultiplyTaskDuration(name))
+				_, exists := billing_setting.GetVideoResolutionPrice(name, "768p")
+				assert.False(t, exists)
 			})
 
 			t.Run("pricing_saves_zero_switches_modes_and_rejects_stale_batches", func(t *testing.T) {

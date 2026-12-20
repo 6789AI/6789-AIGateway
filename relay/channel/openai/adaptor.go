@@ -645,6 +645,46 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 		return &requestBody, nil
 
 	default:
+		if info.RelayMode == relayconstant.RelayModeImagesGenerations && request.Model == "seedream-5.5" {
+			if request.Ratio == nil {
+				if raw, ok := request.Extra["aspect_ratio"]; ok {
+					var ratio string
+					if err := common.Unmarshal(raw, &ratio); err != nil {
+						return nil, fmt.Errorf("aspect_ratio must be a string: %w", err)
+					}
+					ratio = strings.TrimSpace(ratio)
+					if ratio != "" {
+						request.Ratio = &ratio
+					}
+				}
+			}
+			if info.ChannelMeta != nil && request.Size == "" && request.Ratio != nil {
+				baseURL, err := url.Parse(info.ChannelBaseUrl)
+				if err != nil || !strings.EqualFold(baseURL.Hostname(), "relay.hjm-mb.com") {
+					return request, nil
+				}
+				// This upstream ignores ratio for generations; size controls the aspect ratio.
+				switch strings.ToLower(strings.TrimSpace(*request.Ratio)) {
+				case "", "auto":
+				case "1:1":
+					request.Size = "2048x2048"
+				case "16:9":
+					request.Size = "2048x1152"
+				case "9:16":
+					request.Size = "1152x2048"
+				case "4:3":
+					request.Size = "2048x1536"
+				case "3:4":
+					request.Size = "1536x2048"
+				case "3:2":
+					request.Size = "1920x1280"
+				case "2:3":
+					request.Size = "1280x1920"
+				default:
+					return nil, fmt.Errorf("unsupported seedream-5.5 ratio %q for relay.hjm-mb.com", *request.Ratio)
+				}
+			}
+		}
 		return request, nil
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -115,6 +116,7 @@ func assignDisplayLogIds(logs []*Log, startIdx int) {
 func formatUserLogs(logs []*Log, startIdx int) {
 	for i := range logs {
 		logs[i].ChannelName = ""
+		logs[i].UpstreamRequestId = ""
 		logs[i].formatForViewer(logOtherVisibilityUser)
 	}
 	assignDisplayLogIds(logs, startIdx)
@@ -137,6 +139,41 @@ func FormatRootLogs(logs []*Log) {
 }
 
 func (log *Log) formatForViewer(visibility logOtherVisibility) {
+	if visibility == logOtherVisibilityUser {
+		otherMap, _ := common.StrToMap(log.Other)
+		switch log.Type {
+		case LogTypeError:
+			// 在用户查询时处理，兼容未记录标记的历史渠道错误，管理员仍可排查原文。
+			adminInfo, _ := otherMap["admin_info"].(map[string]any)
+			code, _ := otherMap["error_code"].(string)
+			local := otherMap["error_type"] == string(relaytypes.ErrorTypeNewAPIError)
+			if adminInfo["upstream_quota_error"] == true || (!local && common.IsQuotaError(code, log.Content)) {
+				log.Content = common.UpstreamQuotaErrorMessage
+				delete(otherMap, "error_code")
+				delete(otherMap, "error_type")
+			}
+		case LogTypeRefund:
+			if reason, ok := otherMap["reason"].(string); ok && common.IsQuotaError(reason) {
+				otherMap["reason"] = common.UpstreamQuotaErrorMessage
+			}
+		}
+		if stream, ok := otherMap["stream_status"].(map[string]any); ok {
+			if msg, ok := stream["end_error"].(string); ok && common.IsQuotaError(msg) {
+				stream["end_error"] = common.UpstreamQuotaErrorMessage
+			}
+			messages, _ := stream["errors"].([]any)
+			for j, value := range messages {
+				if msg, ok := value.(string); ok && common.IsQuotaError(msg) {
+					messages[j] = common.UpstreamQuotaErrorMessage
+				}
+			}
+		}
+
+		if otherMap != nil && (log.Type == LogTypeRefund || log.Type == LogTypeError || otherMap["stream_status"] != nil) {
+			log.Other = common.MapToJsonStr(otherMap)
+		}
+	}
+
 	if log.Type == LogTypeError || log.Type == LogTypeRefund {
 		log.Content = common.PublicErrorText(log.Content)
 	}

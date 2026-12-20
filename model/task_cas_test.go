@@ -62,6 +62,9 @@ func TestMain(m *testing.M) {
 		&SystemInstance{},
 		&SystemTask{},
 		&SystemTaskLock{},
+		&PromotionUsage{},
+		&PromotionReservation{},
+		&AffiliateReward{},
 		&UserAccessToken{},
 	); err != nil {
 		panic("failed to migrate: " + err.Error())
@@ -96,6 +99,9 @@ func truncateTables(t *testing.T) {
 		DB.Exec("DELETE FROM system_instances")
 		DB.Exec("DELETE FROM system_task_locks")
 		DB.Exec("DELETE FROM system_tasks")
+		DB.Exec("DELETE FROM promotion_reservations")
+		DB.Exec("DELETE FROM promotion_usages")
+		DB.Exec("DELETE FROM affiliate_rewards")
 	})
 }
 
@@ -304,6 +310,47 @@ func TestSnapshot_Roundtrip(t *testing.T) {
 // ---------------------------------------------------------------------------
 // UpdateWithStatus CAS — DB integration tests
 // ---------------------------------------------------------------------------
+
+func TestTripo3DReplayRejectsStalePoll(t *testing.T) {
+	truncateTables(t)
+	task := &Task{
+		TaskID:     "tripo_replay",
+		Platform:   constant.TaskPlatformTripo3D,
+		Status:     TaskStatusInProgress,
+		NextPollAt: time.Now().Unix() + 30,
+		Data:       json.RawMessage(`{"status":"retryable","retry_same_request":true}`),
+	}
+	insertTask(t, task)
+	stale := *task
+	before := stale.Snapshot()
+	claimed, err := task.ClaimTripo3DReplay()
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	// The replay completed immediately, with a shorter Retry-After than
+	// the previous receipt. An already running poll must still lose.
+	claim := task.Snapshot()
+	task.NextPollAt = before.NextPollAt
+	task.Data = json.RawMessage(`{"status":"running"}`)
+	saved, err := task.UpdateFromSnapshot(claim)
+	require.NoError(t, err)
+	require.True(t, saved)
+
+	stale.NextPollAt += 60
+	saved, err = stale.UpdateFromSnapshot(before)
+	require.NoError(t, err)
+	assert.False(t, saved)
+	stale.Status = TaskStatusFailure
+	saved, err = stale.UpdateFromSnapshot(before)
+	require.NoError(t, err)
+	assert.False(t, saved)
+
+	var current Task
+	require.NoError(t, DB.First(&current, task.ID).Error)
+	assert.EqualValues(t, TaskStatusInProgress, current.Status)
+	assert.False(t, current.Tripo3DReplayAllowed())
+	assert.JSONEq(t, `{"status":"running"}`, string(current.Data))
+}
 
 func TestUpdateWithStatus_Win(t *testing.T) {
 	truncateTables(t)

@@ -28,6 +28,7 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/setup",
 	"POST /api/setup",
 	"GET /api/status",
+	"GET /api/free_model_promotions",
 	"GET /api/uptime/status",
 	"GET /api/notice",
 	"GET /api/user-agreement",
@@ -177,6 +178,51 @@ func TestDashboardPerfMetricsRequiresAdminReadAccess(t *testing.T) {
 			engine.ServeHTTP(recorder, req)
 			assert.Equal(t, tc.want, recorder.Code)
 			assert.Contains(t, recorder.Header().Get("Cache-Control"), "no-store")
+		})
+	}
+}
+
+func TestAffiliateAdministrationAccessRules(t *testing.T) {
+	setupRelayRouterTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.AuditLog{}))
+	engine := gin.New()
+	SetApiRouter(engine)
+	for _, tc := range []struct {
+		name  string
+		role  int
+		scope string
+		want  int
+	}{
+		{"member", common.RoleCommonUser, "profile:read", http.StatusForbidden},
+		{"admin-no-scope", common.RoleAdminUser, "profile:read", http.StatusForbidden},
+		{"admin-read", common.RoleAdminUser, "user:read", http.StatusOK},
+		{"root-write", common.RoleRootUser, "option:write", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user := model.User{Username: tc.name, AffCode: tc.name, Role: tc.role, Group: "default", Status: common.UserStatusEnabled}
+			require.NoError(t, model.DB.Create(&user).Error)
+			suffix, err := common.GenerateRandomCharsKey(43)
+			require.NoError(t, err)
+			raw := model.AccessTokenPrefix + suffix
+			token := model.UserAccessToken{Name: tc.name, TokenHash: model.AccessTokenFingerprint(raw), TokenHint: model.AccessTokenHint(raw)}
+			require.NoError(t, token.SetScopes([]string{tc.scope}))
+			require.NoError(t, model.CreateUserAccessToken(user.Id, &token, service.AccessTokenMaxPerUser))
+			for _, r := range []struct {
+				method, path string
+				want         int
+			}{
+				{"GET", "/api/user/aff/search?q=id:1", tc.want},
+				{"POST", "/api/option/affiliate/recalculate-invite-counts", http.StatusForbidden},
+			} {
+				req := httptest.NewRequest(r.method, r.path, nil)
+				req.Header.Set("Authorization", "Bearer "+raw)
+				recorder := httptest.NewRecorder()
+				engine.ServeHTTP(recorder, req)
+				assert.Equal(t, r.want, recorder.Code, r.path)
+				if r.want == http.StatusOK {
+					assert.Contains(t, recorder.Body.String(), `"success":true`)
+				}
+			}
 		})
 	}
 }

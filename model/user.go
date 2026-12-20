@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -77,6 +79,7 @@ func resolveUserSortOptions(sortOptions []UserSortOptions) UserSortOptions {
 // User if you add sensitive fields, don't forget to clean them in setupLogin function.
 // Otherwise, the sensitive information will be saved on local storage in plain text!
 type User struct {
+	registration         registrationCredits
 	Id                   int                        `json:"id"`
 	Username             string                     `json:"username" gorm:"unique;index" validate:"max=20"`
 	Password             string                     `json:"password" gorm:"not null;" validate:"min=8,max=128"`
@@ -98,6 +101,7 @@ type User struct {
 	UsedQuota            int                        `json:"used_quota" gorm:"type:int;default:0;column:used_quota"` // used quota
 	RequestCount         int                        `json:"request_count" gorm:"type:int;default:0;"`               // request number
 	Group                string                     `json:"group" gorm:"type:varchar(64);default:'default'"`
+	AuthorizedGroups     []string                   `json:"authorized_groups" gorm:"serializer:json;type:text;column:authorized_groups"`
 	AffCode              string                     `json:"aff_code" gorm:"type:varchar(32);column:aff_code;uniqueIndex"`
 	AffCount             int                        `json:"aff_count" gorm:"type:int;default:0;column:aff_count"`
 	AffQuota             int                        `json:"aff_quota" gorm:"type:int;default:0;column:aff_quota"`           // 邀请剩余额度
@@ -115,17 +119,24 @@ type User struct {
 }
 
 func (user *User) ToBaseUser() *UserBase {
+	authorizedGroups := "[]"
+	if encoded, err := common.Marshal(user.AuthorizedGroups); err == nil {
+		authorizedGroups = string(encoded)
+	} else {
+		common.SysError("failed to encode authorized user groups: " + err.Error())
+	}
 	cache := &UserBase{
-		Id:          user.Id,
-		Group:       user.Group,
-		Quota:       user.Quota,
-		Status:      user.Status,
-		Role:        user.Role,
-		Username:    user.Username,
-		Setting:     user.Setting,
-		Email:       user.Email,
-		AuthVersion: user.AuthVersion,
-		CacheSchema: userCacheSchemaVersion,
+		Id:               user.Id,
+		Group:            user.Group,
+		AuthorizedGroups: authorizedGroups,
+		Quota:            user.Quota,
+		Status:           user.Status,
+		Role:             user.Role,
+		Username:         user.Username,
+		Setting:          user.Setting,
+		Email:            user.Email,
+		AuthVersion:      user.AuthVersion,
+		CacheSchema:      userCacheSchemaVersion,
 	}
 	return cache
 }
@@ -234,19 +245,23 @@ func generateDefaultSidebarConfigForRole(userRole int) string {
 
 	// 控制台区域 - 所有用户都可以访问
 	defaultConfig["console"] = map[string]any{
-		"enabled":    true,
-		"detail":     true,
-		"token":      true,
-		"log":        true,
-		"midjourney": true,
-		"task":       true,
+		"enabled":         true,
+		"detail":          true,
+		"token":           true,
+		"log":             true,
+		"audit":           true,
+		"troubleshooting": true,
+		"midjourney":      true,
+		"task":            true,
 	}
 
 	// 个人中心区域 - 所有用户都可以访问
 	defaultConfig["personal"] = map[string]any{
-		"enabled":  true,
-		"topup":    true,
-		"personal": true,
+		"enabled":         true,
+		"topup":           true,
+		"security":        true,
+		"redemptionTopup": true,
+		"personal":        true,
 	}
 
 	// 管理员区域 - 根据角色决定
@@ -531,7 +546,7 @@ func GetSelfUserById(id int) (*User, error) {
 	err := DB.Model(&User{}).Select([]string{
 		"id", "username", "display_name", "role", "status", "email",
 		"github_id", "discord_id", "oidc_id", "wechat_id", "telegram_id",
-		"group", "quota", "used_quota", "request_count", "aff_code", "aff_count",
+		"group", "authorized_groups", "quota", "used_quota", "request_count", "aff_code", "aff_count",
 		"aff_quota", "aff_history", "inviter_id", "linux_do_id", "setting",
 		"stripe_customer", "auth_version",
 		"CASE WHEN password <> '' THEN 1 ELSE 0 END AS has_password",
@@ -547,6 +562,172 @@ func GetUserIdByAffCode(affCode string) (int, error) {
 	var user User
 	err := DB.Select("id").First(&user, "aff_code = ?", affCode).Error
 	return user.Id, err
+}
+
+type AffiliateLookupType string
+
+const (
+	AffiliateLookupTypeAuto    AffiliateLookupType = "auto"
+	AffiliateLookupTypeUserId  AffiliateLookupType = "user_id"
+	AffiliateLookupTypeEmail   AffiliateLookupType = "email"
+	AffiliateLookupTypeAffCode AffiliateLookupType = "aff_code"
+)
+
+var ErrAffiliateLookupAmbiguous = errors.New("multiple users matched the affiliate lookup")
+
+type AffiliateLookupFilter struct {
+	Type   AffiliateLookupType
+	Value  string
+	UserId int
+}
+
+func GetAffiliateUserRelation(filter AffiliateLookupFilter, startIdx int, num int) (*User, *User, []*User, int64, error) {
+	tx := DB.Begin()
+	if tx.Error != nil {
+		return nil, nil, nil, 0, tx.Error
+	}
+	defer tx.Rollback()
+
+	ownerFields := []string{
+		"id",
+		"username",
+		"display_name",
+		"email",
+		"status",
+		"created_at",
+		"deleted_at",
+		"aff_code",
+		"inviter_id",
+	}
+
+	var owners []User
+	ownerQuery := tx.Unscoped().Select(ownerFields).Limit(2)
+	switch filter.Type {
+	case AffiliateLookupTypeUserId:
+		ownerQuery = ownerQuery.Where("id = ?", filter.UserId)
+	case AffiliateLookupTypeEmail:
+		ownerQuery = ownerQuery.Where("LOWER(email) = ?", NormalizeEmail(filter.Value))
+	case AffiliateLookupTypeAffCode:
+		ownerQuery = ownerQuery.Where("aff_code = ?", filter.Value)
+	case AffiliateLookupTypeAuto:
+		ownerQuery = ownerQuery.Where(
+			"aff_code = ? OR LOWER(email) = ?",
+			filter.Value,
+			NormalizeEmail(filter.Value),
+		)
+		if filter.UserId > 0 {
+			ownerQuery = ownerQuery.Or("id = ?", filter.UserId)
+		}
+	default:
+		return nil, nil, nil, 0, errors.New("invalid affiliate lookup type")
+	}
+	if err := ownerQuery.Find(&owners).Error; err != nil {
+		return nil, nil, nil, 0, err
+	}
+	if len(owners) > 1 {
+		return nil, nil, nil, 0, ErrAffiliateLookupAmbiguous
+	}
+	if len(owners) == 0 {
+		if err := tx.Commit().Error; err != nil {
+			return nil, nil, nil, 0, err
+		}
+		return nil, nil, []*User{}, 0, nil
+	}
+	owner := &owners[0]
+
+	var inviter *User
+	if owner.InviterId > 0 {
+		candidate := &User{}
+		if err := tx.Unscoped().Select(ownerFields).First(candidate, "id = ?", owner.InviterId).Error; err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, nil, nil, 0, err
+			}
+		} else {
+			inviter = candidate
+		}
+	}
+
+	selectedFields := ownerFields[:7]
+	invitees := make([]*User, 0)
+	query := tx.Unscoped().Model(&User{}).Where("inviter_id = ?", owner.Id)
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, nil, nil, 0, err
+	}
+	if err := query.Select(selectedFields).Order("id DESC").Limit(num).Offset(startIdx).Find(&invitees).Error; err != nil {
+		return nil, nil, nil, 0, err
+	}
+	if err := tx.Commit().Error; err != nil {
+		return nil, nil, nil, 0, err
+	}
+	return owner, inviter, invitees, total, nil
+}
+
+type InviteCountRecalculationResult struct {
+	UsersScanned        int `json:"users_scanned"`
+	InvitationRelations int `json:"invitation_relations"`
+	UsersUpdated        int `json:"users_updated"`
+}
+
+func RecalculateInviteCounts() (InviteCountRecalculationResult, error) {
+	result := InviteCountRecalculationResult{}
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var users []struct {
+			Id       int
+			AffCount int
+		}
+		if err := lockForUpdate(tx.Unscoped()).Model(&User{}).
+			Select("id", "aff_count").
+			Order("id ASC").
+			Scan(&users).Error; err != nil {
+			return err
+		}
+		result.UsersScanned = len(users)
+
+		existingUsers := make(map[int]struct{}, len(users))
+		for _, user := range users {
+			existingUsers[user.Id] = struct{}{}
+		}
+
+		var counts []struct {
+			InviterId int
+			Count     int64
+		}
+		if err := tx.Unscoped().Model(&User{}).
+			Select("inviter_id", "COUNT(*) AS count").
+			Where("inviter_id > 0 AND inviter_id <> id").
+			Group("inviter_id").
+			Scan(&counts).Error; err != nil {
+			return err
+		}
+
+		desiredCounts := make(map[int]int, len(counts))
+		for _, count := range counts {
+			if _, ok := existingUsers[count.InviterId]; !ok {
+				continue
+			}
+			if count.Count > math.MaxInt32 {
+				return errors.New("邀请人数超过数据库字段上限")
+			}
+			desiredCounts[count.InviterId] = int(count.Count)
+			result.InvitationRelations += int(count.Count)
+		}
+
+		for _, user := range users {
+			desired := desiredCounts[user.Id]
+			if user.AffCount == desired {
+				continue
+			}
+			if err := tx.Unscoped().Model(&User{}).
+				Where("id = ?", user.Id).
+				UpdateColumn("aff_count", desired).Error; err != nil {
+				return err
+			}
+			result.UsersUpdated++
+		}
+		return nil
+	})
+	return result, err
 }
 
 // DeleteUserById soft-deletes a user and returns how many scoped access tokens
@@ -569,24 +750,66 @@ func HardDeleteUserById(id int) (int64, error) {
 	return user.HardDelete()
 }
 
-func inviteUser(inviterId int) error {
-	result := DB.Model(&User{}).Where("id = ?", inviterId).Updates(map[string]any{
-		"aff_count":   gorm.Expr("aff_count + ?", 1),
-		"aff_quota":   gorm.Expr("aff_quota + ?", common.QuotaForInviter),
-		"aff_history": gorm.Expr("aff_history + ?", common.QuotaForInviter),
-	})
+// Registration credits and the relationship counter commit with the new
+// account, including OAuth bindings. Post-commit finalization only logs them.
+type registrationCredits struct {
+	signup, invitee, inviter int
+}
+
+func (user *User) applyInvitationTx(tx *gorm.DB) error {
+	if user.InviterId <= 0 || user.InviterId == user.Id {
+		return nil
+	}
+	var inviterReward, inviteeReward int
+	if operation_setting.IsPaymentComplianceConfirmed() {
+		common.OptionMapRWMutex.RLock()
+		if common.QuotaForInviterEnabled {
+			inviterReward = max(0, common.QuotaForInviter)
+		}
+		if common.QuotaForInviteeEnabled {
+			inviteeReward = max(0, common.QuotaForInvitee)
+		}
+		common.OptionMapRWMutex.RUnlock()
+	}
+	updates := map[string]any{"aff_count": gorm.Expr("aff_count + ?", 1)}
+	query := tx.Model(&User{}).Where("id = ?", user.InviterId)
+	if inviterReward > 0 {
+		if inviterReward > common.MaxWalletQuota {
+			return ErrWalletQuotaLimitExceeded
+		}
+		query = query.Where("aff_quota <= ? AND aff_history <= ?", common.MaxWalletQuota-inviterReward, common.MaxWalletQuota-inviterReward)
+		updates["aff_quota"] = gorm.Expr("aff_quota + ?", inviterReward)
+		updates["aff_history"] = gorm.Expr("aff_history + ?", inviterReward)
+	}
+	result := query.UpdateColumns(updates)
 	if result.Error != nil {
 		return result.Error
 	}
 	if result.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
+		var count int64
+		if err := tx.Model(&User{}).Where("id = ?", user.InviterId).Count(&count).Error; err != nil {
+			return err
+		}
+		if count != 0 {
+			return ErrWalletQuotaLimitExceeded
+		}
+		// A deleted inviter must not grant an invitee bonus or block signup.
+		return nil
 	}
+	if inviteeReward > 0 {
+		if err := creditTopUpQuota(tx, user.Id, inviteeReward, nil); err != nil {
+			return err
+		}
+		user.Quota += inviteeReward
+	}
+	user.registration.invitee = inviteeReward
+	user.registration.inviter = inviterReward
 	return nil
 }
 
 func (user *User) TransferAffQuotaToQuota(quota int) error {
 	// 检查quota是否小于最小额度
-	if float64(quota) < common.QuotaPerUnit {
+	if quota <= 0 || float64(quota) < common.QuotaPerUnit {
 		return common.NewMessage("Minimum transfer quota is {{min}}!", map[string]any{"min": logger.FormatQuota(common.QuotaFromFloat(common.QuotaPerUnit))})
 	}
 
@@ -608,12 +831,16 @@ func (user *User) TransferAffQuotaToQuota(quota int) error {
 		return common.NewMessage("Invitation quota is insufficient!")
 	}
 
+	if quota > common.MaxWalletQuota || user.Quota > common.MaxWalletQuota-quota {
+		return ErrWalletQuotaLimitExceeded
+	}
+
 	// 更新用户额度
 	user.AffQuota -= quota
 	user.Quota += quota
 
 	// 保存用户状态
-	if err := tx.Save(user).Error; err != nil {
+	if err := tx.Model(user).UpdateColumns(map[string]any{"aff_quota": user.AffQuota, "quota": user.Quota}).Error; err != nil {
 		return err
 	}
 
@@ -621,7 +848,7 @@ func (user *User) TransferAffQuotaToQuota(quota int) error {
 	if err := tx.Commit().Error; err != nil {
 		return err
 	}
-	rearmWalletQuotaReminderIfRecovered(user.Id)
+	syncCreditUserQuotaCache(user.Id, quota, common.LogText("invitation transfer"))
 	return nil
 }
 
@@ -678,116 +905,66 @@ func ensureEmailAvailableWithTx(tx *gorm.DB, email string, excludeUserID int) er
 
 func (user *User) Insert(inviterId int) error {
 	if err := DB.Transaction(func(tx *gorm.DB) error {
-		return withNormalizedEmailLock(tx, user.Email, func(tx *gorm.DB) error {
-			if err := user.prepareForInsert(tx); err != nil {
-				return err
-			}
-			user.Quota = common.QuotaForNewUser
-			user.AffCode = common.GetRandomString(4)
-
-			// 初始化用户设置，包括默认的边栏配置
-			if user.Setting == "" {
-				defaultSetting := dto.UserSetting{}
-				// 这里暂时不设置SidebarModules，因为需要在用户创建后根据角色设置
-				user.SetSetting(defaultSetting)
-			}
-
-			return tx.Create(user).Error
-		})
+		return user.InsertWithTx(tx, inviterId)
 	}); err != nil {
 		return err
 	}
-
-	user.finishInsert(inviterId)
+	user.FinishInsert(inviterId)
 	return nil
 }
 
-func (user *User) finishInsert(inviterId int) {
-	// 用户创建成功后，根据角色初始化边栏配置
-	// 需要重新获取用户以确保有正确的ID和Role
-	var createdUser User
-	if err := DB.Where("username = ?", user.Username).First(&createdUser).Error; err == nil {
-		// 生成基于角色的默认边栏配置
-		defaultSidebarConfig := generateDefaultSidebarConfigForRole(createdUser.Role)
-		if defaultSidebarConfig != "" {
-			currentSetting := createdUser.GetSetting()
-			currentSetting.SidebarModules = defaultSidebarConfig
-			createdUser.SetSetting(currentSetting)
-			createdUser.Update(false)
-			common.SysLog(common.LogText("initialized the sidebar config for new user %s (role: %d)", createdUser.Username, createdUser.Role))
-		}
-	}
-
-	if common.QuotaForNewUser > 0 {
-		RecordLog(user.Id, LogTypeSystem, common.NewMessage("New user sign-up bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForNewUser)}))
-	}
-	if inviterId != 0 && operation_setting.IsPaymentComplianceConfirmed() {
-		if common.QuotaForInvitee > 0 {
-			_ = IncreaseUserQuota(user.Id, common.QuotaForInvitee, true)
-			RecordLog(user.Id, LogTypeSystem, common.NewMessage("Invitation code bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInvitee)}))
-		}
-		if common.QuotaForInviter > 0 {
-			//_ = IncreaseUserQuota(inviterId, common.QuotaForInviter)
-			RecordLog(inviterId, LogTypeSystem, common.NewMessage("Bonus for inviting a user {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInviter)}))
-			_ = inviteUser(inviterId)
-		}
-	}
-}
-
-func (user *User) FinishInsert(inviterId int) {
-	user.finishInsert(inviterId)
-}
-
-// InsertWithTx inserts a new user within an existing transaction.
-// This is used for OAuth registration where user creation and binding need to be atomic.
-// Post-creation tasks (sidebar config, logs, inviter rewards) are handled after the transaction commits.
+// InsertWithTx is shared by password, administrator and OAuth signups.
 func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 	return withNormalizedEmailLock(tx, user.Email, func(tx *gorm.DB) error {
 		if err := user.prepareForInsert(tx); err != nil {
 			return err
 		}
+		common.OptionMapRWMutex.RLock()
 		user.Quota = common.QuotaForNewUser
-		user.AffCode = common.GetRandomString(4)
-
-		// 初始化用户设置
-		if user.Setting == "" {
-			defaultSetting := dto.UserSetting{}
-			user.SetSetting(defaultSetting)
+		common.OptionMapRWMutex.RUnlock()
+		if user.Quota < 0 || user.Quota > common.MaxWalletQuota {
+			return ErrWalletQuotaLimitExceeded
 		}
-
-		return tx.Create(user).Error
+		user.registration = registrationCredits{signup: user.Quota}
+		user.AffCode = common.GetRandomString(4)
+		user.InviterId = inviterId
+		if user.Setting == "" {
+			user.SetSetting(dto.UserSetting{})
+		}
+		if err := tx.Create(user).Error; err != nil {
+			return err
+		}
+		return user.applyInvitationTx(tx)
 	})
 }
 
-// FinalizeOAuthUserCreation performs post-transaction tasks for OAuth user creation.
-// This should be called after the transaction commits successfully.
-func (user *User) FinalizeOAuthUserCreation(inviterId int) {
-	// 用户创建成功后，根据角色初始化边栏配置
+// FinishInsert runs only after the transaction has committed.
+func (user *User) FinishInsert(inviterId int) {
 	var createdUser User
 	if err := DB.Where("id = ?", user.Id).First(&createdUser).Error; err == nil {
-		defaultSidebarConfig := generateDefaultSidebarConfigForRole(createdUser.Role)
-		if defaultSidebarConfig != "" {
-			currentSetting := createdUser.GetSetting()
-			currentSetting.SidebarModules = defaultSidebarConfig
-			createdUser.SetSetting(currentSetting)
-			createdUser.Update(false)
-			common.SysLog(common.LogText("initialized the sidebar config for new user %s (role: %d)", createdUser.Username, createdUser.Role))
+		setting := createdUser.GetSetting()
+		if setting.SidebarModules == "" {
+			setting.SidebarModules = generateDefaultSidebarConfigForRole(createdUser.Role)
+			if err := UpdateUserSetting(user.Id, setting); err != nil {
+				common.SysError(common.LogText("failed to initialize sidebar for user %d: %v", user.Id, err))
+			}
 		}
 	}
+	credits := user.registration
+	user.registration = registrationCredits{}
+	if credits.signup > 0 {
+		RecordLog(user.Id, LogTypeSystem, common.NewMessage("New user sign-up bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(credits.signup)}))
+	}
+	if credits.invitee > 0 {
+		RecordLog(user.Id, LogTypeSystem, common.NewMessage("Invitation code bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(credits.invitee)}))
+	}
+	if credits.inviter > 0 && user.InviterId == inviterId {
+		RecordLog(inviterId, LogTypeSystem, common.NewMessage("Bonus for inviting a user {{quota}}", map[string]any{"quota": logger.FormatQuota(credits.inviter)}))
+	}
+}
 
-	if common.QuotaForNewUser > 0 {
-		RecordLog(user.Id, LogTypeSystem, common.NewMessage("New user sign-up bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForNewUser)}))
-	}
-	if inviterId != 0 && operation_setting.IsPaymentComplianceConfirmed() {
-		if common.QuotaForInvitee > 0 {
-			_ = IncreaseUserQuota(user.Id, common.QuotaForInvitee, true)
-			RecordLog(user.Id, LogTypeSystem, common.NewMessage("Invitation code bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInvitee)}))
-		}
-		if common.QuotaForInviter > 0 {
-			RecordLog(inviterId, LogTypeSystem, common.NewMessage("Bonus for inviting a user {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInviter)}))
-			_ = inviteUser(inviterId)
-		}
-	}
+func (user *User) FinalizeOAuthUserCreation(inviterId int) {
+	user.FinishInsert(inviterId)
 }
 
 func (user *User) Update(updatePassword bool) error {
@@ -838,6 +1015,7 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 	}
 	if err = tx.Model(&current).Omit(
 		"access_token",
+		"authorized_groups",
 		"quota",
 		"used_quota",
 		"request_count",
@@ -881,11 +1059,16 @@ func (user *User) EditWithTx(tx *gorm.DB, updatePassword bool) error {
 	}
 
 	newUser := *user
+	authorizedGroupsJSON, err := common.Marshal(newUser.AuthorizedGroups)
+	if err != nil {
+		return err
+	}
 	updates := map[string]any{
-		"username":     newUser.Username,
-		"display_name": newUser.DisplayName,
-		"group":        newUser.Group,
-		"remark":       newUser.Remark,
+		"username":          newUser.Username,
+		"display_name":      newUser.DisplayName,
+		"group":             newUser.Group,
+		"authorized_groups": string(authorizedGroupsJSON),
+		"remark":            newUser.Remark,
 	}
 	if updatePassword {
 		updates["password"] = newUser.Password
@@ -895,7 +1078,7 @@ func (user *User) EditWithTx(tx *gorm.DB, updatePassword bool) error {
 	if err = tx.First(&current, user.Id).Error; err != nil {
 		return err
 	}
-	authChanged := (updatePassword && current.Password != newUser.Password) || current.Group != newUser.Group
+	authChanged := (updatePassword && current.Password != newUser.Password) || current.Group != newUser.Group || !slices.Equal(current.AuthorizedGroups, newUser.AuthorizedGroups)
 	if authChanged {
 		newUser.AuthVersion, err = IncrementUserAuthVersionWithTx(tx, user.Id)
 		if err != nil {
@@ -1444,6 +1627,14 @@ func DeltaUpdateUserQuota(id int, delta int) (err error) {
 //	return email
 //}
 
+func GetEnabledRootUsers() ([]User, error) {
+	var users []User
+	err := DB.Select("id", "email", "role", "status", "setting").
+		Where("role = ? AND status = ?", common.RoleRootUser, common.UserStatusEnabled).
+		Order("id ASC").Find(&users).Error
+	return users, err
+}
+
 func UpdateUserLastLoginAt(id int) {
 	if err := DB.Model(&User{}).Where("id = ?", id).Update("last_login_at", common.GetTimestamp()).Error; err != nil {
 		common.SysLog(common.LogText("failed to update user last_login_at: %s", err.Error()))
@@ -1459,8 +1650,13 @@ func UpdateUserUsedQuotaAndRequestCount(id int, quota int) {
 	updateUserUsedQuotaAndRequestCount(id, quota, 1)
 }
 
-// UpdateUserUsedQuota adjusts accumulated usage without changing request count.
+// UpdateUserUsedQuota adjusts cumulative consumption without counting another
+// request. This is used when an asynchronous task settles or refunds its
+// existing reservation.
 func UpdateUserUsedQuota(id int, quota int) {
+	if quota == 0 {
+		return
+	}
 	if common.BatchUpdateEnabled {
 		addNewRecord(BatchUpdateTypeUsedQuota, id, quota)
 		return

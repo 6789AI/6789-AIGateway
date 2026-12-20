@@ -100,3 +100,5 @@ channel.upstream_update_failed_channels: "失敗管道 ID（顯示 {{.Shown}}/{{
 channel.upstream_update_more_omitted: "（其餘 {{.Count}} 個已省略）"
 
 channel.notify_scheduled_subject: "渠道「{{.Name}}」(#{{.Id}}) 外掛通知"
+
+user.affiliate_lookup_ambiguous: "查詢內容符合多個使用者，請使用 id:、email: 或 aff: 指定查詢類型。"

@@ -21,8 +21,11 @@ type Midjourney struct {
 	FailReason  string `json:"fail_reason"`
 	ChannelId   int    `json:"channel_id"`
 	Quota       int    `json:"quota"`
-	Buttons     string `json:"buttons"`
-	Properties  string `json:"properties"`
+	// PromotionRequestId is internal state for finalizing a scheduled activity
+	// use when this asynchronous task reaches a terminal status.
+	PromotionRequestId string `json:"-" gorm:"type:varchar(191);index"`
+	Buttons            string `json:"buttons"`
+	Properties         string `json:"properties"`
 
 	TokenId          int `json:"-" gorm:"default:0"`
 	BillingChannelId int `json:"-" gorm:"default:0"`

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -214,6 +215,22 @@ func (channel *Channel) GetKeys() []string {
 	// Otherwise, fall back to splitting by newline
 	keys := strings.Split(strings.Trim(channel.Key, "\n"), "\n")
 	return keys
+}
+
+// GetKeyByIndex returns the same provider credential used by an idempotent
+// task submission, including after the channel's polling cursor has moved.
+func (channel *Channel) GetKeyByIndex(index int) (string, error) {
+	if !channel.ChannelInfo.IsMultiKey {
+		if index != 0 {
+			return "", fmt.Errorf("channel key index %d is unavailable", index)
+		}
+		return channel.Key, nil
+	}
+	keys := channel.GetKeys()
+	if index < 0 || index >= len(keys) {
+		return "", fmt.Errorf("channel key index %d is unavailable", index)
+	}
+	return keys[index], nil
 }
 
 func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
@@ -1186,6 +1203,46 @@ func (channel *Channel) ValidateSettings() error {
 			return err
 		}
 	}
+	if channel.Type == constant.ChannelTypeTaskPlugin {
+		effective := channel.TaskProtocolSettings()
+		if channelOtherSettings.AsyncImageEnabled && (!effective.AsyncImageEnabled || AsyncImageProvider(*channelOtherSettings) != effective.AsyncImageProvider) {
+			return fmt.Errorf("async_image_provider conflicts with the selected task plugin")
+		}
+		if strings.EqualFold(strings.TrimSpace(channelOtherSettings.VideoProtocol), dto.VideoProtocolFluxPort) && effective.VideoProtocol != dto.VideoProtocolFluxPort {
+			return fmt.Errorf("video_protocol conflicts with the selected task plugin")
+		}
+		if effective.VideoProtocol == dto.VideoProtocolFluxPort {
+			channelOtherSettings.VideoProtocol = effective.VideoProtocol
+		}
+	}
+	provider := strings.ToLower(strings.TrimSpace(channelOtherSettings.AsyncImageProvider))
+	if provider != "" &&
+		provider != dto.AsyncImageProviderAli &&
+		provider != dto.AsyncImageProviderNewAPI &&
+		provider != dto.AsyncImageProviderFluxPort {
+		return fmt.Errorf("invalid async_image_provider: %s", channelOtherSettings.AsyncImageProvider)
+	}
+	if channelOtherSettings.AsyncImageEnabled {
+		if provider == "" {
+			return fmt.Errorf("async_image_provider is required when async_image_enabled is true")
+		}
+		if !ChannelTypeSupportsImageGeneration(channel.Type) {
+			return fmt.Errorf("async image generation is not supported for channel type %d", channel.Type)
+		}
+	}
+	videoProtocol := strings.ToLower(strings.TrimSpace(channelOtherSettings.VideoProtocol))
+	if !IsSupportedVideoProtocol(videoProtocol) {
+		return fmt.Errorf("invalid video_protocol: %s", channelOtherSettings.VideoProtocol)
+	}
+	if videoProtocol == dto.VideoProtocolFluxPort {
+		if !IsFluxPortVideoChannel(channel.Type, *channelOtherSettings) {
+			return fmt.Errorf("video protocol %s is not supported for channel type %d", videoProtocol, channel.Type)
+		}
+		endpoint, err := url.Parse(strings.TrimSpace(channel.GetBaseURL()))
+		if err != nil || !ValidFluxPortVideoEndpoint(endpoint) {
+			return fmt.Errorf("set the FluxPort video base URL to https://api.ai-media.vip or a trusted reverse proxy")
+		}
+	}
 	if err := channelOtherSettings.ValidateToolLossPolicy(); err != nil {
 		return err
 	}
@@ -1208,6 +1265,37 @@ func (channel *Channel) ValidateSettings() error {
 		}
 	}
 	return nil
+}
+
+// ValidFluxPortVideoEndpoint prevents sending a FluxPort credential to the
+// OpenAI/Sora default when the administrator leaves the base URL blank.
+func ValidFluxPortVideoEndpoint(u *url.URL) bool {
+	return u != nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" &&
+		!strings.EqualFold(strings.TrimRight(u.Hostname(), "."), "api.openai.com") &&
+		u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == ""
+}
+
+// IsFluxPortVideoChannel requires an explicit opt-in. Other providers and
+// legacy OpenAI video channels may use the same model name or base URL.
+func IsFluxPortVideoChannel(channelType int, settings dto.ChannelOtherSettings) bool {
+	return (channelType == constant.ChannelTypeOpenAI || channelType == constant.ChannelTypeSora || channelType == constant.ChannelTypeTaskPlugin) &&
+		strings.EqualFold(strings.TrimSpace(settings.VideoProtocol), dto.VideoProtocolFluxPort)
+}
+
+// LegacyFluxPortVideoBinding keeps the old opt-in separate from ordinary
+// OpenAI and Sora channels, which may advertise the very same model.
+func (channel *Channel) LegacyFluxPortVideoBinding(pluginKey string) bool {
+	return pluginKey == constant.TaskPlatformFluxPortVideo && (channel.Type == constant.ChannelTypeOpenAI || channel.Type == constant.ChannelTypeSora) && IsFluxPortVideoChannel(channel.Type, channel.GetOtherSettings())
+}
+
+// IsSupportedVideoProtocol accepts an unset protocol for existing OpenAI-compatible
+// channels. An explicit unknown value must never fall back to another provider.
+func IsSupportedVideoProtocol(protocol string) bool {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "", dto.VideoProtocolOpenAI, dto.VideoProtocolFluxPort:
+		return true
+	}
+	return false
 }
 
 func (channel *Channel) GetSetting() dto.ChannelSettings {

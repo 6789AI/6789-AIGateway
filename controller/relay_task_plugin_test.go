@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -935,4 +936,85 @@ func TestExecuteTaskSubmissionRefundsWhenFinalReserveFails(t *testing.T) {
 	assert.Equal(t, []string{"reserve", "refund"}, events)
 	assert.Equal(t, 1, billing.refunds)
 	assert.False(t, c.Writer.Written())
+}
+
+// Run against the same isolated dialects as TestImmediateTaskSettlementDatabase.
+func TestTaskPromotionReservationDatabase(t *testing.T) {
+	db := setupTaskBillingDatabase(t)
+	require.NoError(t, db.AutoMigrate(&model.PromotionUsage{}, &model.PromotionReservation{}))
+	t.Cleanup(func() {
+		require.NoError(t, db.Migrator().DropTable(&model.PromotionUsage{}, &model.PromotionReservation{}))
+	})
+	user := model.User{Username: "promotion-task", UsedQuota: 0}
+	require.NoError(t, db.Create(&user).Error)
+	const activity = "campaign"
+	for _, tc := range []struct {
+		status   string
+		wantUses int
+	}{
+		{model.TaskStatusFailure, 0},
+		{model.TaskStatusSuccess, 1},
+	} {
+		t.Run("streamed_"+tc.status, func(t *testing.T) {
+			events := []string{}
+			info := taskSubmissionRelayInfo(&taskSubmissionTestBilling{events: &events})
+			info.UserId = user.Id
+			info.RequestId = "stream-" + tc.status
+			info.PromotionActivityKey = activity
+			info.PromotionFreeUsage = true
+			granted, err := model.ReservePromotionUse(user.Id, info.RequestId, activity)
+			require.NoError(t, err)
+			require.True(t, granted)
+			c := taskSubmissionTestContext()
+			ctx, cancel := context.WithCancel(c.Request.Context())
+			defer cancel()
+			c.Request = c.Request.WithContext(ctx)
+			_, taskErr := executeTaskSubmissionWith(c, info, func(*gin.Context, *relaycommon.RelayInfo) (*relay.TaskSubmitResult, *dto.TaskError) {
+				_, err := c.Writer.WriteString("data: done\n\n")
+				require.NoError(t, err)
+				cancel()
+				return &relay.TaskSubmitResult{Immediate: &relaycommon.TaskInfo{Status: tc.status}}, nil
+			})
+			require.NotNil(t, taskErr)
+			require.Equal(t, "request_cancelled", taskErr.Code)
+			var usage model.PromotionUsage
+			require.NoError(t, db.Where("user_id = ? AND activity_key = ?", user.Id, activity).Take(&usage).Error)
+			assert.Zero(t, usage.ReservedCount)
+			assert.Equal(t, tc.wantUses, usage.UsedCount)
+		})
+	}
+	// One remaining use, requested from two concurrent models in the same pool.
+	allowance := model.PromotionAllowanceForUsedQuota(0)
+	require.NoError(t, db.Model(&model.PromotionUsage{}).Where("user_id = ? AND activity_key = ?", user.Id, activity).Update("used_count", allowance-1).Error)
+	if !common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		// Both transactions reach the same row before either takes its lock.
+		// SQLite in this fixture runs through a single connection instead.
+		var ready sync.WaitGroup
+		ready.Add(2)
+		require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:promotion-barrier", func(tx *gorm.DB) {
+			if _, ok := tx.Statement.Dest.(*model.User); ok {
+				ready.Done()
+				ready.Wait()
+			}
+		}))
+	}
+	keys := []string{activity, "overlapping"}
+	type reservation struct {
+		granted bool
+		err     error
+	}
+	results := make([]reservation, len(keys))
+	var wg sync.WaitGroup
+	for i, key := range keys {
+		wg.Go(func() {
+			results[i].granted, results[i].err = model.ReservePromotionUse(user.Id, "final-"+key, key, keys...)
+		})
+	}
+	wg.Wait()
+	require.NoError(t, results[0].err)
+	require.NoError(t, results[1].err)
+	assert.NotEqual(t, results[0].granted, results[1].granted, "only one request can reserve the final use")
+	var count int64
+	require.NoError(t, db.Model(&model.PromotionReservation{}).Where("user_id = ?", user.Id).Count(&count).Error)
+	assert.EqualValues(t, 1, count)
 }

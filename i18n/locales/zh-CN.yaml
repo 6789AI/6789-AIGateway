@@ -100,3 +100,5 @@ channel.upstream_update_failed_channels: "失败渠道 ID（展示 {{.Shown}}/{{
 channel.upstream_update_more_omitted: "（其余 {{.Count}} 个已省略）"
 
 channel.notify_scheduled_subject: "渠道“{{.Name}}” (#{{.Id}}) 插件通知"
+
+user.affiliate_lookup_ambiguous: "查询内容匹配到多个用户，请使用 id:、email: 或 aff: 指定查询类型。"

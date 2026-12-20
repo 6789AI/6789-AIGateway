@@ -52,15 +52,21 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 		logger.LogInfo(c, common.LogText("model %s is free, skipping pre-consume", info.OriginModelName))
 		return nil
 	}
-	return service.PreConsumeBilling(c, priceData.QuotaToPreConsume, info)
+	apiErr := service.PreConsumeBilling(c, priceData.QuotaToPreConsume, info)
+	if apiErr != nil {
+		service.RefundPromotionUse(c, info)
+	}
+	return apiErr
 }
 
 // RefundFailedRequestBilling applies the common final-failure policy after all
 // eligible attempts have ended. A settled BillingSession never refunds again.
 func RefundFailedRequestBilling(c *gin.Context, info *relaycommon.RelayInfo, apiErr *types.NewAPIError) *types.NewAPIError {
 	if apiErr == nil {
+		service.CommitPromotionUse(c, info)
 		return nil
 	}
+	service.RefundPromotionUse(c, info)
 	apiErr = service.NormalizeViolationFeeError(apiErr)
 	if info.Billing != nil {
 		info.Billing.Refund(c)

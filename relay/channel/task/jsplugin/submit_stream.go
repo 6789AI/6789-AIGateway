@@ -104,7 +104,14 @@ func (a *TaskAdaptor) readSubmitEvents(parent context.Context, resp *http.Respon
 		}
 		frameBytes = 0
 		if stream.client != nil {
-			relaySubmitEvent(stream.client, frame.String())
+			raw := frame.String()
+			payload := strings.Join(data, "\n")
+			if safe := helper.ClientStreamData(payload); safe != payload {
+				raw = "event: error\ndata: " + safe + "\n\n"
+			} else if eventName == "error" && common.IsQuotaError(payload) {
+				raw = "event: error\ndata: " + common.GetJsonString(gin.H{"error": gin.H{"code": "upstream_error", "message": common.UpstreamQuotaErrorMessage}}) + "\n\n"
+			}
+			relaySubmitEvent(stream.client, raw)
 			frame.Reset()
 			relayed = true
 		}

@@ -50,6 +50,74 @@ func TestChannelValidateSettingsRejectsInvalidHTTPTransport(t *testing.T) {
 	}
 }
 
+func TestChannelValidateSettingsValidatesAsyncImageProvider(t *testing.T) {
+	for _, provider := range []string{
+		dto.AsyncImageProviderAli,
+		dto.AsyncImageProviderNewAPI,
+		dto.AsyncImageProviderFluxPort,
+	} {
+		channel := &Channel{Type: constant.ChannelTypeOpenAI}
+		channel.SetOtherSettings(dto.ChannelOtherSettings{AsyncImageEnabled: true, AsyncImageProvider: provider})
+		require.NoError(t, channel.ValidateSettings())
+	}
+
+	t.Run("valid provider remains inert while disabled", func(t *testing.T) {
+		channel := &Channel{Type: constant.ChannelTypeOpenAI}
+		channel.SetOtherSettings(dto.ChannelOtherSettings{AsyncImageProvider: dto.AsyncImageProviderFluxPort})
+		require.NoError(t, channel.ValidateSettings())
+	})
+
+	t.Run("unknown provider is rejected", func(t *testing.T) {
+		channel := &Channel{Type: constant.ChannelTypeOpenAI}
+		channel.SetOtherSettings(dto.ChannelOtherSettings{AsyncImageProvider: "unknown"})
+		err := channel.ValidateSettings()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "async_image_provider")
+	})
+
+	t.Run("enabled setting requires provider", func(t *testing.T) {
+		channel := &Channel{Type: constant.ChannelTypeOpenAI}
+		channel.SetOtherSettings(dto.ChannelOtherSettings{AsyncImageEnabled: true})
+		err := channel.ValidateSettings()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "async_image_provider")
+	})
+
+	t.Run("unsupported channel type is rejected", func(t *testing.T) {
+		channel := &Channel{Type: constant.ChannelTypeAnthropic}
+		channel.SetOtherSettings(dto.ChannelOtherSettings{AsyncImageEnabled: true, AsyncImageProvider: dto.AsyncImageProviderNewAPI})
+		err := channel.ValidateSettings()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "channel type")
+	})
+}
+
+func TestChannelValidateSettingsValidatesVideoProtocol(t *testing.T) {
+	channel := &Channel{Type: constant.ChannelTypeSora}
+	require.NoError(t, channel.ValidateSettings())
+	channel.SetOtherSettings(dto.ChannelOtherSettings{VideoProtocol: dto.VideoProtocolOpenAI})
+	require.NoError(t, channel.ValidateSettings())
+
+	channel.SetOtherSettings(dto.ChannelOtherSettings{VideoProtocol: "unknown"})
+	err := channel.ValidateSettings()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "video_protocol")
+}
+
+func TestGetKeyByIndexPreservesSingleKeyAndSelectsMultiKey(t *testing.T) {
+	single := &Channel{Key: "single-key\nwith-newline"}
+	key, err := single.GetKeyByIndex(0)
+	require.NoError(t, err)
+	assert.Equal(t, single.Key, key)
+	_, err = single.GetKeyByIndex(1)
+	require.Error(t, err)
+
+	multi := &Channel{Key: "first\nsecond", ChannelInfo: ChannelInfo{IsMultiKey: true}}
+	key, err = multi.GetKeyByIndex(1)
+	require.NoError(t, err)
+	assert.Equal(t, "second", key)
+}
+
 func TestAdvancedCustomChannelRequiresModelListRouteOnlyWhenUpdateChecksEnabled(t *testing.T) {
 	inferenceRoute := dto.AdvancedCustomRoute{
 		IncomingPath: "/v1/chat/completions",
@@ -106,6 +174,31 @@ func TestAdvancedCustomChannelRequiresModelListRouteOnlyWhenUpdateChecksEnabled(
 			assert.Contains(t, err.Error(), tt.wantErr)
 		})
 	}
+}
+
+func TestFluxPortVideoProtocolRequiresExplicitSelection(t *testing.T) {
+	settings := dto.ChannelOtherSettings{VideoProtocol: dto.VideoProtocolFluxPort}
+	for _, typ := range []int{constant.ChannelTypeOpenAI, constant.ChannelTypeSora} {
+		ch := Channel{Type: typ}
+		ch.SetOtherSettings(settings)
+		for _, baseURL := range []string{"", "https://api.openai.com/v1", "https://name:password@host"} {
+			ch.BaseURL = &baseURL
+			require.ErrorContains(t, ch.ValidateSettings(), "https://api.ai-media.vip")
+		}
+		baseURL := "https://api.ai-media.vip"
+		ch.BaseURL = &baseURL
+		require.NoError(t, ch.ValidateSettings())
+		assert.True(t, IsFluxPortVideoChannel(typ, ch.GetOtherSettings()))
+		for _, protocol := range []string{"", "unknown", dto.VideoProtocolOpenAI} {
+			assert.False(t, IsFluxPortVideoChannel(typ, dto.ChannelOtherSettings{
+				VideoProtocol: protocol, AsyncImageEnabled: true, AsyncImageProvider: dto.AsyncImageProviderFluxPort,
+			}))
+		}
+	}
+	ch := Channel{Type: constant.ChannelTypeMiniMax}
+	ch.SetOtherSettings(settings)
+	require.ErrorContains(t, ch.ValidateSettings(), "channel type")
+	assert.False(t, IsFluxPortVideoChannel(ch.Type, settings))
 }
 
 func TestInferencePresetSettingsAndDatabaseRoundTrip(t *testing.T) {
@@ -183,7 +276,7 @@ func TestInferencePresetSettingsAndDatabaseRoundTrip(t *testing.T) {
 							ok, _ := ChannelSatisfiesFilters(&loaded, tc.model, []filterdto.ChannelFilter{{Kind: filterdto.FilterRequestPath, RequestPath: tc.path}})
 							assert.Equal(t, tc.allowed, ok)
 						}
-						endpoints := getPricingEndpointTypesForAbility(AbilityWithChannel{ChannelType: channelType, Ability: Ability{Model: "allowed", ChannelId: loaded.Id}}, map[int]*dto.AdvancedCustomConfig{loaded.Id: actual})
+						endpoints := getPricingEndpointTypesForAbility(AbilityWithChannel{ChannelType: channelType, Ability: Ability{Model: "allowed", ChannelId: loaded.Id}}, pricingChannelConfig{advancedCustom: actual})
 						expectedEndpoints := []constant.EndpointType{constant.EndpointTypeOpenAI, constant.EndpointTypeOpenAIResponse, constant.EndpointTypeAnthropic, constant.EndpointTypeEmbeddings}
 						if channelType == constant.ChannelTypeSGLang {
 							expectedEndpoints = append(expectedEndpoints, constant.EndpointTypeJinaRerank)

@@ -42,6 +42,9 @@ func AppendTaskPluginIdentityFilter(c *gin.Context, pluginKey string) {
 	if c.Request != nil && c.Request.URL != nil {
 		// An ordinary request may run on a plugin channel whose relay routes serve its path.
 		filter.RequestPath = common.NormalizeRelayPath(c.Request.URL.Path)
+		if override := common.GetContextKeyString(c, constant.ContextKeyChannelSelectionPath); override != "" {
+			filter.RequestPath = override
+		}
 	}
 	GetChannelConstraints(c).AddFilter(filter)
 }

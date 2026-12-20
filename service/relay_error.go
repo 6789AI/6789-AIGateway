@@ -95,6 +95,9 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	if c.Request != nil && c.Request.URL != nil {
 		other.SetPublic("request_path", c.Request.URL.Path)
 	}
+	if IsUpstreamQuotaError(err) {
+		other.SetAdmin("upstream_quota_error", true)
+	}
 	other.SetPublic("error_type", err.GetErrorType())
 	other.SetPublic("error_code", err.GetErrorCode())
 	other.SetPublic("status_code", err.StatusCode)
@@ -111,4 +114,17 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	}
 	useTimeSeconds := int(time.Since(startTime).Seconds())
 	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(common.UpstreamAddresses(c)...), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
+}
+
+func IsUpstreamQuotaError(err *types.NewAPIError) bool {
+	// 本站预扣费也会返回相同的错误码和提示，只有上游响应需要隐藏。
+	if err.GetErrorType() == types.ErrorTypeNewAPIError {
+		switch err.GetErrorCode() {
+		case types.ErrorCodeBadResponse, types.ErrorCodeBadResponseBody, types.ErrorCodeBadResponseStatusCode:
+			return common.IsQuotaError(err.Error())
+		}
+		return false
+	}
+	upstream, _ := err.RelayError.(types.OpenAIError)
+	return common.IsQuotaError(string(err.GetErrorCode()), upstream.Type, err.Error())
 }
