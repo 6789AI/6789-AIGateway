@@ -99,13 +99,11 @@ func runAdminCLI(args []string, input *os.File, output io.Writer) error {
 		}
 	}
 	hostname, _ := os.Hostname()
-	if err := model.RecordOperationAuditLog(user.Id,
+	model.RecordOperationAuditLog(user.Id, common.RoleRootUser,
 		fmt.Sprintf("Local CLI promoted user %s to super administrator", user.Username),
 		"local-cli", "user.promote_root.cli",
-		map[string]interface{}{"target_user_id": user.Id, "username": user.Username},
-		map[string]interface{}{"source": "local_cli", "hostname": hostname}, nil); err != nil {
-		return errors.Join(promotionErr, fmt.Errorf("role was promoted but audit logging failed: %w", err))
-	}
+		map[string]any{"target_user_id": user.Id, "username": user.Username, "hostname": hostname},
+		&model.AuditAdminInfo{AuthMethod: "local_cli", AdminRole: common.RoleRootUser}, nil)
 	if promotionErr != nil {
 		return promotionErr
 	}

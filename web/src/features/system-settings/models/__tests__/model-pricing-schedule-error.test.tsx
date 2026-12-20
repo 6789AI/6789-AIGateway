@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict'
+
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,37 +18,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import assert from 'node:assert/strict'
-import { after, describe, test } from 'node:test'
-
-import { Window } from 'happy-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { describe, test } from 'vitest'
 
 import type { ModelPricingEditorPanelHandle } from '../model-pricing-sheet'
-
-const domWindow = new Window()
-const domGlobals = [
-  'window',
-  'document',
-  'navigator',
-  'HTMLElement',
-  'HTMLInputElement',
-  'SVGElement',
-  'Node',
-  'Element',
-  'Event',
-  'CustomEvent',
-  'MutationObserver',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'getComputedStyle',
-] as const
-
-for (const key of domGlobals) {
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
 
 const { act, createRef } = await import('react')
 const { createRoot } = await import('react-dom/client')
@@ -61,16 +36,7 @@ await i18n.use(initReactI18next).init({
   resources: { en: { translation: {} } },
 })
 
-const reactTestGlobals = globalThis as typeof globalThis & {
-  IS_REACT_ACT_ENVIRONMENT?: boolean
-}
-reactTestGlobals.IS_REACT_ACT_ENVIRONMENT = true
-
 describe('model pricing schedule errors', () => {
-  after(() => {
-    domWindow.close()
-  })
-
   test('shows schedule validation errors while the price field is hidden', async () => {
     const container = document.createElement('div')
     document.body.append(container)
@@ -79,26 +45,28 @@ describe('model pricing schedule errors', () => {
 
     await act(async () => {
       root.render(
-        <I18nextProvider i18n={i18n}>
-          <ModelPricingEditorPanel
-            ref={panelRef}
-            editData={{
-              name: 'token-model',
-              ratio: '1',
-              billingMode: 'per-token',
-              priceSchedules: [
-                {
-                  id: 'invalid-range',
-                  type: 'absolute',
-                  adjustment_type: 'discount',
-                  discount_rate: 0.5,
-                  start_at: 200,
-                  end_at: 100,
-                },
-              ],
-            }}
-          />
-        </I18nextProvider>
+        <QueryClientProvider client={new QueryClient()}>
+          <I18nextProvider i18n={i18n}>
+            <ModelPricingEditorPanel
+              ref={panelRef}
+              editData={{
+                name: 'token-model',
+                ratio: '1',
+                billingMode: 'per-token',
+                priceSchedules: [
+                  {
+                    id: 'invalid-range',
+                    type: 'absolute',
+                    adjustment_type: 'discount',
+                    discount_rate: 0.5,
+                    start_at: 200,
+                    end_at: 100,
+                  },
+                ],
+              }}
+            />
+          </I18nextProvider>
+        </QueryClientProvider>
       )
     })
 

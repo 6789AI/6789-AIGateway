@@ -38,7 +38,7 @@ func fluxPortParentChannel(c *gin.Context, selected *model.Channel, req *ModelRe
 		return nil, errors.New("use the same group as the parent image task")
 	}
 
-	if _, pinned := common.GetContextKey(c, constant.ContextKeyTokenSpecificChannelId); pinned {
+	if _, pinned, _ := service.GetChannelConstraints(c).ResolvedPin(); pinned {
 		if selected == nil || selected.Id != parent.ChannelId {
 			return nil, errors.New("use the same channel as the parent image task")
 		}
@@ -47,7 +47,7 @@ func fluxPortParentChannel(c *gin.Context, selected *model.Channel, req *ModelRe
 	}
 	channel, err := model.GetChannelById(parent.ChannelId, true)
 	if err != nil || channel.Status != common.ChannelStatusEnabled ||
-		model.AsyncImageProvider(channel.GetOtherSettings()) != dto.AsyncImageProviderFluxPort ||
+		model.AsyncImageProvider(channel.TaskProtocolSettings()) != dto.AsyncImageProviderFluxPort ||
 		!model.ChannelSupportsAsyncImage(channel, req.Model) {
 		return nil, errors.New("parent image task channel is unavailable")
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -96,7 +97,7 @@ func (a *TripoAdaptor) DoResponse(c *gin.Context, resp *http.Response, _ *relayc
 	return id, body, nil
 }
 
-func (a *TripoAdaptor) ParseTaskResult(body []byte) (*relaycommon.TaskInfo, error) {
+func (a *TripoAdaptor) ParseTaskResult(poll taskcommon.PluginPoll, body []byte) (*relaycommon.TaskInfo, error) {
 	var t tripoResult
 	if err := common.Unmarshal(body, &t); err != nil {
 		return nil, err
@@ -105,22 +106,16 @@ func (a *TripoAdaptor) ParseTaskResult(body []byte) (*relaycommon.TaskInfo, erro
 	if err != nil {
 		return nil, err
 	}
-	info := &relaycommon.TaskInfo{TaskID: id}
-	switch strings.ToLower(t.Status) {
-	case "queued":
-		info.Status = model.TaskStatusQueued
-	case "running", "submitting", "uncertain", "retryable":
-		info.Status = model.TaskStatusInProgress
-	case "success":
-		if len(t.files()) == 0 {
-			return nil, errors.New("Tripo3D success without a downloadable model")
-		}
-		info.Status = model.TaskStatusSuccess
-	case "failed":
-		info.Status = model.TaskStatusFailure
+	status, err := poll.Status(body, false)
+	if err != nil {
+		return nil, err
+	}
+	info := &relaycommon.TaskInfo{TaskID: id, Status: status}
+	if status == model.TaskStatusSuccess && len(t.files()) == 0 {
+		return nil, errors.New("Tripo3D success without a downloadable model")
+	}
+	if status == model.TaskStatusFailure {
 		info.Reason = "Tripo3D task failed"
-	default:
-		return nil, errors.New("unknown Tripo3D task status")
 	}
 	return info, nil
 }

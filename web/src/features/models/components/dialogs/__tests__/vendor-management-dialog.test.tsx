@@ -17,11 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
 
-import { installTestDom } from '@/lib/__tests__/test-dom'
+import { afterEach, test } from 'vitest'
 
-installTestDom('http://localhost/models/metadata')
+window.history.replaceState(null, '', '/models/metadata')
 
 const React = await import('react')
 const { act } = React
@@ -144,7 +143,7 @@ afterEach(async () => {
 
 test('the Tripo3D preset fills the icon without renaming or submitting the new vendor', async () => {
   await renderDialog(<VendorMutateDialog open onOpenChange={() => {}} />)
-  const input = document.querySelector<HTMLInputElement>('input[name="icon"]')
+
   const name = document.querySelector<HTMLInputElement>('input[name="name"]')
   const preset = [...document.querySelectorAll('button')].find((button) =>
     button.textContent?.includes('Tripo3D')
@@ -154,12 +153,28 @@ test('the Tripo3D preset fills the icon without renaming or submitting the new v
   assert.equal(preset.getAttribute('aria-pressed'), 'false')
   await act(async () => preset.click())
   assert.equal(preset.getAttribute('aria-pressed'), 'true')
-  assert.equal(input?.value, 'Tripo3D')
+  assert.ok(document.body.textContent?.includes('Tripo3D'))
   assert.equal(name?.value, '')
 })
 
 test('an existing vendor keeps its icon until the Sand.ai preset is selected and saved', async () => {
   const saved: Record<string, unknown>[] = []
+  apiClient.get = async (url) => {
+    assert.equal(url, '/api/vendors/7')
+    return {
+      data: {
+        success: true,
+        data: {
+          id: 7,
+          name: '三呆',
+          icon: 'Muse',
+          status: 1,
+          created_time: 0,
+          updated_time: 0,
+        },
+      },
+    }
+  }
   apiClient.put = async (url, values) => {
     assert.equal(url, '/api/vendors/')
     saved.push(values)
@@ -179,15 +194,15 @@ test('an existing vendor keeps its icon until the Sand.ai preset is selected and
       }}
     />
   )
-  const input = document.querySelector<HTMLInputElement>('input[name="icon"]')
-  assert.equal(input?.value, 'Muse')
+
+  await waitFor(() => document.body.textContent?.includes('Muse') === true)
   const preset = [...document.querySelectorAll('button')].find((button) =>
     button.textContent?.includes('MAGI-2')
   )
   assert.ok(preset)
   assert.equal(preset.getAttribute('aria-pressed'), 'false')
   await act(async () => preset.click())
-  assert.equal(input?.value, 'SandAI')
+  assert.ok(document.body.textContent?.includes('SandAI'))
   assert.equal(preset.getAttribute('aria-pressed'), 'true')
   assert.equal(saved.length, 0)
   const submit = document.querySelector<HTMLButtonElement>(

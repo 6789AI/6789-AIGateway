@@ -2,6 +2,9 @@ package fluxport
 
 import (
 	"fmt"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	_ "github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -156,7 +159,11 @@ func TestPollUsesOriginalCredentialsAndIgnoresRedirects(t *testing.T) {
 }
 
 func TestFluxPortPollingStates(t *testing.T) {
-	_, err := (&TaskAdaptor{}).ParseTaskResult([]byte(`{"status":"success","assets":[]}`))
+	plugin, ok := jsplugin.DefaultRegistry.Get("fluxport")
+	require.True(t, ok)
+	poll := taskcommon.PluginPoll{Plugin: plugin}
+
+	_, err := (&TaskAdaptor{}).ParseTaskResult(poll, []byte(`{"status":"success","assets":[]}`))
 	require.Error(t, err, "an empty result must not trigger settlement")
 	for _, tc := range []struct{ status, want, reason string }{
 		{"queued", model.TaskStatusQueued, ""},
@@ -170,7 +177,7 @@ func TestFluxPortPollingStates(t *testing.T) {
 	} {
 		t.Run(tc.status, func(t *testing.T) {
 			body := []byte(fmt.Sprintf(`{"task_id":"imgtask_1","status":"%s","error":"provider reason"}`, tc.status))
-			result, err := (&TaskAdaptor{}).ParseTaskResult(body)
+			result, err := (&TaskAdaptor{}).ParseTaskResult(poll, body)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, result.Status)
 			assert.Equal(t, tc.reason, result.Reason)
@@ -179,6 +186,10 @@ func TestFluxPortPollingStates(t *testing.T) {
 }
 
 func TestSuccessfulOperationsExposeOnlyLocalResults(t *testing.T) {
+	plugin, ok := jsplugin.DefaultRegistry.Get("fluxport")
+	require.True(t, ok)
+	poll := taskcommon.PluginPoll{Plugin: plugin}
+
 	for _, tc := range []struct{ name, fields, expected string }{
 		{"images",
 			`"assets":[{"url":"/private/preview.png","download_url":"/private/file.png","width":1024},{"download_url":"/private/file2.png"}],
@@ -200,7 +211,7 @@ func TestSuccessfulOperationsExposeOnlyLocalResults(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := &TaskAdaptor{}
 			body := []byte(`{"task_id":"imgtask_private","status":"success","charged_amount":0.4,"status_url":"/private",` + tc.fields + "}")
-			result, err := a.ParseTaskResult(body)
+			result, err := a.ParseTaskResult(poll, body)
 			require.NoError(t, err)
 			require.Equal(t, model.TaskStatusSuccess, result.Status)
 			assert.Empty(t, result.Url)

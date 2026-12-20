@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useMemo } from 'react'
-import { useFieldArray, useForm } from 'react-hook-form'
+import { useFieldArray, useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
@@ -156,6 +156,10 @@ export function HeaderNavigationSection({
     resolver: zodResolver(headerNavSchema),
     defaultValues: formDefaults,
   })
+  const [pricingEnabled, rankingsEnabled] = useWatch({
+    control: form.control,
+    name: ['pricingEnabled', 'rankingsEnabled'],
+  })
   const { fields, append, move, remove } = useFieldArray({
     control: form.control,
     name: 'links',
@@ -166,7 +170,7 @@ export function HeaderNavigationSection({
     form.reset(formDefaults)
   }, [formDefaults, form])
 
-  const onSubmit = async (values: HeaderNavFormValues) => {
+  const onSubmit = (values: HeaderNavFormValues) => {
     const payload: HeaderNavModulesConfig = {
       ...config,
       home: values.home,
@@ -185,6 +189,7 @@ export function HeaderNavigationSection({
         requireAuth: values.rankingsRequireAuth,
       },
       links: values.links.map((link) => ({
+        ...config.links.find((saved) => saved.key === link.key),
         ...link,
         label: link.label.trim(),
         href: link.href.trim(),
@@ -197,7 +202,7 @@ export function HeaderNavigationSection({
       return
     }
 
-    await updateOption.mutateAsync({
+    updateOption.mutate({
       key: 'HeaderNavModules',
       value: serialized,
     })
@@ -261,7 +266,7 @@ export function HeaderNavigationSection({
   const accessModules: Array<{
     enabledKey: HeaderNavBooleanKey
     requireAuthKey: HeaderNavBooleanKey
-    requireAuthDependsOn: 'pricingEnabled' | 'rankingsEnabled'
+    enabled: boolean
     title: string
     description: string
     requireAuthTitle: string
@@ -270,7 +275,7 @@ export function HeaderNavigationSection({
     {
       enabledKey: 'pricingEnabled',
       requireAuthKey: 'pricingRequireAuth',
-      requireAuthDependsOn: 'pricingEnabled',
+      enabled: pricingEnabled,
       title: t('Model Square'),
       description: t('Public model catalog and pricing page.'),
       requireAuthTitle: t('Require login to view models'),
@@ -281,7 +286,7 @@ export function HeaderNavigationSection({
     {
       enabledKey: 'rankingsEnabled',
       requireAuthKey: 'rankingsRequireAuth',
-      requireAuthDependsOn: 'rankingsEnabled',
+      enabled: rankingsEnabled,
       title: t('Rankings'),
       description: t('Public rankings page based on live usage data.'),
       requireAuthTitle: t('Require login to view rankings'),
@@ -366,7 +371,7 @@ export function HeaderNavigationSection({
                           <Switch
                             checked={field.value}
                             onCheckedChange={field.onChange}
-                            disabled={!form.watch(module.requireAuthDependsOn)}
+                            disabled={!module.enabled}
                           />
                         </FormControl>
                         <FormMessage />

@@ -47,15 +47,14 @@ func BuildAPIBaseURL(baseURL, version, projectID, region string) string {
 	}
 
 	region = normalizeVertexRegion(region)
-	host := "aiplatform.googleapis.com"
+	host := region + "-aiplatform.googleapis.com"
 	switch region {
 	case "global":
+		host = "aiplatform.googleapis.com"
 	case "us", "eu":
+		// The US and EU multi-regions are served from their own hostnames.
 		host = "aiplatform." + region + ".rep.googleapis.com"
-	default:
-		host = region + "-aiplatform.googleapis.com"
 	}
-
 	if strings.TrimSpace(projectID) == "" {
 		return fmt.Sprintf("https://%s/%s", host, version)
 	}

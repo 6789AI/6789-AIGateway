@@ -17,34 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { after, describe, test } from 'node:test'
 
-import { Window } from 'happy-dom'
-
-const domWindow = new Window({ url: 'http://localhost/' })
-const domGlobals = [
-  'window',
-  'document',
-  'navigator',
-  'HTMLElement',
-  'HTMLInputElement',
-  'SVGElement',
-  'Node',
-  'Element',
-  'Event',
-  'CustomEvent',
-  'MutationObserver',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'getComputedStyle',
-] as const
-
-for (const key of domGlobals) {
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
+import { describe, test } from 'vitest'
 
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
@@ -61,11 +35,6 @@ await i18n.use(initReactI18next).init({
   lng: 'en',
   resources: { en: { translation: {} } },
 })
-
-const reactTestGlobals = globalThis as typeof globalThis & {
-  IS_REACT_ACT_ENVIRONMENT?: boolean
-}
-reactTestGlobals.IS_REACT_ACT_ENVIRONMENT = true
 
 const defaultValues = {
   TurnstileCheckEnabled: false,
@@ -87,8 +56,6 @@ const defaultValues = {
 }
 
 describe('bot protection settings', () => {
-  after(() => domWindow.close())
-
   test('switches provider settings and exposes independent feature toggles', async () => {
     const container = document.createElement('div')
     const actionsContainer = document.createElement('div')
@@ -135,7 +102,7 @@ describe('bot protection settings', () => {
     assert.ok(capButton)
     await act(async () => {
       capButton.dispatchEvent(
-        new domWindow.MouseEvent('click', { bubbles: true }) as unknown as Event
+        new window.MouseEvent('click', { bubbles: true }) as unknown as Event
       )
     })
 

@@ -3,7 +3,7 @@ package service
 import (
 	"fmt"
 	"net/http/httptest"
-	"os"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -12,17 +12,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func buildChannelAffinityStatsContextForTest(t *testing.T, ruleName, usingGroup, keyFP string) *gin.Context {
-	t.Helper()
-	entryKey := channelAffinityUsageCacheEntryKey(ruleName, usingGroup, keyFP)
-	cache := getChannelAffinityUsageCacheStatsCache()
-	_, err := cache.DeleteMany([]string{entryKey})
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, cleanupErr := cache.DeleteMany([]string{entryKey})
-		require.NoError(t, cleanupErr)
-	})
+var channelAffinityTestSeq atomic.Int64
 
+func affinityTestKeys(t *testing.T) (string, string) {
+	t.Helper()
+	key := fmt.Sprintf("%s:%d", t.Name(), channelAffinityTestSeq.Add(1))
+	return key, key
+}
+
+func buildChannelAffinityStatsContextForTest(ruleName, usingGroup, keyFP string) *gin.Context {
 	rec := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(rec)
 	setChannelAffinityContext(ctx, channelAffinityMeta{
@@ -36,10 +34,9 @@ func buildChannelAffinityStatsContextForTest(t *testing.T, ruleName, usingGroup,
 }
 
 func TestObserveChannelAffinityUsageCacheByRelayFormat_ClaudeMode(t *testing.T) {
-	ruleName := fmt.Sprintf("%s_%d", t.Name(), os.Getpid())
+	ruleName, keyFP := affinityTestKeys(t)
 	usingGroup := "default"
-	keyFP := "key_fp"
-	ctx := buildChannelAffinityStatsContextForTest(t, ruleName, usingGroup, keyFP)
+	ctx := buildChannelAffinityStatsContextForTest(ruleName, usingGroup, keyFP)
 
 	usage := &dto.Usage{
 		PromptTokens:     100,
@@ -63,10 +60,9 @@ func TestObserveChannelAffinityUsageCacheByRelayFormat_ClaudeMode(t *testing.T) 
 }
 
 func TestObserveChannelAffinityUsageCacheByRelayFormat_MixedMode(t *testing.T) {
-	ruleName := fmt.Sprintf("%s_%d", t.Name(), os.Getpid())
+	ruleName, keyFP := affinityTestKeys(t)
 	usingGroup := "default"
-	keyFP := "key_fp"
-	ctx := buildChannelAffinityStatsContextForTest(t, ruleName, usingGroup, keyFP)
+	ctx := buildChannelAffinityStatsContextForTest(ruleName, usingGroup, keyFP)
 
 	openAIUsage := &dto.Usage{
 		PromptTokens: 100,
@@ -93,10 +89,9 @@ func TestObserveChannelAffinityUsageCacheByRelayFormat_MixedMode(t *testing.T) {
 }
 
 func TestObserveChannelAffinityUsageCacheByRelayFormat_UnsupportedModeKeepsEmpty(t *testing.T) {
-	ruleName := fmt.Sprintf("%s_%d", t.Name(), os.Getpid())
+	ruleName, keyFP := affinityTestKeys(t)
 	usingGroup := "default"
-	keyFP := "key_fp"
-	ctx := buildChannelAffinityStatsContextForTest(t, ruleName, usingGroup, keyFP)
+	ctx := buildChannelAffinityStatsContextForTest(ruleName, usingGroup, keyFP)
 
 	usage := &dto.Usage{
 		PromptTokens: 100,

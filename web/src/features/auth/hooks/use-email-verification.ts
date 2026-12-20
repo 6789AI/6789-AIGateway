@@ -21,19 +21,17 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 
 import { useCountdown } from '@/hooks/use-countdown'
+import { handleServerError } from '@/lib/handle-server-error'
+import { AuthOperationError } from '@/lib/secure-verification'
+import { createServerError } from '@/lib/server-error-message'
 
 import { sendEmailVerification } from '../api'
 import { EMAIL_VERIFICATION_COUNTDOWN } from '../constants'
 
-interface UseEmailVerificationOptions {
-  botProtectionProof?: string
-  validateBotProtection?: () => boolean
-}
-
 /**
  * Hook for managing email verification code sending
  */
-export function useEmailVerification(options?: UseEmailVerificationOptions) {
+export function useEmailVerification(consumeProof: () => string | null) {
   const [isSending, setIsSending] = useState(false)
   const {
     secondsLeft,
@@ -50,27 +48,32 @@ export function useEmailVerification(options?: UseEmailVerificationOptions) {
       return false
     }
 
-    if (options?.validateBotProtection && !options.validateBotProtection()) {
-      return false
-    }
+    const proof = consumeProof()
+    if (proof === null) return false
 
     setIsSending(true)
     try {
-      const res = await sendEmailVerification(
-        email,
-        options?.botProtectionProof
-      )
+      const res = await sendEmailVerification(email, proof)
       if (res?.success) {
         startCountdown()
-        toast.success(i18next.t('Verification email sent'))
+        toast.success(
+          i18next.t(
+            'If this email is available for registration, we will send a verification code.'
+          )
+        )
         return true
       }
-      toast.error(
-        res?.message || i18next.t('Failed to send verification email')
+      handleServerError(
+        createServerError(res, i18next.t('Failed to send verification email'))
       )
       return false
-    } catch {
-      // Errors are handled by global interceptor
+    } catch (_error) {
+      handleServerError(
+        AuthOperationError.from(
+          _error,
+          i18next.t('Failed to send verification email')
+        )
+      )
       return false
     } finally {
       setIsSending(false)

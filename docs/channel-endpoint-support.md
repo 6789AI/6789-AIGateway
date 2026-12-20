@@ -7,7 +7,7 @@
 - 以仓库当前代码为准，不以供应商宣传页或路由是否存在作为唯一判断依据。
 - “支持”要求默认流程完整具备路由、请求转换、上游 URL、请求发送和响应处理；仅注册 Gin 路由不算支持。
 - 本文档按全局和渠道级 `PassThroughBodyEnabled` 均关闭的默认行为记录。开启透传后，上游可能接受更多端点，但不改变本表的默认支持结论。
-- 异步图像默认关闭；表中的“异步图像（配置）”仅在渠道高级设置显式开启并选择与上游匹配的 Ali、New API 或 FluxPort 协议后可用。
+- 异步图像默认关闭；表中的“异步图像（配置）”需在旧渠道高级设置中启用相应协议，或在 61 号渠道绑定相应任务插件。
 - 模型、API 版本、区域、密钥类型或自定义 Base URL 造成的供应商限制，记录为“条件支持”。
 - `GET /v1/models` 等模型目录接口主要返回本系统可用模型，不代表所选上游渠道支持表中的所有推理端点。
 
@@ -94,7 +94,10 @@
 | 57 | ChatGPT Subscription (Codex) | Resp、Compact、Alpha | - | - | - | 明确拒绝 Chat、Msg、Gemini、Embedding、Image、Audio 和 Rank |
 | 58 | Advanced Custom | 按 route/converter 配置 | 按配置 | 按配置 | RT（按配置）、异步图像（配置） | 可覆盖已注册同步路由和 Alpha；无视频 TaskAdaptor |
 | 59 | Sub2API | Chat、Comp、Msg、Resp、Compact、Gemini、Mod、Alpha | Emb | ImgG、ImgE | 异步图像（配置） | 继承 New API 适配器；Audio、Rank、RT 和 Video 不支持 |
-| 60 | New API | Chat、Comp、Msg、Resp、Compact、Gemini、Mod、Alpha | Emb | ImgG、ImgE | 异步图像（配置） | 适配器明确拒绝 Audio 和 Rank；无 RT 和 Video |
+| 60 | New API | Chat、Comp、Msg、Resp、Compact、Gemini、Mod、Alpha | Emb | ImgG、ImgE | 异步图像（配置）、任务扩展（条件） | 无 RT。插件须声明支持 new_api 上游并显式绑定 |
+| 61 | Task Plugin | 由插件声明。部分支持 Resp | 由插件声明 | ImgG、ImgE（条件） | 统一视频、异步图片、Tripo3D、原生任务路由（按插件） | 仅已启用的绑定、协议、模型及配置生效。下表列出本站插件 |
+| 62 | vLLM | Chat、Comp、Resp、Msg（透传） | Emb（透传） | - | - | 内置 Advanced Custom 预设。模型目录与透传能力取决于上游 |
+| 63 | SGLang | Chat、Comp、Resp、Msg（透传） | Emb（透传）、Rank（转换） | - | - | 内置 Advanced Custom 预设。排序转换至 /v1/rerank |
 
 ### Gemini 和 Vertex AI 图像参数
 
@@ -143,19 +146,32 @@ Gemini 和 Vertex AI 渠道中的正式 Nano Banana 型号支持 OpenAI `/v1/ima
 
 ## 视频和异步任务端点
 
+rc.53 的任务插件由 `plugins/tasks/<key>/plugin.js` 注册。选择 61 号渠道时，保存 `setting.task_plugin_key`，配置该插件的上游地址、认证和模型。已有渠道沿用原来的开关和协议。名称相同的普通同步请求仍需经过渠道匹配。后台轮询必须启用，插件及对应模型必须处于可用状态。
+
+| 61 号渠道绑定 | 客户端使用方式 | 旧任务兼容 |
+| --- | --- | --- |
+| `fluxport_video` | `POST /v1/videos` 提交 `minimax-h3-满血`，支持模型别名。仅 JSON，202 后按任务号查单 | 类型 1、55 显式启用 FluxPort 时使用相同实现。普通 MiniMax 视频归 `hailuo`，Sora 归 `sora` |
+| `alibaba` | 包括 `wanx-v1` 的受支持 Ali 异步模型可显式请求 202，普通同步图片请求按 `openai_image` 处理 | 沿用 `async_image_ali` 及历史 17 号图片任务。同步模型排除项由 `qwen.sync_image_models` 控制 |
+| `async_image_new_api` | 显式异步图片请求。按渠道填写真实上游模型或映射，保留扩展参数 | 沿用原平台、提交地址和认证快照 |
+| `fluxport` | `midjourney-v8.2` 异步图片，支持父任务操作及按原图序号下载 | 保留既有 FluxPort 图片任务。一次操作返回多张图仍按一次计费 |
+| `tripo3d` | 下表列出的上传、生成、网格处理及查询路径。免费上传由网关处理 | 已保存的任务 ID、凭据和查询路径继续有效，创建 ID 与作品 ID 分开核验 |
+
+任务插件提供请求描述、回执解析、状态转换及声明的用量字段。网关校验地址、请求参数、素材和计费数量，保存原始大整数 ID 和轮询凭据，负责幂等、结算及权限检查。官方同步 Go 渠道继续使用原转换器。通用插件的 `GET /v1/tasks/:key` 和产物接口按任务所有权或授权链接访问，原生路由由启用插件的声明决定。
+
+
 | 客户端入口 | 支持的渠道类型 | 说明 |
 | --- | --- | --- |
-| `POST /v1/videos` | OpenAI、Sora、Gemini、Vertex AI、Ali、Kling、Jimeng、Vidu、VolcEngine、DoubaoVideo、MiniMax | 统一视频创建入口。OpenAI / Sora 显式选择 FluxPort 时接收 H3 JSON 并返回 202。 |
+| `POST /v1/videos` | OpenAI、Sora、Gemini、Vertex AI、Ali、Kling、Jimeng、Vidu、VolcEngine、DoubaoVideo、MiniMax、支持 openai_video 的任务插件 | 统一视频创建入口。OpenAI / Sora 显式选择 FluxPort 时接收 H3 JSON 并返回 202。 |
 | `GET /v1/videos/:task_id` | 上述视频任务渠道 | 查询本系统任务。FluxPort 视频由后台轮询，客户端读取本地快照 |
 | `POST /v1/videos/:video_id/remix` | OpenAI、Sora | 只有 OpenAI 协议的 Sora/OpenAI 任务适配器实现真正的 remix 上游路径；FluxPort 配置拒绝 remix |
-| `GET /v1/videos/:task_id/content`、`HEAD /v1/videos/:task_id/content` | 已完成且具有可代理内容的视频任务 | 公共内容能力 URL。FluxPort 通过原任务的地址和密钥下载，支持断点续传，未就绪返回 409，过期返回 410。视频代理支持 `Range` / `If-Range`，并转发 `206` / `416` 状态；视频响应不透传会阻止浏览器直接播放的上游 CSP |
+| `GET /v1/videos/:task_id/content`、`HEAD /v1/videos/:task_id/content` | 已完成且具有可代理内容的视频任务 | 插件视频按鉴权规则访问，历史视频渠道的公开链接及 H3 以不可猜测的任务号访问。图片、音频和 3D 任务不能通过视频链接下载。FluxPort 通过原任务的地址和密钥下载，支持断点续传，未就绪返回 409，过期返回 410。视频代理支持 `Range` / `If-Range`，并转发 `206` / `416` 状态；视频响应不透传会阻止浏览器直接播放的上游 CSP |
 | `POST /v1/video/generations`、`GET /v1/video/generations/:task_id` | 与统一视频任务渠道相同 | 旧版兼容入口。FluxPort 仍使用 H3 JSON 创建，旧版查询返回通用任务结构 |
 | `/kling/v1/videos/text2video`、`/kling/v1/videos/image2video` 及查询路由 | Kling | Kling 官方格式兼容入口 |
 | `POST /jimeng/` | Jimeng | 即梦官方格式入口 |
-| `POST /v1/images/generations`，请求 `async=true` 或 Header `Prefer: respond-async` | 表中标记“异步图像（配置）”且已开启开关的渠道 | 按渠道选择 Ali、New API 或 FluxPort 提交协议；协议与上游不匹配时直接报错，不降级同步 |
+| `POST /v1/images/generations`，请求 `async=true` 或 Header `Prefer: respond-async` | 已配置异步图片协议的渠道或上表对应的 61 号插件渠道 | 按渠道选择 Ali、New API 或 FluxPort 提交协议；协议与上游不匹配时直接报错，不降级同步 |
 | `GET /v1/images/generations/:task_id` | 异步图像任务 | 查询本系统任务；提交时已快照上游轮询 URL 与认证配置 |
 | `GET /v1/images/generations/:task_id/assets/:index` | FluxPort 已完成的图片任务 | 使用当前用户的 New API 令牌下载原图，序号从 0 开始。上游密钥只在服务端使用 |
-| `POST /v1/tripo3d/upload` | 标有异步图像配置且选择 FluxPort 的渠道 | 上传一个文件，返回临时地址，不创建计费任务 |
+| `POST /v1/tripo3d/upload` | 旧渠道选择 FluxPort 异步协议，或 61 号渠道绑定 tripo3d | 上传一个文件，返回临时地址，不创建计费任务 |
 | `POST /v1/tripo3d/generate` | 同上 | Tripo3D 3.1 / 3.0 文字、单图、多视角生成 |
 | `POST /v1/tripo3d/mesh/segment`、`/v1/tripo3d/mesh/decimate`、`/v1/tripo3d/mesh/image2decimate` | 同上 | 拆分 GLB、重拓扑 FBX、图片生成低面模型，分别按对应的模型 ID 计价 |
 | `GET /v1/tripo3d/query/:task_id`、`GET /v1/tripo3d/works/:task_id` | 同上 | 分别查询生成和网格处理任务。提交时的 New API 令牌即使额度用尽仍可查询原任务，禁用或过期则拒绝 |
@@ -184,7 +200,7 @@ Idempotency-Key: mj-request-001
 
 ### FluxPort Tripo3D
 
-推荐单独配置 OpenAI 渠道，代理地址填 `https://api.uselg.top`，使用已开通 Tripo3D 分组的流港密钥。在高级设置中启用异步生图，选择 FluxPort。该开关也控制以下 3D 路由。创建任务时使用 JSON，无需 `async` 字段。不支持流式输出和骨骼绑定。详见[流港 Tripo3D 接口说明](https://uselg.top/docs?model=tripo3d-v3.1-20260211&group_id=169&offer_id=media_89f25209045bcf3b87db294d24fa57cc)。
+可绑定 `tripo3d` 插件，也可单独配置 OpenAI 渠道。代理地址填 `https://api.uselg.top`，使用已开通 Tripo3D 分组的流港密钥。旧渠道在高级设置中启用异步生图，选择 FluxPort。创建任务时使用 JSON，无需 `async` 字段。不支持流式输出和骨骼绑定。详见[流港 Tripo3D 接口说明](https://uselg.top/docs?model=tripo3d-v3.1-20260211&group_id=169&offer_id=media_89f25209045bcf3b87db294d24fa57cc)。
 
 将需要的模型 ID 添加到渠道并分别配置按次价格。生成和上传接受完整 ID、去掉 `tripo3d-` 前缀的短版本号或渠道映射别名，省略时默认使用 3.1。网格操作由路径决定模型。每个任务预扣一次，明确失败后退款。文件数量、组件数量和贴图分辨率不增加计费次数，上传和查单免费。
 

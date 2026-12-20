@@ -22,3 +22,5 @@ bun run dev -- --host 0.0.0.0 --port 5173
 ## 运维文档
 
 - [邀请关系风控查询](docs/affiliate-risk-control.md)
+- [渠道与任务插件支持范围](docs/channel-endpoint-support.md)
+- [New API rc.53 本地对齐记录](docs/upstream-alignment-results.md)

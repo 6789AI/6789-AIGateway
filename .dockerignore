@@ -10,3 +10,10 @@ docs
 /web/node_modules
 /web/dist
 !THIRD-PARTY-LICENSES.md
+
+# Local-only working data
+.codex-*
+.env
+*.db*
+.air
+logs

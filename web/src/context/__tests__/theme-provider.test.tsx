@@ -17,36 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { after, beforeEach, describe, test } from 'node:test'
 
-import { Window } from 'happy-dom'
-
-const domWindow = new Window({ url: 'http://localhost/' })
-const domGlobals = [
-  'window',
-  'document',
-  'HTMLElement',
-  'Node',
-  'Element',
-  'Event',
-  'MutationObserver',
-] as const
-
-for (const key of domGlobals) {
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
+import { beforeEach, describe, test } from 'vitest'
 
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { ThemeProvider, useTheme } = await import('../theme-provider')
-
-const reactTestGlobals = globalThis as typeof globalThis & {
-  IS_REACT_ACT_ENVIRONMENT?: boolean
-}
-reactTestGlobals.IS_REACT_ACT_ENVIRONMENT = true
 
 function ThemeState() {
   const theme = useTheme()
@@ -63,10 +39,6 @@ describe('theme provider default', () => {
   beforeEach(() => {
     document.cookie = 'vite-ui-theme=; path=/; max-age=0'
     document.documentElement.classList.remove('light', 'dark')
-  })
-
-  after(() => {
-    domWindow.close()
   })
 
   test('uses light mode when no preference has been saved', async () => {
@@ -94,7 +66,7 @@ describe('theme provider default', () => {
   })
 
   test('keeps an explicitly saved dark preference', async () => {
-    document.cookie = 'vite-ui-theme=dark; path=/'
+    window.localStorage.setItem('newapi:theme:v1:mode', 'dark')
     const container = document.createElement('div')
     document.body.append(container)
     const root = createRoot(container)

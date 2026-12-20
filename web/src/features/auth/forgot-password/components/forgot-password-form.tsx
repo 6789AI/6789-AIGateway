@@ -42,6 +42,9 @@ import {
 } from '@/features/auth/constants'
 import { useBotProtection } from '@/features/auth/hooks/use-bot-protection'
 import { useCountdown } from '@/hooks/use-countdown'
+import { handleServerError } from '@/lib/handle-server-error'
+import { AuthOperationError } from '@/lib/secure-verification'
+import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 export function ForgotPasswordForm({
@@ -66,7 +69,8 @@ export function ForgotPasswordForm({
     !botProtection.isEnabled || Boolean(botProtection.proof)
 
   async function onSubmit(data: z.infer<typeof forgotPasswordFormSchema>) {
-    if (!botProtection.validate()) return
+    if (isLoading || isActive || !botProtection.validate()) return
+    botProtection.consumeProof()
 
     setIsLoading(true)
     try {
@@ -74,12 +78,18 @@ export function ForgotPasswordForm({
       if (res?.success) {
         form.reset()
         startCountdown()
-        toast.success(t('Reset email sent, please check your inbox'))
+        toast.success(
+          t('If this email is registered, we will send a password reset link.')
+        )
       } else {
-        toast.error(res?.message || t('Failed to send reset email'))
+        handleServerError(
+          createServerError(res, t('Failed to send reset email'))
+        )
       }
-    } catch {
-      // Errors are handled by global interceptor
+    } catch (_error) {
+      handleServerError(
+        AuthOperationError.from(_error, t('Failed to send reset email'))
+      )
     } finally {
       setIsLoading(false)
     }
@@ -97,9 +107,9 @@ export function ForgotPasswordForm({
           name='email'
           render={({ field }) => (
             <FormItem>
-              <FormLabel>Email</FormLabel>
+              <FormLabel>{t('Email')}</FormLabel>
               <FormControl>
-                <Input placeholder='name@example.com' {...field} />
+                <Input placeholder={t('name@example.com')} {...field} />
               </FormControl>
               <FormMessage />
             </FormItem>
@@ -120,11 +130,12 @@ export function ForgotPasswordForm({
         {botProtection.isEnabled && (
           <div className='mt-2'>
             <BotProtectionWidget
+              key={botProtection.widgetKey}
               provider={botProtection.provider}
               siteKey={botProtection.siteKey}
               capAPIEndpoint={botProtection.capAPIEndpoint}
               onVerify={botProtection.setProof}
-              onExpire={() => botProtection.setProof('')}
+              onExpire={botProtection.clearProof}
             />
           </div>
         )}

@@ -17,16 +17,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { describe, test } from 'node:test'
+
+import { describe, test } from 'vitest'
+
+import {
+  pricingOptions,
+  applyPriceSyncSelections,
+  pricingValuesByModel,
+} from '@/features/model-pricing/pricing'
 
 import {
   buildModelSnapshots,
   getSnapshotSignature,
 } from '../model-pricing-snapshots'
-import {
-  applyResolutionSelection,
-  getBillingCategory,
-} from '../upstream-ratio-sync-helpers'
 import {
   isVideoResolutionPricesMap,
   parseVideoResolutionPriceDraft,
@@ -82,30 +85,13 @@ describe('video quality prices', () => {
   })
   test('syncs quality prices without discarding an existing fixed price', () => {
     const prices = { '720p': 0.1, '768p': 0.2 }
-    const result = applyResolutionSelection(
-      { video: { model_price: 0.5 } },
-      {
-        video: {
-          video_resolution_prices: {
-            current: null,
-            upstreams: { upstream: prices },
-            confidence: { upstream: true },
-          },
-        },
-      },
-      {
-        model: 'video',
-        ratioType: 'video_resolution_prices',
-        value: prices,
-        sourceName: 'upstream',
-      }
+    const result = applyPriceSyncSelections(
+      pricingOptions({ ModelPrice: base.modelPrice }),
+      { video: { video_resolution_prices: prices } }
     )
-    assert.equal(
-      getBillingCategory('video_resolution_prices', prices),
-      'activity'
-    )
-    assert.deepEqual(result, {
-      video: { model_price: 0.5, video_resolution_prices: prices },
+    assert.deepEqual(pricingValuesByModel(result).get('video'), {
+      ModelPrice: 0.5,
+      'billing_setting.video_resolution_prices': prices,
     })
   })
 })

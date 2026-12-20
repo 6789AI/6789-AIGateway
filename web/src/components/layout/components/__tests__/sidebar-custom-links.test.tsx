@@ -17,42 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { after, describe, test } from 'node:test'
 
-import { Window } from 'happy-dom'
+import { describe, test } from 'vitest'
 
 import type { AuthUser } from '@/stores/auth-store'
-
-const domWindow = new Window({ url: 'http://localhost/' })
-const originals = new Map<string, PropertyDescriptor | undefined>()
-for (const key of [
-  'window',
-  'document',
-  'navigator',
-  'HTMLElement',
-  'SVGElement',
-  'Node',
-  'Element',
-  'ResizeObserver',
-  'MutationObserver',
-  'getComputedStyle',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'IS_REACT_ACT_ENVIRONMENT',
-] as const) {
-  originals.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: key === 'IS_REACT_ACT_ENVIRONMENT' ? true : domWindow[key],
-  })
-}
-after(() => {
-  domWindow.close()
-  for (const [key, descriptor] of originals) {
-    if (descriptor) Object.defineProperty(globalThis, key, descriptor)
-    else Reflect.deleteProperty(globalThis, key)
-  }
-})
 
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
@@ -65,6 +33,17 @@ const { I18nextProvider, initReactI18next } = await import('react-i18next')
 const { useAuthStore } = await import('@/stores/auth-store')
 const { ROLE } = await import('@/lib/roles')
 const { useSidebarView } = await import('@/hooks/use-sidebar-view')
+// jsdom has no Web Animations implementation. Base UI checks active scroll
+// animations before calculating the viewport position.
+if (!HTMLElement.prototype.getAnimations) {
+  Object.defineProperty(HTMLElement.prototype, 'getAnimations', {
+    configurable: true,
+    writable: true,
+    value: () => [],
+  })
+}
+
+const { CommandMenu } = await import('@/components/command-menu')
 const { SearchProvider } = await import('@/context/search-provider')
 const { SidebarProvider } = await import('@/components/ui/sidebar')
 const { NavGroup } = await import('../nav-group')
@@ -243,7 +222,7 @@ describe('built-in sidebar labels', () => {
       async () => {
         await act(async () => {
           document.dispatchEvent(
-            new domWindow.KeyboardEvent('keydown', {
+            new window.KeyboardEvent('keydown', {
               ctrlKey: true,
               key: 'k',
             }) as unknown as KeyboardEvent
@@ -265,6 +244,7 @@ describe('built-in sidebar labels', () => {
       () => (
         <SearchProvider>
           <RootSidebar />
+          <CommandMenu />
         </SearchProvider>
       )
     )
@@ -347,6 +327,34 @@ describe('custom sidebar links', () => {
     )
   })
 
+  test('hides plugin configuration links from non-root administrators', async () => {
+    const settings = {
+      customLinks: {
+        console: [
+          {
+            key: 'custom-plugins',
+            label: 'Plugin management',
+            href: '/task-plugins/',
+          },
+          {
+            key: 'custom-processing',
+            label: 'Processing settings',
+            href: `${location.origin}/request-processing?mode=rules`,
+          },
+        ],
+      },
+    }
+    await withSidebar(settings, { role: ROLE.ADMIN }, (sidebar) => {
+      assert.doesNotMatch(
+        sidebar.textContent ?? '',
+        /Plugin management|Processing settings/
+      )
+    })
+    await withSidebar(settings, { role: ROLE.SUPER_ADMIN }, (sidebar) => {
+      assert.match(sidebar.textContent ?? '', /Plugin management/)
+      assert.match(sidebar.textContent ?? '', /Processing settings/)
+    })
+  })
   test('respects permissions for nested and legacy paths even in a different section', async () => {
     await withSidebar(
       {
@@ -375,9 +383,13 @@ describe('custom sidebar links', () => {
         personal: { topup: false },
         customLinks: {
           console: [
-            { ...help, href: 'http://localhost/console/user' },
-            { ...docs, href: 'http://localhost/wallet?tab=balance' },
-            { key: 'custom-faq', label: 'FAQ', href: 'http://localhost/help' },
+            { ...help, href: `${window.location.origin}/console/user` },
+            { ...docs, href: `${window.location.origin}/wallet?tab=balance` },
+            {
+              key: 'custom-faq',
+              label: 'FAQ',
+              href: `${window.location.origin}/help`,
+            },
             {
               key: 'custom-team',
               label: 'Team',
@@ -391,7 +403,7 @@ describe('custom sidebar links', () => {
         assert.doesNotMatch(sidebar.textContent ?? '', /Guide|Support/)
         assert.equal(
           sidebar.querySelector<HTMLAnchorElement>(
-            'a[href="http://localhost/help"]'
+            `a[href="${window.location.origin}/help"]`
           )?.target,
           '_blank'
         )

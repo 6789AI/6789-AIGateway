@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
@@ -52,18 +53,18 @@ type taskResponse struct {
 	Message       string          `json:"message"`
 }
 
-func (a *TaskAdaptor) ParseTaskResult(body []byte) (*relaycommon.TaskInfo, error) {
+func (a *TaskAdaptor) ParseTaskResult(poll taskcommon.PluginPoll, body []byte) (*relaycommon.TaskInfo, error) {
 	var upstream taskResponse
 	if err := common.Unmarshal(body, &upstream); err != nil {
 		return nil, fmt.Errorf("decode FluxPort image task result: %w", err)
 	}
-	result := &relaycommon.TaskInfo{TaskID: upstream.TaskID}
-	switch strings.ToLower(strings.TrimSpace(upstream.Status)) {
-	case "queued":
-		result.Status = model.TaskStatusQueued
-	case "dispatching", "running", "paused", "pending", "uncertain":
-		result.Status = model.TaskStatusInProgress
-	case "success":
+	status, err := poll.Status(body, false)
+	if err != nil {
+		return nil, err
+	}
+	result := &relaycommon.TaskInfo{TaskID: upstream.TaskID, Status: status}
+	switch status {
+	case model.TaskStatusSuccess:
 		// A single operation may return multiple images, just text (describe)
 		// or a confirmation button. None changes the per-operation price.
 		hasResult := upstream.RequiresModal != nil && *upstream.RequiresModal
@@ -80,9 +81,7 @@ func (a *TaskAdaptor) ParseTaskResult(body []byte) (*relaycommon.TaskInfo, error
 		if !hasResult {
 			return nil, fmt.Errorf("FluxPort success response has no result")
 		}
-		result.Status = model.TaskStatusSuccess
-	case "failed", "canceled", "cancelled", "client_disconnected":
-		result.Status = model.TaskStatusFailure
+	case model.TaskStatusFailure:
 		switch common.GetJsonType(upstream.Error) {
 		case "string":
 			result.Reason = common.JsonRawMessageToString(upstream.Error)
@@ -104,8 +103,7 @@ func (a *TaskAdaptor) ParseTaskResult(body []byte) (*relaycommon.TaskInfo, error
 			result.Reason = strings.ReplaceAll(result.Reason, upstream.TaskID, "[task]")
 		}
 		result.Reason = common.MaskSensitiveInfo(result.Reason)
-	default:
-		return nil, fmt.Errorf("unknown FluxPort task status %q", upstream.Status)
+
 	}
 	return result, nil
 }

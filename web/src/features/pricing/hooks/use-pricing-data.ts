@@ -20,20 +20,20 @@ import { useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 
 import { useStatus } from '@/hooks/use-status'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getPricing } from '../api'
 
-const PRICING_REFRESH_INTERVAL = 15_000
-
-export function usePricingData() {
+export function usePricingData(enabled = true) {
   const { status } = useStatus()
 
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['pricing'],
-    queryFn: getPricing,
-    staleTime: PRICING_REFRESH_INTERVAL,
-    refetchInterval: PRICING_REFRESH_INTERVAL,
+    queryFn: async () => requireServerSuccess(await getPricing()),
+    staleTime: 15_000,
+    refetchInterval: 15_000,
     refetchIntervalInBackground: false,
+    enabled,
   })
 
   // Ensure rates never reach zero to prevent division errors
@@ -73,6 +73,7 @@ export function usePricingData() {
     usableGroup: data?.usable_group ?? {},
     endpointMap: data?.supported_endpoint ?? {},
     autoGroups: data?.auto_groups ?? [],
+    modelOrder: data?.model_order,
     isLoading,
     error,
     refetch,

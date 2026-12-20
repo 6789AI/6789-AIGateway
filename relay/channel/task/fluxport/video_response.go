@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
@@ -130,7 +131,7 @@ func VideoAssetStatus(data []byte) (available, expired bool, err error) {
 	return available, expired, nil
 }
 
-func (a *VideoAdaptor) ParseTaskResult(body []byte) (*relaycommon.TaskInfo, error) {
+func (a *VideoAdaptor) ParseTaskResult(poll taskcommon.PluginPoll, body []byte) (*relaycommon.TaskInfo, error) {
 	var result videoResult
 	if err := common.Unmarshal(body, &result); err != nil {
 		return nil, err
@@ -139,29 +140,22 @@ func (a *VideoAdaptor) ParseTaskResult(body []byte) (*relaycommon.TaskInfo, erro
 	if err != nil {
 		return nil, err
 	}
-	info := &relaycommon.TaskInfo{TaskID: id}
-	switch strings.ToLower(result.Status) {
-	case "queued":
-		info.Status = model.TaskStatusQueued
-	case "in_progress", "paused", "pending_confirmation":
-		info.Status = model.TaskStatusInProgress
-	case "completed":
-		// Saving is transient. Expiration after successful generation does
-		// not mean the task failed and must not trigger a refund.
-		available, expired := result.assetStatus()
-		if available || expired {
-			info.Status = model.TaskStatusSuccess
-		} else {
-			info.Status = model.TaskStatusInProgress
-		}
-	case "failed":
-		info.Status = model.TaskStatusFailure
+	available, expired := result.assetStatus()
+	status, err := poll.Status(body, expired)
+	if err != nil {
+		return nil, err
+	}
+	// A plugin cannot settle an unfinished file. Expiration of a completed
+	// generation never gives a refund.
+	if status == model.TaskStatusSuccess && !available && !expired {
+		return nil, errors.New("FluxPort video is unavailable")
+	}
+	info := &relaycommon.TaskInfo{TaskID: id, Status: status}
+	if status == model.TaskStatusFailure {
 		info.Reason = videoFailureMessage
-	case "canceled", "cancelled":
-		info.Status = model.TaskStatusFailure
-		info.Reason = "FluxPort video generation canceled"
-	default:
-		return nil, errors.New("unknown FluxPort video task status")
+		if strings.EqualFold(result.Status, "canceled") || strings.EqualFold(result.Status, "cancelled") {
+			info.Reason = "FluxPort video generation canceled"
+		}
 	}
 	return info, nil
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	taskdto "github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -57,6 +58,7 @@ func TestRelayUpstreamQuotaErrorForClient(t *testing.T) {
 }
 
 func TestRelayPreservesLocalWalletAndTokenQuotaFailures(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	db := setupModelListControllerTestDB(t)
 	require.NoError(t, db.AutoMigrate(&model.Token{}))
 	require.NoError(t, db.Create(&model.User{Id: 1, Username: "local", Quota: 15000}).Error)
@@ -69,6 +71,8 @@ func TestRelayPreservesLocalWalletAndTokenQuotaFailures(t *testing.T) {
 	})
 
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	ctx.Request.Header.Set("Accept-Language", "zh")
 	info := &relaycommon.RelayInfo{UserId: 1, TokenKey: "local-token", ForcePreConsume: true}
 	info.UserSetting.BillingPreference = "wallet_only"
 	wallet := service.PreConsumeBilling(ctx, 30000, info)
@@ -120,5 +124,20 @@ func TestRespondTaskErrorHidesOnlyUpstreamQuota(t *testing.T) {
 		var response taskdto.TaskError
 		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
 		assert.Equal(t, taskdto.TaskError{Code: tc.code, Message: tc.message}, response)
+	}
+}
+
+func TestTaskPluginProtocolsHideUpstreamQuota(t *testing.T) {
+	for name, respond := range map[string]func(*gin.Context, *taskdto.TaskError){"image": respondTaskPluginImageError, "responses": respondPluginProtocolSubmissionError} {
+		t.Run(name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+			respond(c, service.TaskErrorWrapper(errors.New(`{"code":"insufficient_quota","message":"private-balance-4813"}`), "invalid_request", http.StatusBadRequest))
+			assert.Equal(t, 400, recorder.Code)
+			assert.Contains(t, recorder.Body.String(), common.UpstreamQuotaErrorMessage)
+			assert.NotContains(t, recorder.Body.String(), "4813")
+			assert.NotContains(t, recorder.Body.String(), "insufficient_quota")
+		})
 	}
 }

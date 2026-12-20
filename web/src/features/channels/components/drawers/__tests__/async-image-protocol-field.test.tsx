@@ -17,13 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
 
-import { installTestDom } from '@/lib/__tests__/test-dom'
+import { test } from 'vitest'
 
 import type { ChannelFormValues } from '../../../lib/channel-form'
-
-installTestDom()
 
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')

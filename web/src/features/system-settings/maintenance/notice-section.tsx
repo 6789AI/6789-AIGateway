@@ -80,135 +80,135 @@ type NoticeSectionProps = {
   defaultValues: NoticeFormValues
 }
 
+function createNoticeSchema(t: (key: string) => string) {
+  const colorError = t('Colors must use a 6-digit hex value')
+  const color = z.string().regex(hexColorPattern, colorError)
+  const emojiDensity = z
+    .number()
+    .int()
+    .min(MIN_EMOJI_DENSITY)
+    .max(MAX_EMOJI_DENSITY)
+  const effectColor = z
+    .string()
+    .refine((value) => value === '' || hexColorPattern.test(value), colorError)
+  return z
+    .object({
+      Notice: z.string(),
+      GlobalBannerEnabled: z.boolean(),
+      GlobalBannerContent: z.string().max(300),
+      GlobalBannerBackgroundColor: color,
+      GlobalBannerTextColor: color,
+      GlobalBannerIcon: z
+        .string()
+        .refine(
+          (value) => [...value.trim()].length <= 100,
+          t('Custom banner characters must not exceed 100 characters')
+        ),
+      GlobalBannerEffectEnabled: z.boolean(),
+      GlobalBannerEffectPreset: z.enum(BANNER_EFFECT_PRESETS),
+      GlobalBannerEffectEmojiTheme: z.enum(BANNER_EMOJI_THEMES),
+      GlobalBannerEffectEmojiDensity: emojiDensity,
+      GlobalBannerEffectColor: effectColor,
+      GlobalBannerEffectHighlightColor: effectColor,
+      GlobalBannerCountdownEnabled: z.boolean(),
+      GlobalBannerCountdownEndAt: z.number().int().nonnegative(),
+      GlobalBannerLinkURL: z.string().trim().max(2048),
+      GlobalBannerButtonText: z.string().trim().max(50),
+      GlobalBannerButtonColor: color,
+      MarketingBannerEnabled: z.boolean(),
+      MarketingBannerContent: z.string().max(300),
+      MarketingBannerBackgroundColor: color,
+      MarketingBannerTextColor: color,
+      MarketingBannerIcon: z
+        .string()
+        .refine(
+          (value) => [...value.trim()].length <= 100,
+          t('Custom banner characters must not exceed 100 characters')
+        ),
+      MarketingBannerEffectEnabled: z.boolean(),
+      MarketingBannerEffectPreset: z.enum(BANNER_EFFECT_PRESETS),
+      MarketingBannerEffectEmojiTheme: z.enum(BANNER_EMOJI_THEMES),
+      MarketingBannerEffectEmojiDensity: emojiDensity,
+      MarketingBannerEffectColor: effectColor,
+      MarketingBannerEffectHighlightColor: effectColor,
+      MarketingBannerCountdownEnabled: z.boolean(),
+      MarketingBannerCountdownEndAt: z.number().int().nonnegative(),
+      MarketingBannerLinkURL: z.string().trim().max(2048),
+      MarketingBannerButtonText: z.string().trim().max(50),
+      MarketingBannerButtonColor: color,
+    })
+    .superRefine((values, context) => {
+      if (
+        values.GlobalBannerEnabled &&
+        values.GlobalBannerContent.trim().length === 0
+      ) {
+        context.addIssue({
+          code: 'custom',
+          path: ['GlobalBannerContent'],
+          message: t(
+            'Content is required when the global announcement banner is enabled'
+          ),
+        })
+      }
+      if (
+        values.GlobalBannerEnabled &&
+        values.GlobalBannerCountdownEnabled &&
+        values.GlobalBannerCountdownEndAt <= Date.now() / 1000
+      ) {
+        context.addIssue({
+          code: 'custom',
+          path: ['GlobalBannerCountdownEndAt'],
+          message: t('Countdown end time must be in the future'),
+        })
+      }
+      const globalLink = values.GlobalBannerLinkURL.trim()
+      if (globalLink) {
+        let validGlobalLink = /^\/(?!\/)/.test(globalLink)
+        if (!validGlobalLink) {
+          try {
+            const parsed = new URL(globalLink)
+            validGlobalLink =
+              parsed.protocol === 'http:' || parsed.protocol === 'https:'
+          } catch {
+            validGlobalLink = false
+          }
+        }
+        if (!validGlobalLink) {
+          context.addIssue({
+            code: 'custom',
+            path: ['GlobalBannerLinkURL'],
+            message: t('Enter an HTTP(S) URL or a site path starting with /'),
+          })
+        }
+      }
+      const link = values.MarketingBannerLinkURL.trim()
+      if (link) {
+        let validLink = /^\/(?!\/)/.test(link)
+        if (!validLink) {
+          try {
+            const parsed = new URL(link)
+            validLink =
+              parsed.protocol === 'http:' || parsed.protocol === 'https:'
+          } catch {
+            validLink = false
+          }
+        }
+        if (!validLink) {
+          context.addIssue({
+            code: 'custom',
+            path: ['MarketingBannerLinkURL'],
+            message: t('Enter an HTTP(S) URL or a site path starting with /'),
+          })
+        }
+      }
+    })
+}
+
 export function NoticeSection(props: NoticeSectionProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
-  const noticeSchema = useMemo(() => {
-    const colorError = t('Colors must use a 6-digit hex value')
-    const color = z.string().regex(hexColorPattern, colorError)
-    const emojiDensity = z
-      .number()
-      .int()
-      .min(MIN_EMOJI_DENSITY)
-      .max(MAX_EMOJI_DENSITY)
-    const effectColor = z
-      .string()
-      .refine(
-        (value) => value === '' || hexColorPattern.test(value),
-        colorError
-      )
-    return z
-      .object({
-        Notice: z.string(),
-        GlobalBannerEnabled: z.boolean(),
-        GlobalBannerContent: z.string().max(300),
-        GlobalBannerBackgroundColor: color,
-        GlobalBannerTextColor: color,
-        GlobalBannerIcon: z
-          .string()
-          .refine(
-            (value) => [...value.trim()].length <= 100,
-            t('Custom banner characters must not exceed 100 characters')
-          ),
-        GlobalBannerEffectEnabled: z.boolean(),
-        GlobalBannerEffectPreset: z.enum(BANNER_EFFECT_PRESETS),
-        GlobalBannerEffectEmojiTheme: z.enum(BANNER_EMOJI_THEMES),
-        GlobalBannerEffectEmojiDensity: emojiDensity,
-        GlobalBannerEffectColor: effectColor,
-        GlobalBannerEffectHighlightColor: effectColor,
-        GlobalBannerCountdownEnabled: z.boolean(),
-        GlobalBannerCountdownEndAt: z.number().int().nonnegative(),
-        GlobalBannerLinkURL: z.string().trim().max(2048),
-        GlobalBannerButtonText: z.string().trim().max(50),
-        GlobalBannerButtonColor: color,
-        MarketingBannerEnabled: z.boolean(),
-        MarketingBannerContent: z.string().max(300),
-        MarketingBannerBackgroundColor: color,
-        MarketingBannerTextColor: color,
-        MarketingBannerIcon: z
-          .string()
-          .refine(
-            (value) => [...value.trim()].length <= 100,
-            t('Custom banner characters must not exceed 100 characters')
-          ),
-        MarketingBannerEffectEnabled: z.boolean(),
-        MarketingBannerEffectPreset: z.enum(BANNER_EFFECT_PRESETS),
-        MarketingBannerEffectEmojiTheme: z.enum(BANNER_EMOJI_THEMES),
-        MarketingBannerEffectEmojiDensity: emojiDensity,
-        MarketingBannerEffectColor: effectColor,
-        MarketingBannerEffectHighlightColor: effectColor,
-        MarketingBannerCountdownEnabled: z.boolean(),
-        MarketingBannerCountdownEndAt: z.number().int().nonnegative(),
-        MarketingBannerLinkURL: z.string().trim().max(2048),
-        MarketingBannerButtonText: z.string().trim().max(50),
-        MarketingBannerButtonColor: color,
-      })
-      .superRefine((values, context) => {
-        if (
-          values.GlobalBannerEnabled &&
-          values.GlobalBannerContent.trim().length === 0
-        ) {
-          context.addIssue({
-            code: 'custom',
-            path: ['GlobalBannerContent'],
-            message: t(
-              'Content is required when the global announcement banner is enabled'
-            ),
-          })
-        }
-        if (
-          values.GlobalBannerEnabled &&
-          values.GlobalBannerCountdownEnabled &&
-          values.GlobalBannerCountdownEndAt <= Date.now() / 1000
-        ) {
-          context.addIssue({
-            code: 'custom',
-            path: ['GlobalBannerCountdownEndAt'],
-            message: t('Countdown end time must be in the future'),
-          })
-        }
-        const globalLink = values.GlobalBannerLinkURL.trim()
-        if (globalLink) {
-          let validGlobalLink = /^\/(?!\/)/.test(globalLink)
-          if (!validGlobalLink) {
-            try {
-              const parsed = new URL(globalLink)
-              validGlobalLink =
-                parsed.protocol === 'http:' || parsed.protocol === 'https:'
-            } catch {
-              validGlobalLink = false
-            }
-          }
-          if (!validGlobalLink) {
-            context.addIssue({
-              code: 'custom',
-              path: ['GlobalBannerLinkURL'],
-              message: t('Enter an HTTP(S) URL or a site path starting with /'),
-            })
-          }
-        }
-        const link = values.MarketingBannerLinkURL.trim()
-        if (link) {
-          let validLink = /^\/(?!\/)/.test(link)
-          if (!validLink) {
-            try {
-              const parsed = new URL(link)
-              validLink =
-                parsed.protocol === 'http:' || parsed.protocol === 'https:'
-            } catch {
-              validLink = false
-            }
-          }
-          if (!validLink) {
-            context.addIssue({
-              code: 'custom',
-              path: ['MarketingBannerLinkURL'],
-              message: t('Enter an HTTP(S) URL or a site path starting with /'),
-            })
-          }
-        }
-      })
-  }, [t])
+  const noticeSchema = useMemo(() => createNoticeSchema(t), [t])
+
   const form = useForm<NoticeFormValues>({
     resolver: zodResolver(noticeSchema),
     defaultValues: props.defaultValues,
@@ -371,12 +371,17 @@ export function NoticeSection(props: NoticeSectionProps) {
       },
     ]
 
-    for (const update of updates) {
-      if (update.value === update.previous) continue
-      await updateOption.mutateAsync({
-        key: update.key,
-        value: update.value,
-      })
+    try {
+      for (const update of updates) {
+        if (update.value === update.previous) continue
+        await updateOption.mutateAsync({
+          key: update.key,
+          value: update.value,
+        })
+      }
+    } catch {
+      // useUpdateOption reports the failed field. Keep the draft for retry.
+      return
     }
   }
 

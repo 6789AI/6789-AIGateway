@@ -97,7 +97,10 @@ func TestPricingSandAIDefaultVendor(t *testing.T) {
 	require.Len(t, vendors, 1)
 	assert.Equal(t, "三呆科技", vendors[0].Name)
 	assert.Equal(t, "SandAI", vendors[0].Icon)
-	require.Positive(t, vendors[0].ID)
+	require.Negative(t, vendors[0].ID, "inferred vendors are display-only")
+	var count int64
+	require.NoError(t, DB.Model(&Vendor{}).Count(&count).Error)
+	assert.Zero(t, count)
 	for _, name := range magi {
 		assert.Equal(t, vendors[0].ID, byModel[name], name)
 	}
@@ -142,6 +145,8 @@ func TestPricingSandAIPreservesExplicitAssignments(t *testing.T) {
 	}).Error)
 	prefix := Model{ModelName: "sand-ai/", Icon: "Shared", Status: 1, NameRule: NameRulePrefix}
 	require.NoError(t, DB.Create(&prefix).Error)
+	// Vendor.Insert cached the catalog before the direct fixture inserts.
+	InvalidatePricingCache()
 
 	byModel := make(map[string]Pricing)
 	for _, pricing := range GetPricing() {
@@ -175,7 +180,7 @@ func TestPricingTripo3DVendorFilter(t *testing.T) {
 	}
 	vendors := GetVendors()
 	require.Len(t, vendors, 1)
-	require.Positive(t, vendors[0].ID)
+	require.Negative(t, vendors[0].ID, "inferred vendors are display-only")
 	assert.Equal(t, "Tripo3D", vendors[0].Name)
 	assert.Equal(t, "Tripo3D", vendors[0].Icon)
 	for _, name := range tripo {

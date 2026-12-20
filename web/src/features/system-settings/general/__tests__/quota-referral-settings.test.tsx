@@ -17,42 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { after, describe, test } from 'node:test'
 
-import { Window } from 'happy-dom'
+import { afterAll, describe, test } from 'vitest'
 
-const domWindow = new Window({ url: 'http://localhost/system-settings' })
-const domGlobals = [
-  'window',
-  'document',
-  'navigator',
-  'HTMLElement',
-  'HTMLButtonElement',
-  'HTMLInputElement',
-  'HTMLFormElement',
-  'HTMLLabelElement',
-  'SVGElement',
-  'Node',
-  'Element',
-  'Event',
-  'PointerEvent',
-  'MouseEvent',
-  'FocusEvent',
-  'CustomEvent',
-  'MutationObserver',
-  'ResizeObserver',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'getComputedStyle',
-] as const
-
-for (const key of domGlobals) {
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
-
+window.history.replaceState(null, '', '/system-settings')
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { QueryClient, QueryClientProvider } =
@@ -72,11 +40,6 @@ await i18n.use(initReactI18next).init({
   lng: 'en',
   resources: { en: { translation: {} } },
 })
-
-const reactTestGlobals = globalThis as typeof globalThis & {
-  IS_REACT_ACT_ENVIRONMENT?: boolean
-}
-reactTestGlobals.IS_REACT_ACT_ENVIRONMENT = true
 
 type ApiPost = (url: string, body?: unknown) => Promise<{ data: unknown }>
 const apiClient = api as unknown as { post: ApiPost }
@@ -103,9 +66,8 @@ async function waitForCondition(
 }
 
 describe('quota and referral settings', () => {
-  after(() => {
+  afterAll(() => {
     apiClient.post = originalPost
-    domWindow.close()
   })
 
   test('shows independent referral controls and recalculates invitation counts', async () => {
@@ -139,7 +101,7 @@ describe('quota and referral settings', () => {
             complianceConfirmed
             defaultValues={{
               QuotaForNewUser: 0,
-              PreConsumedQuota: 500,
+
               QuotaForInviter: 10,
               QuotaForInvitee: 5,
               QuotaForInviterEnabled: true,
@@ -147,8 +109,12 @@ describe('quota and referral settings', () => {
               AffiliateRebateEnabled: true,
               AffiliateRebatePercentage: 10,
               TopUpLink: '',
-              general_setting: { docs_link: '' },
-              quota_setting: { enable_free_model_pre_consume: true },
+
+              quota_setting: {
+                enable_free_model_pre_consume: true,
+                trust_quota_usd: 10,
+                pre_consume_multiplier: 1,
+              },
             }}
           />
         </SettingsPageProvider>
@@ -216,7 +182,7 @@ describe('quota and referral settings', () => {
   test('validates rebate percentage range and precision', () => {
     const validSettings = {
       QuotaForNewUser: 0,
-      PreConsumedQuota: 500,
+
       QuotaForInviter: 10,
       QuotaForInvitee: 5,
       QuotaForInviterEnabled: true,
@@ -224,8 +190,12 @@ describe('quota and referral settings', () => {
       AffiliateRebateEnabled: true,
       AffiliateRebatePercentage: 10.25,
       TopUpLink: '',
-      general_setting: { docs_link: '' },
-      quota_setting: { enable_free_model_pre_consume: true },
+
+      quota_setting: {
+        enable_free_model_pre_consume: true,
+        trust_quota_usd: 10,
+        pre_consume_multiplier: 1,
+      },
     }
 
     assert.equal(quotaSchema.safeParse(validSettings).success, true)

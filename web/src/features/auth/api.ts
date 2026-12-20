@@ -19,10 +19,20 @@ For commercial licensing, please contact support@quantumnous.com
 import axios from 'axios'
 
 import { api, refreshAuthentication, type RefreshOutcome } from '@/lib/api'
+import { AuthOperationError } from '@/lib/secure-verification'
+import {
+  getServerErrorMessageKey,
+  getServerMessage,
+} from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
+import {
+  clearPasswordEncryptionCache,
+  encryptPassword,
+} from './lib/password-encryption'
 import { getAffiliateCode } from './lib/storage'
 import type { TelegramAuthorization } from './lib/telegram-login'
+import type { VerificationOperation } from './secure-verification/types'
 import type {
   LoginPayload,
   LoginResponse,
@@ -41,19 +51,41 @@ import type {
 // ----------------------------------------------------------------------------
 
 // User login with username and password
-export async function login(payload: LoginPayload) {
-  const res = await api.post<LoginResponse>(
-    '/api/user/login',
-    {
-      username: payload.username,
-      password: payload.password,
-    },
-    {
-      params: { bot_protection: payload.bot_protection ?? '' },
-      skipAuthRefresh: true,
+export async function login(payload: LoginPayload): Promise<LoginResponse> {
+  try {
+    let passwordFields:
+      | { password: string }
+      | { password_encrypted: string; encryption_key_id: string }
+    if (payload.passwordEncryptionEnabled) {
+      const encryptedPassword = await encryptPassword(payload.password)
+      passwordFields = {
+        password_encrypted: encryptedPassword.password_encrypted,
+        encryption_key_id: encryptedPassword.encryption_key_id,
+      }
+    } else {
+      passwordFields = { password: payload.password }
     }
-  )
-  return res.data
+    const res = await api.post<LoginResponse>(
+      '/api/user/login',
+      {
+        username: payload.username,
+        ...passwordFields,
+      },
+      {
+        headers: { 'X-Bot-Protection': payload.bot_protection ?? '' },
+        skipAuthRefresh: true,
+      }
+    )
+    if (payload.passwordEncryptionEnabled && !res.data?.success) {
+      clearPasswordEncryptionCache()
+    }
+    return res.data
+  } catch (error: unknown) {
+    if (payload.passwordEncryptionEnabled) {
+      clearPasswordEncryptionCache()
+    }
+    throw error
+  }
 }
 
 // Two-factor authentication login
@@ -124,7 +156,8 @@ export async function sendPasswordResetEmail(
   botProtectionProof?: string
 ): Promise<ApiResponse> {
   const res = await api.get('/api/reset_password', {
-    params: { email, bot_protection: botProtectionProof },
+    params: { email },
+    headers: { 'X-Bot-Protection': botProtectionProof ?? '' },
   })
   return res.data
 }
@@ -140,23 +173,56 @@ export async function githubOAuthStart(clientId: string, state: string) {
 }
 
 // Get OAuth state for CSRF protection
-export async function createOAuthFlow(
+export async function createOAuthAuthorization(
   provider: string,
-  intent: 'login' | 'bind'
-): Promise<string> {
+  intent: 'login' | 'bind' | 'verify',
+  operation?: VerificationOperation,
+  signal?: AbortSignal,
+  proofToken?: string
+): Promise<{ state: string; authorizationUrl?: string }> {
   const aff = intent === 'login' ? getAffiliateCode() : ''
   const res = await api.post(
     '/api/oauth/state',
-    { provider, intent, aff: aff || undefined },
-    { skipAuthRefresh: intent === 'login' }
+    {
+      provider,
+      intent,
+      aff: aff || undefined,
+      scope: operation?.scope,
+      ...(operation?.context ? { context: operation.context } : {}),
+    },
+    {
+      skipAuthRefresh: intent === 'login',
+      ...(proofToken ? { headers: { 'X-Security-Proof': proofToken } } : {}),
+      singleUseAuthorization: intent === 'bind',
+      signal,
+      skipErrorHandler: true,
+    }
   )
   if (res.data?.success) {
-    if (typeof res.data.data === 'string') return res.data.data
+    if (typeof res.data.data === 'string') return { state: res.data.data }
     if (typeof res.data.data?.flow_token === 'string') {
-      return res.data.data.flow_token
+      return {
+        state: res.data.data.flow_token,
+        authorizationUrl: res.data.data.authorization_url,
+      }
     }
   }
-  throw new Error(res.data?.message || 'Failed to initialize OAuth')
+  throw new AuthOperationError(
+    getServerErrorMessageKey(res.data) ||
+      getServerMessage(res.data) ||
+      'Failed to initialize OAuth',
+    res.data?.code
+  )
+}
+
+export async function createOAuthFlow(
+  provider: string,
+  intent: 'login' | 'bind' | 'verify',
+  operation?: VerificationOperation,
+  signal?: AbortSignal
+): Promise<string> {
+  return (await createOAuthAuthorization(provider, intent, operation, signal))
+    .state
 }
 
 // WeChat login by authorization code
@@ -172,7 +238,6 @@ export async function telegramLogin(
     params: authorization,
     disableDuplicate: true,
     skipAuthRefresh: true,
-    skipBusinessError: true,
     skipErrorHandler: true,
   })
   return res.data
@@ -186,7 +251,7 @@ export async function telegramLogin(
 export async function register(payload: RegisterPayload): Promise<ApiResponse> {
   const { bot_protection: botProtectionProof, ...body } = payload
   const res = await api.post(`/api/user/register`, body, {
-    params: { bot_protection: botProtectionProof ?? '' },
+    headers: { 'X-Bot-Protection': botProtectionProof ?? '' },
   })
   return res.data
 }
@@ -197,20 +262,27 @@ export async function sendEmailVerification(
   botProtectionProof?: string
 ): Promise<ApiResponse> {
   const res = await api.get('/api/verification', {
-    params: { email, bot_protection: botProtectionProof },
-    skipBusinessError: true,
+    params: { email },
+    headers: { 'X-Bot-Protection': botProtectionProof ?? '' },
   })
   return res.data
 }
 
-// Bind email to OAuth account
+// Confirm an authenticated, server-owned email binding flow.
 export async function bindEmail(
-  email: string,
-  code: string
+  flowToken: string,
+  newCode: string,
+  oldCode = '',
+  signal?: AbortSignal
 ): Promise<ApiResponse> {
-  const res = await api.post('/api/oauth/email/bind', {
-    email,
-    code,
-  })
+  const res = await api.post(
+    '/api/oauth/email/bind',
+    {
+      flow_token: flowToken,
+      new_code: newCode,
+      old_code: oldCode,
+    },
+    { singleUseAuthorization: true, signal }
+  )
   return res.data
 }

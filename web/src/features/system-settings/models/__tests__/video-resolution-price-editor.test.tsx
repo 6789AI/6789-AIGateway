@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict'
+
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,40 +18,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import assert from 'node:assert/strict'
-import { after, describe, test } from 'node:test'
-
-import { Window } from 'happy-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { describe, test } from 'vitest'
 
 import type {
   ModelPricingEditorPanelHandle,
   ModelRatioData,
 } from '../model-pricing-sheet'
-
-const domWindow = new Window()
-const domGlobals = [
-  'window',
-  'document',
-  'navigator',
-  'HTMLElement',
-  'HTMLInputElement',
-  'SVGElement',
-  'Node',
-  'Element',
-  'Event',
-  'CustomEvent',
-  'MutationObserver',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'getComputedStyle',
-] as const
-
-for (const key of domGlobals) {
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
 
 const { act, createRef } = await import('react')
 const { createRoot } = await import('react-dom/client')
@@ -64,13 +39,7 @@ await i18n.use(initReactI18next).init({
   resources: { en: { translation: {} } },
 })
 
-const reactTestGlobals = globalThis as typeof globalThis & {
-  IS_REACT_ACT_ENVIRONMENT?: boolean
-}
-reactTestGlobals.IS_REACT_ACT_ENVIRONMENT = true
-
 describe('video quality pricing editor', () => {
-  after(() => domWindow.close())
   test('loads five tiers, saves edits and free prices, rejects invalid values, and clears a tier to fallback', async () => {
     const container = document.createElement('div')
     document.body.append(container)
@@ -79,24 +48,26 @@ describe('video quality pricing editor', () => {
     try {
       await act(async () =>
         root.render(
-          <I18nextProvider i18n={i18n}>
-            <ModelPricingEditorPanel
-              ref={panelRef}
-              editData={{
-                name: 'video',
-                price: '0.5',
-                billingMode: 'per-request',
-                multiplyByDuration: false,
-                videoResolutionPrices: {
-                  '480p': 0,
-                  '720p': 0.1,
-                  '768p': 0.2,
-                  '1080p': 0.3,
-                  '2k': 0.4,
-                },
-              }}
-            />
-          </I18nextProvider>
+          <QueryClientProvider client={new QueryClient()}>
+            <I18nextProvider i18n={i18n}>
+              <ModelPricingEditorPanel
+                ref={panelRef}
+                editData={{
+                  name: 'video',
+                  price: '0.5',
+                  billingMode: 'per-request',
+                  multiplyByDuration: false,
+                  videoResolutionPrices: {
+                    '480p': 0,
+                    '720p': 0.1,
+                    '768p': 0.2,
+                    '1080p': 0.3,
+                    '2k': 0.4,
+                  },
+                }}
+              />
+            </I18nextProvider>
+          </QueryClientProvider>
         )
       )
       for (const labelText of ['480p', '720p', '768p', '1080p', '2K']) {

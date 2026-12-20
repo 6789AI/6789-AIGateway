@@ -17,7 +17,7 @@ func IsQuotaError(details ...string) bool {
 			"insufficient_balance", "insufficient_credit", "billing_hard_limit_reached",
 			"预扣费额度失败", "预扣费失败", "预扣额度失败", "需要预扣费额度",
 			"额度不足", "余额不足", "配额不足", "额度已用尽",
-			"quota is not enough", "insufficient quota", "insufficient balance",
+			"quota exhausted", "quota is exhausted", "quota is not enough", "insufficient quota", "insufficient balance",
 			"insufficient credit", "credit balance is too low", "exceeded your current quota",
 		} {
 			if strings.Contains(lower, marker) {

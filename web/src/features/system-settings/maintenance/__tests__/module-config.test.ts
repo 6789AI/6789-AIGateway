@@ -17,11 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { describe, test } from 'node:test'
+
+import { describe, test } from 'vitest'
 
 import {
   parseHeaderNavModules,
   parseSidebarModulesAdmin,
+  serializeHeaderNavModules,
   serializeSidebarModulesAdmin,
 } from '../config.ts'
 
@@ -30,6 +32,40 @@ describe('navigation module configuration', () => {
     const config = parseHeaderNavModules('{"home":true}')
 
     assert.equal(config.comfyCanvas, true)
+  })
+
+  test('editing an unrelated switch keeps opaque options and the disabled links in place', () => {
+    const link = {
+      key: 'custom-help',
+      label: 'Help',
+      href: '/help',
+      enabled: false,
+      priority: 0,
+    }
+    const policy = { enabled: true, requireAuth: true, segment: 'group-a' }
+    const extra = { order: ['b', 'a'], retry: 0, debug: false }
+    const header = parseHeaderNavModules(
+      JSON.stringify({ extra, pricing: policy, links: [link] })
+    )
+    header.home = false
+    const savedHeader = JSON.parse(serializeHeaderNavModules(header))
+    assert.deepEqual(savedHeader.pricing, policy)
+    assert.deepEqual(savedHeader.extra, extra)
+    assert.deepEqual(savedHeader.links[0], link)
+    const sidebar = parseSidebarModulesAdmin(
+      JSON.stringify({
+        extra,
+        console: { log: false, metadata: extra },
+        customLinks: { personal: [link] },
+      })
+    )
+    sidebar.sections.console.token = false
+    const savedSidebar = JSON.parse(serializeSidebarModulesAdmin(sidebar))
+    assert.deepEqual(savedSidebar.extra, extra)
+    assert.deepEqual(savedSidebar.console.metadata, extra)
+    assert.equal(savedSidebar.console.log, false)
+    assert.equal(savedSidebar.console.token, false)
+    assert.deepEqual(savedSidebar.customLinks.personal, [link])
   })
 
   test('preserves a disabled Comfy Canvas setting', () => {

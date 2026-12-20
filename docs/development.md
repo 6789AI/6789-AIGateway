@@ -8,7 +8,7 @@
 - SQLite 保存本地开发数据，不需要启动 Docker、PostgreSQL 或 Redis。
 - Rsbuild 在独立终端中运行前端开发服务器，并把 `/api`、`/mj`、`/pg` 请求代理到后端。
 
-需要 Go 1.25.1 或更高的兼容版本，以及 Bun。Air 已作为 Go 工具依赖固定在 `go.mod` 中，不需要全局安装。
+本分支使用 Go 1.26.12 和 Bun 1.4.4，与构建镜像保持一致。Air 已作为 Go 工具依赖固定在 `go.mod` 中，不需要全局安装。
 
 ## 启动后端
 
@@ -26,7 +26,7 @@ go tool air
 http://localhost:3000
 ```
 
-修改 Go 文件后，Air 会根据 `.air.toml` 自动重新构建并重启后端。首次构建时会自动创建被 Git 忽略的最小 `web/dist/index.html`，满足 Go 嵌入静态目录的构建要求；实际前端仍由 Rsbuild 提供。测试文件、前端目录、文档目录和本地缓存目录不会触发重启。
+修改 Go 文件或内置任务插件的 `plugin.js` 后，Air 会根据 `.air.toml` 自动重新构建并重启后端。首次构建时会自动创建被 Git 忽略的最小 `web/dist/index.html`，满足 Go 嵌入静态目录的构建要求；实际前端仍由 Rsbuild 提供。测试文件、前端目录、文档目录和本地缓存目录不会触发重启。
 
 ## 启动前端
 

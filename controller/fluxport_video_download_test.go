@@ -175,6 +175,8 @@ func TestVideoProxyFluxPortAssetAvailability(t *testing.T) {
 		{"expired", constant.TaskPlatformFluxPortVideo, model.TaskStatusSuccess, `{"status":"completed","video_expired":true}`, http.StatusGone, "video_expired"},
 		{"images", constant.TaskPlatformFluxPort, model.TaskStatusSuccess, `{}`, http.StatusNotFound, "Task not found"},
 		{"tripo", constant.TaskPlatformTripo3D, model.TaskStatusSuccess, `{}`, http.StatusNotFound, "Task not found"},
+		{"ali_image", constant.TaskPlatformAsyncImageAli, model.TaskStatusSuccess, `{}`, http.StatusNotFound, "Task not found"},
+		{"new_api_image", constant.TaskPlatformAsyncImageNewAPI, model.TaskStatusSuccess, `{}`, http.StatusNotFound, "Task not found"},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			task := &model.Task{TaskID: tc.id, Platform: tc.platform, Status: tc.status, Data: []byte(tc.data)}

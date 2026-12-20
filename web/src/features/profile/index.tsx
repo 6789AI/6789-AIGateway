@@ -27,7 +27,6 @@ import { useStatus } from '@/hooks/use-status'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CheckinCalendarCard } from './components/checkin-calendar-card'
-import { LoginSessionsCard } from './components/login-sessions-card'
 import { ProfileHeader } from './components/profile-header'
 import { ProfileSettingsDialog } from './components/profile-settings-dialog'
 import { useProfile } from './hooks'
@@ -40,6 +39,9 @@ export function Profile() {
 
   const checkinEnabled = status?.checkin_enabled === true
   const canConfigureSidebar = permissions?.sidebar_settings !== false
+  // Older cached status payloads lack these fields; the site default is on.
+  const quotaRemindEnabled = status?.quota_remind_enabled !== false
+  const quotaRemindThreshold = status?.quota_remind_threshold ?? 0
 
   return (
     <Main>
@@ -53,18 +55,11 @@ export function Profile() {
             />
           </CardStaggerItem>
 
-          <CardStaggerItem>
-            <div className='grid gap-4 sm:gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(360px,0.46fr)] xl:items-start'>
-              <div>
-                <LoginSessionsCard />
-              </div>
-              <div className='xl:sticky xl:top-6'>
-                {checkinEnabled && (
-                  <CheckinCalendarCard checkinEnabled={checkinEnabled} />
-                )}
-              </div>
-            </div>
-          </CardStaggerItem>
+          {checkinEnabled && (
+            <CardStaggerItem>
+              <CheckinCalendarCard checkinEnabled={checkinEnabled} />
+            </CardStaggerItem>
+          )}
         </CardStaggerContainer>
       </div>
       <ProfileSettingsDialog
@@ -74,6 +69,8 @@ export function Profile() {
         loading={loading}
         onProfileUpdate={refreshProfile}
         canConfigureSidebar={canConfigureSidebar}
+        quotaRemindEnabled={quotaRemindEnabled}
+        quotaRemindThreshold={quotaRemindThreshold}
       />
     </Main>
   )

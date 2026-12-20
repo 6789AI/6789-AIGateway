@@ -9,10 +9,12 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"strconv"
 )
 
 func TestTryRealtimeFetchFinalizesPromotionAfterTerminalCAS(t *testing.T) {
@@ -49,11 +51,16 @@ func TestTryRealtimeFetchFinalizesPromotionAfterTerminalCAS(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, db.AutoMigrate(
 				&model.Channel{},
-				&model.User{},
+				&model.User{}, &model.Log{},
 				&model.Task{},
 				&model.PromotionUsage{},
 				&model.PromotionReservation{},
 			))
+			oldFactory, oldLog := service.GetTaskAdaptorFunc, model.LOG_DB
+			service.GetTaskAdaptorFunc = func(platform constant.TaskPlatform) service.TaskPollingAdaptor { return GetTaskAdaptor(platform) }
+			model.LOG_DB = db
+			t.Cleanup(func() { service.GetTaskAdaptorFunc = oldFactory; model.LOG_DB = oldLog })
+			service.InitHttpClient()
 			previousDB := model.DB
 			model.DB = db
 			t.Cleanup(func() {
@@ -82,6 +89,7 @@ func TestTryRealtimeFetchFinalizesPromotionAfterTerminalCAS(t *testing.T) {
 				ChannelId: channel.Id,
 				Status:    model.TaskStatusInProgress,
 				Progress:  "50%",
+				Platform:  constant.TaskPlatform(strconv.Itoa(channel.Type)),
 				PrivateData: model.TaskPrivateData{
 					UpstreamTaskID:     taskcommon.EncodeLocalTaskID("operations/test"),
 					PromotionRequestId: requestID,

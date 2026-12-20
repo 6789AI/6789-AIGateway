@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay"
@@ -130,7 +131,7 @@ func TestFluxPortImageLifecycle(t *testing.T) {
 		common.SetContextKey(c, constant.ContextKeyUserId, 42)
 		common.SetContextKey(c, constant.ContextKeyTokenId, 7)
 		common.SetContextKey(c, constant.ContextKeyTokenKey, "test-token")
-		common.SetContextKey(c, constant.ContextKeyTokenSpecificChannelId, "55")
+		service.GetChannelConstraints(c).AddPin(hostdto.ChannelPin{ChannelId: 55, Source: hostdto.PinSourceToken, Rank: hostdto.PinRankToken, RetryMode: hostdto.PinRetrySingleAttempt})
 		common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
 		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
 		c.Next()

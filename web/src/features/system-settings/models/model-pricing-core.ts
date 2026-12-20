@@ -18,7 +18,25 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import * as z from 'zod'
 
-import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
+import type { ModelPricingPluginVariant } from '@/features/model-pricing/api'
+import {
+  formatPricingAmount,
+  USD_PRICING_CURRENCY,
+  type PricingCurrency,
+} from '@/features/model-pricing/currency'
+import type {
+  CacheWriteMode,
+  LegacyBillingDetails,
+} from '@/features/model-pricing/pricing'
+import {
+  CLAUDE_CACHE_CREATION_1H_MULTIPLIER,
+  OPENAI_CACHE_CREATION_12H_MULTIPLIER,
+  combineBillingExpr,
+} from '@/features/pricing/lib/billing-expr'
+import { formatBillingCondition } from '@/features/pricing/lib/billing-expression/condition-display'
+import { compileBillingExpression } from '@/features/pricing/lib/billing-expression/parser'
+import { usesChatQuantities } from '@/features/pricing/lib/plugin-pricing'
+import type { BillingUsageSchema } from '@/features/pricing/types'
 
 import { formatPricingNumber } from './pricing-format'
 
@@ -69,6 +87,7 @@ export type LaneKey =
   | 'audioOutput'
 
 export type ModelRatioData = {
+  pluginBillingExpr?: Record<string, string>
   name: string
   price?: string
   ratio?: string
@@ -86,14 +105,46 @@ export type ModelRatioData = {
   videoResolutionPrices?: Record<string, number>
 }
 
+export function usesTaskModelPricing(
+  data: ModelRatioData | null | undefined,
+  schema: BillingUsageSchema | undefined,
+  variants: ModelPricingPluginVariant[] = []
+): boolean {
+  if (
+    data?.billingMode !== 'tiered_expr' &&
+    (hasValue(data?.price) || hasValue(data?.ratio))
+  ) {
+    return false
+  }
+  const compiled = compileBillingExpression(data?.billingExpr ?? '')
+  if (compiled.status === 'ready' && compiled.functions.has('u')) return true
+  if (!schema) return false
+  if (!data?.billingExpr?.trim()) return true
+  // fixed() and chat request quantities are ordinary prices: they never price
+  // a task.
+  if (
+    compiled.status === 'ready' &&
+    (compiled.functions.has('fixed') || usesChatQuantities(compiled.variables))
+  ) {
+    return false
+  }
+  const active = variants.filter((variant) => !variant.stale)
+  return (
+    active.length === 0 ||
+    active.some(
+      (variant) =>
+        !Object.hasOwn(data.pluginBillingExpr ?? {}, variant.plugin_key)
+    )
+  )
+}
+
 export type PreviewRow = {
+  unit?: 'image' | 'none'
   key: string
   label: string
   value: string
   multiline?: boolean
 }
-
-export const numericDraftRegex = /^(\d+(\.\d*)?|\.\d*)?$/
 
 export const EMPTY_LANE_PRICES: Record<LaneKey, string> = {
   completion: '',
@@ -234,108 +285,191 @@ export function buildPreviewRows(
   mode: PricingMode,
   billingExpr: string,
   requestRuleExpr: string,
-  priceSchedules: PriceSchedule[],
   promptPrice: string,
   lanePrices: Record<LaneKey, string>,
   laneEnabled: Record<LaneKey, boolean>,
-  t: (key: string) => string
+  t: (key: string) => string,
+  currency: PricingCurrency = USD_PRICING_CURRENCY,
+  cacheWriteMode?: CacheWriteMode,
+  billingDetails?: LegacyBillingDetails
 ): PreviewRow[] {
-  let rows: PreviewRow[]
   if (mode === 'tiered_expr') {
     const effectiveExpr = combineBillingExpr(billingExpr, requestRuleExpr)
-    rows = [
-      { key: 'mode', label: 'BillingMode', value: 'tiered_expr' },
+    return [
+      { key: 'mode', label: t('Pricing'), value: t('Expression') },
       {
         key: 'expr',
-        label: t('Expression'),
+        label: `${t('Expression')} (USD)`,
         value: effectiveExpr || t('Empty'),
         multiline: true,
       },
     ]
-  } else if (mode === 'scheduled_price') {
-    rows = [
+  }
+
+  if (mode === 'per-request') {
+    return [
       {
         key: 'price',
-        label: t('Base price'),
-        value: values.price || t('Empty'),
+        label: billingDetails?.image_count
+          ? t('Price per image')
+          : t('Fixed price'),
+        ...(billingDetails?.image_count ? { unit: 'image' as const } : {}),
+        value: values.price
+          ? formatPricingAmount(values.price, currency)
+          : t('Empty'),
       },
-      {
-        key: 'schedules',
-        label: t('Price schedules'),
-        value: `${priceSchedules.length} ${t('rules')}`,
-      },
-    ]
-  } else if (mode === 'per-request') {
-    rows = [
-      {
-        key: 'price',
-        label: 'ModelPrice',
-        value: values.price || t('Empty'),
-      },
-    ]
-  } else {
-    rows = [
-      {
-        key: 'inputPrice',
-        label: t('Input price'),
-        value: promptPrice ? `$${promptPrice}` : t('Empty'),
-      },
-      {
-        key: 'completion',
-        label: t('Completion price'),
-        value:
-          laneEnabled.completion && lanePrices.completion
-            ? `$${lanePrices.completion}`
-            : t('Empty'),
-      },
-      {
-        key: 'cache',
-        label: t('Cache read price'),
-        value:
-          laneEnabled.cache && lanePrices.cache
-            ? `$${lanePrices.cache}`
-            : t('Empty'),
-      },
-      {
-        key: 'createCache',
-        label: t('Cache write price'),
-        value:
-          laneEnabled.createCache && lanePrices.createCache
-            ? `$${lanePrices.createCache}`
-            : t('Empty'),
-      },
-      {
-        key: 'image',
-        label: t('Image input price'),
-        value:
-          laneEnabled.image && lanePrices.image
-            ? `$${lanePrices.image}`
-            : t('Empty'),
-      },
-      {
-        key: 'audio',
-        label: t('Audio input price'),
-        value:
-          laneEnabled.audioInput && lanePrices.audioInput
-            ? `$${lanePrices.audioInput}`
-            : t('Empty'),
-      },
-      {
-        key: 'audioCompletion',
-        label: t('Audio output price'),
-        value:
-          laneEnabled.audioOutput && lanePrices.audioOutput
-            ? `$${lanePrices.audioOutput}`
-            : t('Empty'),
-      },
+      ...pricingAdjustmentRows(billingDetails, t),
     ]
   }
 
-  if (priceSchedules.length > 0 && mode !== 'scheduled_price') {
+  let audioInputValue =
+    laneEnabled.audioInput && lanePrices.audioInput
+      ? formatPricingAmount(lanePrices.audioInput, currency)
+      : t('Empty')
+  let audioOutputValue =
+    laneEnabled.audioOutput && lanePrices.audioOutput
+      ? formatPricingAmount(lanePrices.audioOutput, currency)
+      : t('Empty')
+  if (billingDetails?.audio_input_price !== undefined) {
+    audioInputValue = formatPricingAmount(
+      billingDetails.audio_input_price,
+      currency
+    )
+  }
+  if (billingDetails?.audio_output_price !== undefined) {
+    audioOutputValue = formatPricingAmount(
+      billingDetails.audio_output_price,
+      currency
+    )
+  }
+  let createCacheLabel = t('Standard cache write price')
+  if (cacheWriteMode === 'claude_ttl') {
+    createCacheLabel = t('Cache create (5m) price')
+  } else if (cacheWriteMode === 'openai_ttl') {
+    createCacheLabel = t('Cache create (30m) price')
+  }
+  const rows: PreviewRow[] = [
+    {
+      key: 'inputPrice',
+      label: t('Input price'),
+      value: promptPrice
+        ? formatPricingAmount(promptPrice, currency)
+        : t('Empty'),
+    },
+    {
+      key: 'completion',
+      label: t('Completion price'),
+      value:
+        laneEnabled.completion && lanePrices.completion
+          ? formatPricingAmount(lanePrices.completion, currency)
+          : t('Empty'),
+    },
+    {
+      key: 'cache',
+      label: t('Cache read price'),
+      value:
+        laneEnabled.cache && lanePrices.cache
+          ? formatPricingAmount(lanePrices.cache, currency)
+          : t('Empty'),
+    },
+    {
+      key: 'createCache',
+      label: createCacheLabel,
+      value:
+        laneEnabled.createCache && lanePrices.createCache
+          ? formatPricingAmount(lanePrices.createCache, currency)
+          : t('Empty'),
+    },
+    {
+      key: 'image',
+      label: t('Image input price'),
+      value:
+        laneEnabled.image && lanePrices.image
+          ? formatPricingAmount(lanePrices.image, currency)
+          : t('Empty'),
+    },
+    {
+      key: 'audio',
+      label: t('Audio input price'),
+      value: audioInputValue,
+    },
+    {
+      key: 'audioCompletion',
+      label: t('Audio output price'),
+      value: audioOutputValue,
+    },
+  ]
+  if (
+    cacheWriteMode === 'claude_ttl' &&
+    laneEnabled.createCache &&
+    lanePrices.createCache
+  ) {
+    rows.splice(4, 0, {
+      key: 'createCache1h',
+      label: t('Cache create (1h) price'),
+      value: formatPricingAmount(
+        Number(lanePrices.createCache) * CLAUDE_CACHE_CREATION_1H_MULTIPLIER,
+        currency
+      ),
+    })
+  }
+  if (
+    cacheWriteMode === 'openai_ttl' &&
+    laneEnabled.createCache &&
+    lanePrices.createCache
+  ) {
+    rows.splice(4, 0, {
+      key: 'createCache12h',
+      label: t('Cache create (12h) price'),
+      value: formatPricingAmount(
+        Number(lanePrices.createCache) * OPENAI_CACHE_CREATION_12H_MULTIPLIER,
+        currency
+      ),
+    })
+  }
+  const showCacheWrite = cacheWriteMode
+    ? cacheWriteMode !== 'none'
+    : hasValue(values.createCacheRatio)
+  const imageRatio = toNumberOrNull(values.imageRatio) ?? 1
+  const cacheRatio = toNumberOrNull(values.cacheRatio) ?? 1
+  return [
+    ...rows.filter(
+      (row) =>
+        (row.key !== 'image' || imageRatio !== 1) &&
+        (row.key !== 'cache' || cacheRatio !== 1) &&
+        (row.key !== 'createCache' || showCacheWrite)
+    ),
+    ...pricingAdjustmentRows(billingDetails, t),
+  ]
+}
+
+export function pricingAdjustmentRows(
+  details: LegacyBillingDetails | undefined,
+  t: (key: string) => string
+): PreviewRow[] {
+  const rows: PreviewRow[] = []
+  if (details?.audio_text_branches) {
     rows.push({
-      key: 'schedules',
-      label: t('Time-based activities'),
-      value: `${priceSchedules.length} ${t('rules')}`,
+      key: 'audioTextBranches',
+      label: t('Pricing'),
+      value: t('Audio and text-only requests keep their respective pricing.'),
+      unit: 'none',
+    })
+  }
+  if (details?.image_count) {
+    rows.push({
+      key: 'imageCount',
+      label: t('Image count'),
+      value: t('Reserve requested images; settle returned images.'),
+      unit: 'none',
+    })
+  }
+  for (const [index, rule] of (details?.request_rules ?? []).entries()) {
+    rows.push({
+      key: `adjustment-${index}`,
+      label: formatBillingCondition(rule.condition, t) || rule.condition,
+      value: `× ${rule.multiplier}`,
+      unit: 'none',
     })
   }
   return rows

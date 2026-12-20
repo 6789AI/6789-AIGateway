@@ -17,25 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { after, describe, test } from 'node:test'
 
-import { Window } from 'happy-dom'
-
-const domWindow = new Window({ url: 'http://localhost/' })
-for (const key of [
-  'window',
-  'document',
-  'navigator',
-  'HTMLElement',
-  'SVGElement',
-  'Node',
-  'Element',
-] as const) {
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
+import { describe, test } from 'vitest'
 
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
@@ -44,14 +27,7 @@ const { RouterProvider, createMemoryHistory, createRootRoute, createRouter } =
 const { NavGroup } = await import('../nav-group')
 const { SidebarProvider } = await import('@/components/ui/sidebar')
 
-const reactTestGlobals = globalThis as typeof globalThis & {
-  IS_REACT_ACT_ENVIRONMENT?: boolean
-}
-reactTestGlobals.IS_REACT_ACT_ENVIRONMENT = true
-
 describe('sidebar navigation colors', () => {
-  after(() => domWindow.close())
-
   test('colors the selected button and leaves unconfigured buttons on the theme color', async () => {
     const rootRoute = createRootRoute({
       component: () => (
@@ -89,7 +65,7 @@ describe('sidebar navigation colors', () => {
       )
       assert.ok(wallet)
       assert.ok(keys)
-      assert.equal(wallet.style.color, '#D57412')
+      assert.equal(wallet.style.color, 'rgb(213, 116, 18)')
       assert.equal(keys.style.color, '')
     } finally {
       await act(async () => root.unmount())

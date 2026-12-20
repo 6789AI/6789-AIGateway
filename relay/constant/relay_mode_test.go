@@ -16,6 +16,8 @@ func TestPath2RelayMode(t *testing.T) {
 		{path: AsyncImageGenerationSelectionPath, want: RelayModeImageSubmit},
 		{path: "/v1/images/generations/task-123", want: RelayModeImageFetch},
 		{path: "/v1/images/generations", want: RelayModeImagesGenerations},
+		{path: "/v1/tools/search", want: RelayModeToolsSearch},
+		{path: "/v1/tools/fetch", want: RelayModeToolsFetch},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {

@@ -2,6 +2,9 @@ package newapi
 
 import (
 	"bytes"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	_ "github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -141,6 +144,10 @@ func TestDoResponseAcceptsTaskIDAndPollingUsesSnapshot(t *testing.T) {
 }
 
 func TestParseTaskResultMapsStatusAndCapsImageCount(t *testing.T) {
+	plugin, ok := jsplugin.DefaultRegistry.Get("async_image_new_api")
+	require.True(t, ok)
+	poll := taskcommon.PluginPoll{Plugin: plugin}
+
 	data := make([]dto.ImageData, dto.MaxImageN+2)
 	for index := range data {
 		data[index].Url = "https://images.example.com/result.png"
@@ -154,7 +161,7 @@ func TestParseTaskResultMapsStatusAndCapsImageCount(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result, err := (&TaskAdaptor{}).ParseTaskResult(body)
+	result, err := (&TaskAdaptor{}).ParseTaskResult(poll, body)
 	require.NoError(t, err)
 	assert.Equal(t, model.TaskStatusSuccess, result.Status)
 	assert.Equal(t, float64(dto.MaxImageN), result.BillingRatios["n"])

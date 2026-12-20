@@ -17,40 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { after, describe, test, type TestContext } from 'node:test'
 
-import { Window } from 'happy-dom'
+import { describe, test, type TestContext } from 'vitest'
 
 import type { UpdateOptionRequest } from '../../types'
 import type { NoticeFormValues } from '../notice-section'
-
-const domWindow = new Window()
-const domGlobals = [
-  'window',
-  'document',
-  'navigator',
-  'HTMLElement',
-  'HTMLInputElement',
-  'SVGElement',
-  'Node',
-  'Element',
-  'Event',
-  'KeyboardEvent',
-  'CustomEvent',
-  'MutationObserver',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'getComputedStyle',
-] as const
-
-const originalGlobals = new Map<string, PropertyDescriptor | undefined>()
-for (const key of [...domGlobals, 'IS_REACT_ACT_ENVIRONMENT'] as const) {
-  originalGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: key === 'IS_REACT_ACT_ENVIRONMENT' ? true : domWindow[key],
-  })
-}
 
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
@@ -71,25 +42,17 @@ await i18n.use(initReactI18next).init({
 
 function changeInputValue(input: HTMLInputElement, value: string) {
   const valueSetter = Object.getOwnPropertyDescriptor(
-    domWindow.HTMLInputElement.prototype,
+    window.HTMLInputElement.prototype,
     'value'
   )?.set
   assert.ok(valueSetter)
   valueSetter.call(input, value)
   input.dispatchEvent(
-    new domWindow.Event('input', { bubbles: true }) as unknown as Event
+    new window.Event('input', { bubbles: true }) as unknown as Event
   )
 }
 
 describe('global and free-model banner settings', () => {
-  after(() => {
-    domWindow.close()
-    for (const [key, descriptor] of originalGlobals) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
-      else Reflect.deleteProperty(globalThis, key)
-    }
-  })
-
   async function renderEditor(
     context: TestContext,
     overrides: Partial<NoticeFormValues> = {}
@@ -108,7 +71,7 @@ describe('global and free-model banner settings', () => {
       return { data: { success: true } }
     }) as typeof api.put
 
-    context.after(async () => {
+    context.onTestFinished(async () => {
       api.put = originalPut
       await act(async () => root.unmount())
       container.remove()
@@ -250,16 +213,22 @@ describe('global and free-model banner settings', () => {
     assert.match(preview.textContent ?? '', /00:01:23:45/)
     assert.match(
       preview.getAttribute('style') ?? '',
-      /background-color: #123456/i
+      /background-color: rgb\(18, 52, 86\)/i
     )
-    assert.match(preview.getAttribute('style') ?? '', /color: #fedcba/i)
+    assert.match(
+      preview.getAttribute('style') ?? '',
+      /color: rgb\(254, 220, 186\)/i
+    )
     const previewButton = preview.querySelector<HTMLButtonElement>('button')
     assert.equal(previewButton?.textContent, 'Explore deals')
     assert.match(
       previewButton?.getAttribute('style') ?? '',
-      /background-color: #112233/i
+      /background-color: rgb\(17, 34, 51\)/i
     )
-    assert.match(previewButton?.getAttribute('style') ?? '', /color: #ffffff/i)
+    assert.match(
+      previewButton?.getAttribute('style') ?? '',
+      /color: rgb\(255, 255, 255\)/i
+    )
     assert.equal(couponButton.getAttribute('aria-pressed'), 'true')
     const iconCount = preview.querySelectorAll('svg').length
     await act(async () => couponButton.click())

@@ -17,7 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { describe, test } from 'node:test'
+
+import { describe, test } from 'vitest'
 
 import {
   buildEmailOptionUpdates,
@@ -28,6 +29,13 @@ import {
 const translate = (key: string) => key
 const smtpValues: EmailFormValues = {
   EmailSenderProvider: 'smtp',
+  EmailProvider: 'smtp',
+  ResendApiKey: '',
+  ResendKeyConfigured: false,
+  ResendFrom: '',
+  ResendSenderName: '',
+  QuotaRemindEnabled: true,
+  QuotaRemindThreshold: '0',
   SMTPServer: 'smtp.example.com',
   SMTPPort: '587',
   SMTPAccount: 'smtp-user',
@@ -53,10 +61,11 @@ describe('sending settings validation and persistence', () => {
 
     assert.equal(result.success, false)
     if (result.success) return
-    assert.deepEqual(
-      result.error.issues.map((issue) => issue.path[0]).sort(),
-      ['BTMailAPIURL', 'BTMailFrom', 'BTMailPassword']
-    )
+    assert.deepEqual(result.error.issues.map((issue) => issue.path[0]).sort(), [
+      'BTMailAPIURL',
+      'BTMailFrom',
+      'BTMailPassword',
+    ])
   })
 
   test('writes BT Mail configuration before provider without clearing SMTP', () => {
@@ -88,5 +97,4 @@ describe('sending settings validation and persistence', () => {
       false
     )
   })
-
 })

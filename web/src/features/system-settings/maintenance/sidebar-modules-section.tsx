@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -122,6 +122,10 @@ export function SidebarModulesSection({
         title: t('Troubleshooting'),
         description: t('Find common error causes and troubleshooting steps.'),
       },
+      audit: {
+        title: t('Audit Logs'),
+        description: t('Login, security and access records'),
+      },
       midjourney: {
         title: t('Drawing logs'),
         description: t('History of MjProxy-style image tasks.'),
@@ -143,6 +147,10 @@ export function SidebarModulesSection({
       personal: {
         title: t('Profile'),
         description: t('Personal settings and profile management.'),
+      },
+      security: {
+        title: t('Security & Access'),
+        description: t('Manage your security settings and account access'),
       },
     },
     admin: {
@@ -199,6 +207,7 @@ export function SidebarModulesSection({
     form.reset(SIDEBAR_MODULES_DEFAULT)
   }
 
+  const sectionFlags = useWatch({ control: form.control, name: 'sections' })
   const sections = Object.entries(config.sections)
 
   return (
@@ -217,7 +226,7 @@ export function SidebarModulesSection({
               title: toTitleCase(sectionKey),
               description: t('Custom sidebar section'),
             }
-            const enabled = form.watch(`sections.${sectionKey}.enabled`)
+            const enabled = sectionFlags[sectionKey]?.enabled
             const modules = new Set([
               ...Object.keys(moduleMeta[sectionKey] ?? {}),
               ...Object.keys(sectionConfig),

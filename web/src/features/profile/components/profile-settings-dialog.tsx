@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -21,15 +22,15 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
+import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { PasskeyCard } from '@/features/security/components/passkey-card'
+import { TwoFACard } from '@/features/security/components/two-fa-card'
 
 import type { UserProfile } from '../types'
 import { LanguagePreferencesCard } from './language-preferences-card'
-import { PasskeyCard } from './passkey-card'
-import { ProfileSecurityCard } from './profile-security-card'
 import { ProfileSettingsCard } from './profile-settings-card'
 import { SidebarModulesCard } from './sidebar-modules-card'
-import { TwoFACard } from './two-fa-card'
 
 type ProfileSettingsDialogProps = {
   open: boolean
@@ -38,6 +39,8 @@ type ProfileSettingsDialogProps = {
   loading: boolean
   onProfileUpdate: () => void
   canConfigureSidebar: boolean
+  quotaRemindEnabled: boolean
+  quotaRemindThreshold: number
 }
 
 export function ProfileSettingsDialog(props: ProfileSettingsDialogProps) {
@@ -65,7 +68,9 @@ export function ProfileSettingsDialog(props: ProfileSettingsDialogProps) {
         <TabsList className='grid w-full grid-cols-3 gap-1'>
           <TabsTrigger value='account' className='gap-2'>
             <Link2 className='size-4' />
-            <span className='hidden sm:inline'>{t('Account & Notifications')}</span>
+            <span className='hidden sm:inline'>
+              {t('Account & Notifications')}
+            </span>
             <span className='sm:hidden'>{t('Account')}</span>
           </TabsTrigger>
           <TabsTrigger value='interface' className='gap-2'>
@@ -84,6 +89,8 @@ export function ProfileSettingsDialog(props: ProfileSettingsDialogProps) {
           <ProfileSettingsCard
             profile={props.profile}
             loading={props.loading}
+            quotaRemindEnabled={props.quotaRemindEnabled}
+            quotaRemindThreshold={props.quotaRemindThreshold}
             onProfileUpdate={props.onProfileUpdate}
           />
         </TabsContent>
@@ -97,7 +104,9 @@ export function ProfileSettingsDialog(props: ProfileSettingsDialogProps) {
         </TabsContent>
 
         <TabsContent value='security' className='mt-4 space-y-4 sm:space-y-6'>
-          <ProfileSecurityCard profile={props.profile} loading={props.loading} />
+          <Button type='button' render={<Link to='/security' />}>
+            {t('Security & Access')}
+          </Button>
           <PasskeyCard loading={props.loading} />
           <TwoFACard loading={props.loading} />
         </TabsContent>

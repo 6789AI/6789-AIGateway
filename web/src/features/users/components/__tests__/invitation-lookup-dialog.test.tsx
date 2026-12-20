@@ -17,46 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { after, afterEach, describe, test } from 'node:test'
 
-import { Window } from 'happy-dom'
+import { afterEach, describe, test } from 'vitest'
 
-const domWindow = new Window({ url: 'http://localhost/users' })
-const domGlobals = [
-  'window',
-  'document',
-  'navigator',
-  'location',
-  'history',
-  'localStorage',
-  'HTMLElement',
-  'HTMLButtonElement',
-  'HTMLInputElement',
-  'HTMLFormElement',
-  'HTMLLabelElement',
-  'SVGElement',
-  'Node',
-  'Element',
-  'Event',
-  'KeyboardEvent',
-  'PointerEvent',
-  'MouseEvent',
-  'FocusEvent',
-  'CustomEvent',
-  'MutationObserver',
-  'ResizeObserver',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'getComputedStyle',
-] as const
-
-for (const key of domGlobals) {
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
-
+window.history.replaceState(null, '', '/users')
 const { act, useState } = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { createInstance } = await import('i18next')
@@ -71,11 +35,6 @@ await i18n.use(initReactI18next).init({
   lng: 'en',
   resources: { en: { translation: {} } },
 })
-
-const reactTestGlobals = globalThis as typeof globalThis & {
-  IS_REACT_ACT_ENVIRONMENT?: boolean
-}
-reactTestGlobals.IS_REACT_ACT_ENVIRONMENT = true
 
 type ApiGet = (
   url: string,
@@ -188,13 +147,13 @@ async function changeInput(value: string): Promise<void> {
   const input = getLookupInput()
   await act(async () => {
     const valueSetter = Object.getOwnPropertyDescriptor(
-      domWindow.HTMLInputElement.prototype,
+      window.HTMLInputElement.prototype,
       'value'
     )?.set
     assert.ok(valueSetter)
     valueSetter.call(input, value)
     input.dispatchEvent(
-      new domWindow.Event('input', { bubbles: true }) as unknown as Event
+      new window.Event('input', { bubbles: true }) as unknown as Event
     )
   })
 }
@@ -204,7 +163,7 @@ async function submitLookup(): Promise<void> {
   assert.ok(form)
   await act(async () =>
     form.dispatchEvent(
-      new domWindow.Event('submit', {
+      new window.Event('submit', {
         bubbles: true,
         cancelable: true,
       }) as unknown as Event
@@ -221,10 +180,6 @@ afterEach(async () => {
     renderedDialog = null
   }
   document.body.replaceChildren()
-})
-
-after(() => {
-  domWindow.close()
 })
 
 describe('invitation relationship lookup dialog', () => {

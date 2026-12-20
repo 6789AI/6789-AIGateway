@@ -43,7 +43,7 @@ import {
   type ChannelFormValues,
 } from '../../lib/channel-form'
 
-export function VideoProtocolField() {
+export function VideoProtocolField(props: { disabled?: boolean }) {
   const { t } = useTranslation()
   const form = useFormContext<ChannelFormValues>()
   const labels = useMemo<Record<VideoProtocol, string>>(
@@ -62,6 +62,7 @@ export function VideoProtocolField() {
         <FormItem className='px-4 py-3'>
           <FormLabel>{t('Video protocol')}</FormLabel>
           <Select<VideoProtocol>
+            disabled={props.disabled}
             items={labels}
             value={field.value ?? null}
             onValueChange={(value) => {

@@ -235,7 +235,7 @@ func (a *TaskAdaptor) FetchTask(baseURL, key string, body map[string]any, proxy 
 	return client.Do(req)
 }
 
-func (a *TaskAdaptor) ParseTaskResult(responseBody []byte) (*relaycommon.TaskInfo, error) {
+func (a *TaskAdaptor) ParseTaskResult(poll taskcommon.PluginPoll, responseBody []byte) (*relaycommon.TaskInfo, error) {
 	var response dto.ImageTaskResponse
 	if err := common.Unmarshal(responseBody, &response); err != nil {
 		return nil, fmt.Errorf("decode New API image task result: %w", err)
@@ -248,13 +248,13 @@ func (a *TaskAdaptor) ParseTaskResult(responseBody []byte) (*relaycommon.TaskInf
 	if response.Progress > 0 {
 		result.Progress = strconv.Itoa(min(response.Progress, 100)) + "%"
 	}
-	switch strings.ToLower(strings.TrimSpace(response.Status)) {
-	case dto.ImageTaskStatusQueued:
-		result.Status = model.TaskStatusQueued
-	case dto.ImageTaskStatusInProgress:
-		result.Status = model.TaskStatusInProgress
-	case dto.ImageTaskStatusCompleted:
-		result.Status = model.TaskStatusSuccess
+	status, err := poll.Status(responseBody, false)
+	if err != nil {
+		return nil, err
+	}
+	result.Status = status
+	switch status {
+	case model.TaskStatusSuccess:
 		imageCount := 0
 		for _, image := range response.Data {
 			if strings.TrimSpace(image.Url) == "" {
@@ -274,16 +274,14 @@ func (a *TaskAdaptor) ParseTaskResult(responseBody []byte) (*relaycommon.TaskInf
 		} else {
 			result.BillingRatios = map[string]float64{"n": float64(imageCount)}
 		}
-	case dto.ImageTaskStatusFailed:
-		result.Status = model.TaskStatusFailure
+	case model.TaskStatusFailure:
 		if response.Error != nil {
 			result.Reason = response.Error.Message
 		}
 		if result.Reason == "" {
 			result.Reason = "New API image generation failed"
 		}
-	default:
-		return nil, fmt.Errorf("unknown New API image task status %q", response.Status)
+
 	}
 	return result, nil
 }

@@ -34,25 +34,32 @@ type NavigationColorInputProps = {
   inputRef: Ref<HTMLInputElement>
 }
 
-export function NavigationColorInput(props: NavigationColorInputProps) {
+export function NavigationColorInput({
+  inputRef,
+  name,
+  value,
+  onChange,
+  onBlur,
+  label,
+}: NavigationColorInputProps) {
   const { t } = useTranslation()
 
   return (
     <div className='flex min-w-0 items-center gap-2'>
       <input
         type='color'
-        value={normalizeNavColor(props.value) ?? '#6B7280'}
-        onChange={(event) => props.onChange(event.target.value)}
+        value={normalizeNavColor(value) ?? '#6B7280'}
+        onChange={(event) => onChange(event.target.value)}
         className='border-input h-9 w-10 shrink-0 cursor-pointer rounded-md border bg-transparent p-0.5'
-        aria-label={props.label}
+        aria-label={label}
       />
       <FormControl>
         <Input
-          ref={props.inputRef}
-          name={props.name}
-          value={props.value}
-          onChange={(event) => props.onChange(event.target.value)}
-          onBlur={props.onBlur}
+          ref={inputRef}
+          name={name}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          onBlur={onBlur}
           placeholder='#RRGGBB'
           maxLength={7}
           className='min-w-0'
@@ -62,8 +69,8 @@ export function NavigationColorInput(props: NavigationColorInputProps) {
         type='button'
         size='icon-sm'
         variant='ghost'
-        disabled={!props.value}
-        onClick={() => props.onChange('')}
+        disabled={!value}
+        onClick={() => onChange('')}
         title={t('Reset')}
         aria-label={t('Reset')}
       >

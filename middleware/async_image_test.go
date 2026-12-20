@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	taskdto "github.com/QuantumNous/new-api/dto"
 	projecti18n "github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -97,9 +98,13 @@ func TestGetModelRequestImageFetchSkipsChannelSelection(t *testing.T) {
 }
 
 func TestChannelSupportsAsyncImageSelectionForConfiguredProtocols(t *testing.T) {
+	supportsImagePath := func(ch *model.Channel, path, name string) bool {
+		matches, _ := model.ChannelSatisfiesFilters(ch, name, []taskdto.ChannelFilter{{Kind: taskdto.FilterRequestPath, RequestPath: path}})
+		return matches
+	}
 	aliChannel := &model.Channel{Type: constant.ChannelTypeAli}
 	aliChannel.SetOtherSettings(dto.ChannelOtherSettings{AsyncImageEnabled: true, AsyncImageProvider: dto.AsyncImageProviderAli})
-	assert.True(t, channelSupportsRequestPath(
+	assert.True(t, supportsImagePath(
 		aliChannel,
 		relayconstant.AsyncImageGenerationSelectionPath,
 		"wanx-v1",
@@ -107,21 +112,72 @@ func TestChannelSupportsAsyncImageSelectionForConfiguredProtocols(t *testing.T) 
 	fluxPortBaseURL := "https://api.ai-media.vip"
 	fluxPortChannel := &model.Channel{Type: constant.ChannelTypeOpenAI, BaseURL: &fluxPortBaseURL}
 	fluxPortChannel.SetOtherSettings(dto.ChannelOtherSettings{AsyncImageEnabled: true, AsyncImageProvider: dto.AsyncImageProviderFluxPort})
-	assert.True(t, channelSupportsRequestPath(
+	assert.True(t, supportsImagePath(
 		fluxPortChannel,
 		relayconstant.AsyncImageGenerationSelectionPath,
 		"midjourney-v8.2",
 	))
 	newAPIChannel := &model.Channel{Type: constant.ChannelTypeOpenAI}
 	newAPIChannel.SetOtherSettings(dto.ChannelOtherSettings{AsyncImageEnabled: true, AsyncImageProvider: dto.AsyncImageProviderNewAPI})
-	assert.True(t, channelSupportsRequestPath(
+	assert.True(t, supportsImagePath(
 		newAPIChannel,
 		relayconstant.AsyncImageGenerationSelectionPath,
 		"image-model",
 	))
-	assert.False(t, channelSupportsRequestPath(
+	assert.False(t, supportsImagePath(
 		&model.Channel{Type: constant.ChannelTypeOpenAI},
 		relayconstant.AsyncImageGenerationSelectionPath,
 		"wanx-v1",
 	))
+}
+
+func TestTaskPluginBindingsIsolateImageAndVideoProtocols(t *testing.T) {
+	baseURL := "https://api.ai-media.vip"
+	for _, tc := range []struct {
+		key, path, name string
+		want            bool
+	}{
+		{constant.TaskPlatformFluxPort, relayconstant.AsyncImageGenerationSelectionPath, "midjourney-v8.2", true},
+		{constant.TaskPlatformFluxPort, "/v1/images/generations", "midjourney-v8.2", true},
+		{constant.TaskPlatformTripo3D, constant.Tripo3DGeneratePath, constant.Tripo3DV31, true},
+		{constant.TaskPlatformFluxPort, constant.Tripo3DGeneratePath, constant.Tripo3DV31, false},
+		{constant.TaskPlatformTripo3D, relayconstant.AsyncImageGenerationSelectionPath, "midjourney-v8.2", false},
+		{constant.TaskPlatformAsyncImageNewAPI, relayconstant.AsyncImageGenerationSelectionPath, "image-model", true},
+		{constant.TaskPlatformAsyncImageNewAPI, "/v1/images/generations", "image-model", false},
+		{"alibaba", relayconstant.AsyncImageGenerationSelectionPath, "wanx-v1", true},
+		{"alibaba", relayconstant.AsyncImageGenerationSelectionPath, "qwen-image-plus", false},
+		{"sora", relayconstant.AsyncImageGenerationSelectionPath, "midjourney-v8.2", false},
+	} {
+		ch := &model.Channel{Type: constant.ChannelTypeTaskPlugin, BaseURL: &baseURL, Key: "test"}
+		ch.SetSetting(dto.ChannelSettings{TaskPluginKey: tc.key})
+		require.NoError(t, ch.ValidateSettings())
+		ok, _ := model.ChannelSatisfiesFilters(ch, tc.name, []taskdto.ChannelFilter{
+			{Kind: taskdto.FilterRequestPath, RequestPath: tc.path},
+			{Kind: taskdto.FilterTaskPluginIdentity, RequestPath: tc.path},
+		})
+		assert.Equal(t, tc.want, ok, "%+v", tc)
+		if tc.want {
+			c := newImageGenerationContext(t, `{}`)
+			require.Nil(t, SetupContextForSelectedChannel(c, ch, tc.name))
+			effective, ok := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
+			require.True(t, ok)
+			assert.True(t, effective.AsyncImageEnabled)
+			assert.False(t, ch.GetOtherSettings().AsyncImageEnabled)
+		}
+	}
+	for _, typ := range []int{constant.ChannelTypeOpenAI, constant.ChannelTypeSora, constant.ChannelTypeTaskPlugin} {
+		ch := &model.Channel{Type: typ, BaseURL: &baseURL}
+		if typ == constant.ChannelTypeTaskPlugin {
+			ch.SetSetting(dto.ChannelSettings{TaskPluginKey: constant.TaskPlatformFluxPortVideo})
+		} else {
+			filter := []taskdto.ChannelFilter{{Kind: taskdto.FilterTaskPluginIdentity, TaskPluginKey: constant.TaskPlatformFluxPortVideo}}
+			matches, _ := model.ChannelSatisfiesFilters(ch, constant.FluxPortH3Model, filter)
+			assert.False(t, matches)
+			ch.SetOtherSettings(dto.ChannelOtherSettings{VideoProtocol: dto.VideoProtocolFluxPort})
+			matches, _ = model.ChannelSatisfiesFilters(ch, constant.FluxPortH3Model, filter)
+			assert.True(t, matches)
+		}
+		require.NoError(t, ch.ValidateSettings())
+		assert.True(t, model.IsFluxPortVideoChannel(typ, ch.TaskProtocolSettings()))
+	}
 }

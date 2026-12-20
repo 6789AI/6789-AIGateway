@@ -26,7 +26,7 @@ func TestVideoResolutionPriceSnapshotPreservesPolicyDuringPolling(t *testing.T) 
 			}
 			assert.Equal(t, expected, data.OtherRatios())
 			assert.Equal(t, 0.2, snapshot.ModelPrice)
-			other := taskBillingOther(task)
+			other := taskBillingOther(task).Snapshot()
 			assert.Equal(t, "768p", other["video_resolution"])
 			assert.Equal(t, true, other["resolution_price"])
 		})

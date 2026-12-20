@@ -93,8 +93,8 @@ export function GatewayRateLimitSection(props: GatewayRateLimitSectionProps) {
     },
   ]
 
-  const onSubmit = async (values: GatewayRateLimits) => {
-    await updateOption.mutateAsync({
+  const onSubmit = (values: GatewayRateLimits) => {
+    updateOption.mutate({
       key: 'GatewayRateLimits',
       value: JSON.stringify(values),
     })

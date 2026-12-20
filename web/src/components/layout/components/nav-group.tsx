@@ -155,7 +155,7 @@ function SidebarMenuLink({
   href: string
   color?: string
 }) {
-  const { setOpenMobile } = useSidebar()
+  const { isMobile, setOpenMobile } = useSidebar()
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
@@ -174,7 +174,11 @@ function SidebarMenuLink({
               onClick={() => setOpenMobile(false)}
             />
           ) : (
-            <Link to={item.url} onClick={() => setOpenMobile(false)} />
+            <Link
+              to={item.url}
+              preload={isMobile ? false : undefined}
+              onClick={() => setOpenMobile(false)}
+            />
           )
         }
       >
@@ -198,7 +202,7 @@ function SidebarMenuCollapsible({
   href: string
   colors: SidebarNavColors
 }) {
-  const { setOpenMobile } = useSidebar()
+  const { isMobile, setOpenMobile } = useSidebar()
   // 检查当前路径是否匹配子菜单项
   const isSubItemActive = checkIsActive(href, item)
   // 使用受控状态，初始值基于当前路径是否匹配
@@ -240,7 +244,11 @@ function SidebarMenuCollapsible({
                     : undefined
                 }
                 render={
-                  <Link to={subItem.url} onClick={() => setOpenMobile(false)} />
+                  <Link
+                    to={subItem.url}
+                    preload={isMobile ? false : undefined}
+                    onClick={() => setOpenMobile(false)}
+                  />
                 }
               >
                 {subItem.icon && <subItem.icon className='shrink-0' />}

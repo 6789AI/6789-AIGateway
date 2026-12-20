@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
 	"net/mail"
 	"net/smtp"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 )
@@ -46,107 +46,141 @@ func ValidateBTMailAPIURL(rawURL string) error {
 		parsed.User != nil ||
 		parsed.RawQuery != "" ||
 		parsed.Fragment != "" {
-		return fmt.Errorf("宝塔邮局 API 地址必须是有效的 HTTP 或 HTTPS URL")
+		return NewMessage("Provide a valid URL starting with http:// or https://")
 	}
 	return nil
 }
 
-func ValidateBTMailConfiguration() error {
-	if BTMailAPIURL == "" || BTMailFrom == "" || BTMailPassword == "" {
-		return fmt.Errorf("请先填写宝塔邮局 API 地址、发件邮箱和邮箱密码")
-	}
-	return ValidateBTMailAPIURL(BTMailAPIURL)
+type btMailSettings struct {
+	apiURL, from, fromName, password string
 }
 
-func generateMessageID() (string, error) {
-	split := strings.Split(SMTPFrom, "@")
-	if len(split) < 2 {
+// Caller holds OptionMapRWMutex for the entire mail configuration snapshot.
+func btMailSettingsLocked() btMailSettings {
+	return btMailSettings{apiURL: BTMailAPIURL, from: BTMailFrom, fromName: BTMailFromName, password: BTMailPassword}
+}
+
+func ValidateBTMailConfiguration() error {
+	OptionMapRWMutex.RLock()
+	settings := btMailSettingsLocked()
+	OptionMapRWMutex.RUnlock()
+	return settings.validate()
+}
+
+func (s btMailSettings) validate() error {
+	if s.apiURL == "" || s.from == "" || s.password == "" {
+		return NewMessage("Configure the API URL, sender address and password before enabling BT Mail")
+	}
+	return ValidateBTMailAPIURL(s.apiURL)
+}
+
+// A delivery must use the same server, TLS policy and credentials throughout,
+// even if the administrator edits the mail settings during the handshake.
+type smtpSettings struct {
+	server             string
+	port               int
+	from               string
+	username           string
+	password           string
+	implicitTLS        bool
+	startTLS           bool
+	insecureSkipVerify bool
+	forceLogin         bool
+}
+
+func smtpSettingsSnapshot() smtpSettings {
+	OptionMapRWMutex.RLock()
+	defer OptionMapRWMutex.RUnlock()
+	return smtpSettings{
+		server:             SMTPServer,
+		port:               SMTPPort,
+		from:               SMTPFrom,
+		username:           SMTPAccount,
+		password:           SMTPToken,
+		implicitTLS:        SMTPSSLEnabled || (SMTPPort == 465 && !SMTPStartTLSEnabled),
+		startTLS:           SMTPStartTLSEnabled,
+		insecureSkipVerify: SMTPInsecureSkipVerify,
+		forceLogin:         SMTPForceAuthLogin,
+	}
+}
+
+func generateMessageID(from string) (string, error) {
+	_, domain, ok := strings.Cut(from, "@")
+	if !ok {
 		return "", fmt.Errorf("invalid SMTP account")
 	}
-	domain := strings.Split(SMTPFrom, "@")[1]
 	return fmt.Sprintf("<%d.%s@%s>", time.Now().UnixNano(), GetRandomString(12), domain), nil
 }
 
-func shouldUseSMTPLoginAuth() bool {
-	if SMTPForceAuthLogin {
-		return true
-	}
-	return isOutlookServer(SMTPAccount) || slices.Contains(EmailLoginAuthServerList, SMTPServer)
-}
-
-func getSMTPAuth() smtp.Auth {
-	return AutoSMTPAuth(SMTPAccount, SMTPToken)
-}
-
-func shouldAuthenticateSMTP() bool {
-	return SMTPAccount != "" && SMTPToken != ""
-}
-
-func smtpTLSConfig() *tls.Config {
-	return &tls.Config{
-		ServerName:         SMTPServer,
-		InsecureSkipVerify: SMTPInsecureSkipVerify, // #nosec G402 -- admin-controlled SMTP compatibility option.
-	}
-}
-
-func newSMTPClient(addr string) (*smtp.Client, error) {
-	if SMTPSSLEnabled || (SMTPPort == 465 && !SMTPStartTLSEnabled) {
-		conn, err := tls.Dial("tcp", addr, smtpTLSConfig())
-		if err != nil {
-			return nil, err
-		}
-		client, err := smtp.NewClient(conn, SMTPServer)
-		if err != nil {
-			_ = conn.Close()
-			return nil, err
-		}
-		return client, nil
-	}
-
-	client, err := smtp.Dial(addr)
+func (s smtpSettings) newClient(addr string) (*smtp.Client, error) {
+	// Bound the whole exchange, including the greeting, TLS handshake and DATA.
+	deadline := time.Now().Add(20 * time.Second)
+	dialer := net.Dialer{Deadline: deadline}
+	conn, err := dialer.Dial("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
-
-	if SMTPStartTLSEnabled {
-		startTLSSupported, _ := client.Extension("STARTTLS")
-		if !startTLSSupported {
+	if err := conn.SetDeadline(deadline); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	config := &tls.Config{
+		ServerName:         s.server,
+		InsecureSkipVerify: s.insecureSkipVerify, // #nosec G402 -- admin-controlled SMTP compatibility option.
+	}
+	if s.implicitTLS {
+		conn = tls.Client(conn, config)
+	}
+	client, err := smtp.NewClient(conn, s.server)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	if s.startTLS && !s.implicitTLS {
+		if supported, _ := client.Extension("STARTTLS"); !supported {
 			_ = client.Close()
 			return nil, fmt.Errorf("SMTP server does not support STARTTLS")
 		}
-		if err := client.StartTLS(smtpTLSConfig()); err != nil {
+		if err := client.StartTLS(config); err != nil {
 			_ = client.Close()
 			return nil, err
 		}
 	}
-
 	return client, nil
 }
 
 func SendEmail(subject string, receiver string, content string) error {
-	provider := EmailSenderProvider
-	if provider == "" {
-		provider = EmailSenderProviderSMTP
-	}
-
-	var err error
-	switch EmailSenderProvider {
-	case "", EmailSenderProviderSMTP:
-		err = sendSMTPEmail(subject, receiver, content)
-	case EmailSenderProviderBTMail:
-		err = sendBTMailEmail(subject, receiver, content)
+	OptionMapRWMutex.RLock()
+	provider := OptionMap["EmailProvider"]
+	legacyProvider := EmailSenderProvider
+	btMail := btMailSettingsLocked()
+	fromName := SMTPFromName
+	resendKey := OptionMap["ResendApiKey"]
+	resendFrom := OptionMap["ResendFrom"]
+	systemName := SystemName
+	OptionMapRWMutex.RUnlock()
+	// One selector controls delivery. Never fall back to a second provider:
+	// a failed response does not prove that the first provider did not send.
+	switch provider {
+	case "resend":
+		return sendResendEmail(resendKey, resendFrom, systemName, subject, receiver, content)
+	case "", "smtp":
+		if legacyProvider == EmailSenderProviderBTMail {
+			if err := btMail.send(subject, receiver, content); err != nil {
+				return fmt.Errorf("发件失败：%s", btMail.publicFailureReason(err))
+			}
+			return nil
+		}
+		if legacyProvider != "" && legacyProvider != EmailSenderProviderSMTP {
+			return NewMessage("Email sending method must be SMTP or Resend")
+		}
 	default:
-		err = fmt.Errorf("不支持的发件方式: %s", EmailSenderProvider)
+		return NewMessage("Email sending method must be SMTP or Resend")
 	}
-	if err == nil {
-		return nil
-	}
-
-	SysError(fmt.Sprintf("email delivery failed using provider %s: %v", provider, err))
-	return fmt.Errorf("发件失败：%s", publicEmailFailureReason(err))
+	return sendSMTPEmail(systemName, fromName, subject, receiver, content)
 }
 
-func publicEmailFailureReason(err error) string {
+func (s btMailSettings) publicFailureReason(err error) string {
 	cause := err
 	for {
 		unwrapped := errors.Unwrap(cause)
@@ -168,14 +202,21 @@ func publicEmailFailureReason(err error) string {
 		}
 	}
 
-	endpoints := []string{strings.TrimSpace(BTMailAPIURL)}
-	if parsed, parseErr := url.Parse(strings.TrimSpace(BTMailAPIURL)); parseErr == nil {
+	for _, secret := range []string{s.password, s.from} {
+		if secret == "" {
+			continue
+		}
+		reason = strings.ReplaceAll(reason, url.QueryEscape(secret), "***")
+		reason = strings.ReplaceAll(reason, secret, "***")
+	}
+	endpoints := []string{strings.TrimSpace(s.apiURL)}
+	if parsed, parseErr := url.Parse(strings.TrimSpace(s.apiURL)); parseErr == nil {
 		endpoints = append(endpoints, parsed.Host, parsed.Hostname())
 	}
-	if SMTPServer != "" {
-		endpoints = append(endpoints, fmt.Sprintf("%s:%d", SMTPServer, SMTPPort))
+	smtp := smtpSettingsSnapshot()
+	if smtp.server != "" {
+		endpoints = append(endpoints, fmt.Sprintf("%s:%d", smtp.server, smtp.port), strings.TrimSpace(smtp.server))
 	}
-	endpoints = append(endpoints, strings.TrimSpace(SMTPServer))
 	for _, endpoint := range endpoints {
 		if endpoint != "" {
 			reason = strings.ReplaceAll(reason, endpoint, "邮件服务器")
@@ -213,23 +254,27 @@ func decorateBTMailContent(senderName string, content string) string {
 	return identityHTML + content
 }
 
-func sendSMTPEmail(subject string, receiver string, content string) error {
-	if SMTPFrom == "" { // for compatibility
-		SMTPFrom = SMTPAccount
+func sendSMTPEmail(systemName, fromName, subject, receiver, content string) error {
+	if strings.ContainsAny(receiver, "\r\n") {
+		return errors.New("invalid recipient")
 	}
-	id, err2 := generateMessageID()
-	if err2 != nil {
-		return err2
+	settings := smtpSettingsSnapshot()
+	if settings.from == "" { // for compatibility
+		settings.from = settings.username
 	}
-	if SMTPServer == "" && SMTPAccount == "" {
-		return fmt.Errorf("SMTP 服务器未配置")
+	id, err := generateMessageID(settings.from)
+	if err != nil {
+		return err
+	}
+	if settings.server == "" && settings.username == "" {
+		return NewMessage("SMTP server is not configured")
 	}
 	encodedSubject := fmt.Sprintf("=?UTF-8?B?%s?=", base64.StdEncoding.EncodeToString([]byte(subject)))
-	senderName := strings.TrimSpace(SMTPFromName)
+	senderName := strings.TrimSpace(fromName)
 	if senderName == "" {
-		senderName = SystemName
+		senderName = systemName
 	}
-	fromHeader := (&mail.Address{Name: senderName, Address: SMTPFrom}).String()
+	fromHeader := (&mail.Address{Name: senderName, Address: settings.from}).String()
 	mail := []byte(fmt.Sprintf("To: %s\r\n"+
 		"From: %s\r\n"+
 		"Subject: %s\r\n"+
@@ -237,24 +282,21 @@ func sendSMTPEmail(subject string, receiver string, content string) error {
 		"Message-ID: %s\r\n"+ // 添加 Message-ID 头
 		"Content-Type: text/html; charset=UTF-8\r\n\r\n%s\r\n",
 		receiver, fromHeader, encodedSubject, time.Now().Format(time.RFC1123Z), id, content))
-	auth := getSMTPAuth()
-	addr := fmt.Sprintf("%s:%d", SMTPServer, SMTPPort)
-	to := strings.Split(receiver, ";")
-	var err error
-	client, err := newSMTPClient(addr)
+	addr := fmt.Sprintf("%s:%d", settings.server, settings.port)
+	client, err := settings.newClient(addr)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	if shouldAuthenticateSMTP() {
-		if err = client.Auth(auth); err != nil {
+	if settings.username != "" && settings.password != "" {
+		if err = client.Auth(&smtpAutoAuth{smtpSettings: settings}); err != nil {
 			return err
 		}
 	}
-	if err = client.Mail(SMTPFrom); err != nil {
+	if err = client.Mail(settings.from); err != nil {
 		return err
 	}
-	for _, receiver := range to {
+	for receiver := range strings.SplitSeq(receiver, ";") {
 		if err = client.Rcpt(receiver); err != nil {
 			return err
 		}
@@ -273,13 +315,13 @@ func sendSMTPEmail(subject string, receiver string, content string) error {
 	}
 	err = client.Quit()
 	if err != nil {
-		SysError(fmt.Sprintf("failed to send email to %s: %v", receiver, err))
+		SysError(LogText("failed to send email to %s: %v", receiver, err))
 	}
 	return err
 }
 
-func sendBTMailEmail(subject string, receiver string, content string) error {
-	if err := ValidateBTMailConfiguration(); err != nil {
+func (s btMailSettings) send(subject string, receiver string, content string) error {
+	if err := s.validate(); err != nil {
 		return err
 	}
 
@@ -292,17 +334,17 @@ func sendBTMailEmail(subject string, receiver string, content string) error {
 	for i := range recipients {
 		recipients[i] = strings.TrimSpace(recipients[i])
 	}
-	content = decorateBTMailContent(BTMailFromName, content)
+	content = decorateBTMailContent(s.fromName, content)
 
 	form := url.Values{
-		"mail_from": {BTMailFrom},
-		"password":  {BTMailPassword},
+		"mail_from": {s.from},
+		"password":  {s.password},
 		"mail_to":   {strings.Join(recipients, ",")},
 		"subject":   {subject},
 		"content":   {content},
 		"subtype":   {"html"},
 	}
-	req, err := http.NewRequest(http.MethodPost, strings.TrimSpace(BTMailAPIURL), strings.NewReader(form.Encode()))
+	req, err := http.NewRequest(http.MethodPost, strings.TrimSpace(s.apiURL), strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
 	}

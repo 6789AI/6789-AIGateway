@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -15,6 +16,7 @@ import (
 )
 
 func TestTripo3DExhaustedTokenQuery(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	t.Setenv("SQL_DSN", "")
 	t.Setenv("LOG_SQL_DSN", "")
 	oldDB, oldPath, redis := model.DB, common.SQLitePath, common.RedisEnabled

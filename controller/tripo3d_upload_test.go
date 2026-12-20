@@ -13,6 +13,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	hostdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -96,7 +97,7 @@ func TestTripo3DUpload(t *testing.T) {
 
 	gateway := gin.New()
 	gateway.POST(constant.Tripo3DUploadPath, middleware.DecompressRequestMiddleware(), func(c *gin.Context) {
-		common.SetContextKey(c, constant.ContextKeyTokenSpecificChannelId, "51")
+		service.GetChannelConstraints(c).AddPin(hostdto.ChannelPin{ChannelId: 51, Source: hostdto.PinSourceToken, Rank: hostdto.PinRankToken, RetryMode: hostdto.PinRetrySingleAttempt})
 		common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
 	}, middleware.Distribute(), Tripo3DUpload)
 	for _, tc := range []struct {

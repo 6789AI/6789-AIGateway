@@ -16,491 +16,292 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { RatioSyncValue, RatioType } from '../types'
+import i18next from 'i18next'
+import { createContext, useContext } from 'react'
+
 import {
-  MODELS_DEV_PRESET_ID,
-  MODELS_DEV_PRESET_NAME,
+  formatPricingAmount,
+  USD_PRICING_CURRENCY,
+  type PricingCurrency,
+} from '@/features/model-pricing/currency'
+import {
+  BILLING_PRICING_VARS,
+  parseTiersFromExpr,
+  splitBillingExprAndRequestRules,
+} from '@/features/pricing/lib/billing-expr'
+import { formatBillingCondition } from '@/features/pricing/lib/billing-expression/condition-display'
+import { compileBillingExpression } from '@/features/pricing/lib/billing-expression/parser'
+import { toIntlLocale } from '@/i18n/languages'
+
+import type { PricingSyncValues } from '../types'
+import {
   OFFICIAL_CHANNEL_ID,
   OFFICIAL_CHANNEL_NAME,
-  RATIO_TYPE_OPTIONS,
+  MODELS_DEV_PRESET_ID,
+  MODELS_DEV_PRESET_NAME,
 } from './constants'
+import { formatPricingNumber } from './pricing-format'
+import type {
+  PriceAdjustment,
+  AdjustedSyncPrice,
+} from './upstream-price-adjustment'
 
-export type RatioDifferenceEntry = {
-  current: RatioSyncValue | null
-  upstreams: Record<string, RatioSyncValue | 'same' | null>
-  confidence: Record<string, boolean>
-}
+export type PricingSourceSelection = { model: string; source: string }
+export type PricingSourceSelections = Record<string, string>
 
-export type ModelRow = {
-  key: string
-  model: string
-  ratioTypes: Partial<Record<RatioType, RatioDifferenceEntry>>
-  billingConflict: boolean
-}
-
-export type ResolutionsMap = Record<string, Record<string, RatioSyncValue>>
-
-export type ResolutionSelection = {
-  model: string
-  ratioType: RatioType
-  value: RatioSyncValue
-  sourceName: string
-}
-
-export type ResolvedResolutionSelection = ResolutionSelection & {
-  ratioType: RatioType
-}
-
-export type ResolutionRemoval = {
-  model: string
-  ratioType: RatioType
-}
-
-export type ResolutionRemovalPlan = Map<string, Set<RatioType>>
-
-export const RATIO_SYNC_FIELDS: RatioType[] = [
-  'model_ratio',
-  'completion_ratio',
-  'cache_ratio',
-  'create_cache_ratio',
-  'image_ratio',
-  'audio_ratio',
-  'audio_completion_ratio',
-]
-
-export const SYNC_FIELD_ORDER: RatioType[] = [
-  ...RATIO_SYNC_FIELDS,
-  'model_price',
-  'billing_mode',
-  'billing_expr',
-  'price_schedules',
-  'task_duration_multiplier',
-  'video_resolution_prices',
-]
-
-export const NUMERIC_SYNC_FIELDS = new Set<string>([
-  ...RATIO_SYNC_FIELDS,
-  'model_price',
-])
-
-export function getSyncFieldLabel(
-  ratioType: string,
+export function getUpstreamDisplayName(
+  sourceName: string,
   t: (key: string) => string
 ): string {
-  const opt = RATIO_TYPE_OPTIONS.find((o) => o.value === ratioType)
-  if (opt) return t(opt.label)
-  return ratioType
-}
-
-export function getOrderedRatioTypes(
-  ratioTypes: Partial<Record<RatioType, RatioDifferenceEntry>>,
-  filter?: string
-): RatioType[] {
-  const keys = Object.keys(ratioTypes) as RatioType[]
-  const ordered = [
-    ...SYNC_FIELD_ORDER.filter((f) => keys.includes(f)),
-    ...keys.filter((f) => !SYNC_FIELD_ORDER.includes(f)),
-  ]
-  if (!filter || filter === '__all__') return ordered
-  return ordered.filter((f) => f === filter)
-}
-
-export function getPreferredSyncField(
-  ratioTypes: Partial<Record<RatioType, RatioDifferenceEntry>>,
-  ratioType: RatioType,
-  sourceName: string
-): RatioType {
   if (
-    ratioType === 'task_duration_multiplier' ||
-    ratioType === 'video_resolution_prices'
+    sourceName === OFFICIAL_CHANNEL_NAME ||
+    sourceName === `${OFFICIAL_CHANNEL_NAME}(${OFFICIAL_CHANNEL_ID})`
   ) {
-    return ratioType
-  }
-  const modeValue = ratioTypes.billing_mode?.upstreams?.[sourceName]
-  const exprValue = ratioTypes.billing_expr?.upstreams?.[sourceName]
-  const schedulesValue = ratioTypes.price_schedules?.upstreams?.[sourceName]
-
-  if (
-    modeValue === 'scheduled_price' &&
-    ratioType !== 'price_schedules' &&
-    isSelectableUpstreamValue(schedulesValue)
-  ) {
-    return 'price_schedules'
+    return t('Official pricing preset')
   }
   if (
-    modeValue === 'tiered_expr' &&
-    ratioType !== 'billing_expr' &&
-    isSelectableUpstreamValue(exprValue)
+    sourceName === MODELS_DEV_PRESET_NAME ||
+    sourceName === `${MODELS_DEV_PRESET_NAME}(${MODELS_DEV_PRESET_ID})`
   ) {
-    return 'billing_expr'
+    return t('models.dev pricing preset')
   }
-  if (ratioType !== 'billing_expr' && isSelectableUpstreamValue(exprValue)) {
-    return 'billing_expr'
-  }
-  return ratioType
-}
-
-export function getVisibleRatioTypesForSource(
-  ratioTypes: Partial<Record<RatioType, RatioDifferenceEntry>>,
-  sourceName: string,
-  filter?: string
-): RatioType[] {
-  return getOrderedRatioTypes(ratioTypes, filter).filter(
-    (ratioType) =>
-      getPreferredSyncField(ratioTypes, ratioType, sourceName) === ratioType
-  )
-}
-
-export function getAlignedRatioTypes(
-  ratioTypes: Partial<Record<RatioType, RatioDifferenceEntry>>,
-  sourceNames: string[],
-  filter?: string
-): RatioType[] {
-  const ordered = getOrderedRatioTypes(ratioTypes, filter)
-  if (sourceNames.length === 0) return ordered
-
-  const visible = new Set<RatioType>()
-  sourceNames.forEach((sourceName) => {
-    getVisibleRatioTypesForSource(ratioTypes, sourceName, filter).forEach(
-      (ratioType) => visible.add(ratioType)
-    )
-  })
-
-  return ordered.filter((ratioType) => visible.has(ratioType))
-}
-
-export function isDiscountOnlyPriceSchedules(
-  value: RatioSyncValue | 'same' | null | undefined
-): boolean {
-  return (
-    Array.isArray(value) &&
-    value.every((schedule) => schedule.adjustment_type === 'discount')
-  )
-}
-
-export function getBillingCategory(
-  ratioType: string,
-  value?: RatioSyncValue
-): 'price' | 'ratio' | 'tiered' | 'activity' {
-  if (ratioType === 'model_price') return 'price'
-  if (ratioType === 'price_schedules') {
-    return isDiscountOnlyPriceSchedules(value) ? 'activity' : 'price'
-  }
-  if (
-    ratioType === 'task_duration_multiplier' ||
-    ratioType === 'video_resolution_prices'
-  ) {
-    return 'activity'
-  }
-  if (ratioType === 'billing_mode') {
-    return value === 'scheduled_price' ? 'price' : 'tiered'
-  }
-  if (ratioType === 'billing_expr') return 'tiered'
-  return 'ratio'
-}
-
-export function isSelectableUpstreamValue(
-  value: RatioSyncValue | 'same' | null | undefined
-): value is RatioSyncValue {
-  return value !== null && value !== undefined && value !== 'same'
-}
-
-export function getUpstreamDisplayName(sourceName: string): string {
-  const synthesizedPresets = [
-    { name: OFFICIAL_CHANNEL_NAME, id: OFFICIAL_CHANNEL_ID },
-    { name: MODELS_DEV_PRESET_NAME, id: MODELS_DEV_PRESET_ID },
-  ]
-
-  for (const preset of synthesizedPresets) {
-    if (sourceName === `${preset.name}(${preset.id})`) {
-      return preset.name
-    }
-  }
-
   return sourceName
 }
 
-export function isSelectedResolutionValue(
-  resolutions: ResolutionsMap,
-  model: string,
-  ratioType: RatioType,
-  upstreamValue: RatioSyncValue | 'same' | null | undefined
+export function getSyncPriceKind(
+  values?: PricingSyncValues
+): 'expression' | 'request' | 'token' | 'unset' {
+  if (
+    values?.billing_mode === 'tiered_expr' &&
+    typeof values.billing_expr === 'string' &&
+    values.billing_expr.trim()
+  ) {
+    return 'expression'
+  }
+  if (typeof values?.model_price === 'number') return 'request'
+  if (typeof values?.model_ratio === 'number') return 'token'
+  if (
+    values?.video_resolution_prices ||
+    values?.price_schedules?.length ||
+    values?.task_duration_multiplier !== undefined
+  ) {
+    return 'request'
+  }
+  return 'unset'
+}
+
+export function sameSyncPrice(
+  left: PricingSyncValues,
+  right: PricingSyncValues
 ): boolean {
-  if (!isSelectableUpstreamValue(upstreamValue)) return false
-
-  const selectedValue = resolutions[model]?.[ratioType]
-  if (selectedValue === undefined) return false
-
-  if (NUMERIC_SYNC_FIELDS.has(ratioType)) {
-    const selectedNumber = Number(selectedValue)
-    const upstreamNumber = Number(upstreamValue)
-    return (
-      Number.isFinite(selectedNumber) &&
-      Number.isFinite(upstreamNumber) &&
-      selectedNumber === upstreamNumber
-    )
+  const fields = new Set([...Object.keys(left), ...Object.keys(right)])
+  for (const field of fields) {
+    const a = left[field as keyof PricingSyncValues]
+    const b = right[field as keyof PricingSyncValues]
+    if (typeof a === 'number' && typeof b === 'number') {
+      if (Math.abs(a - b) >= 1e-9) return false
+    } else if (JSON.stringify(a) !== JSON.stringify(b)) return false
   }
-
-  return syncValuesEqual(selectedValue, upstreamValue)
+  return true
 }
 
-export function syncValuesEqual(
-  left: RatioSyncValue,
-  right: RatioSyncValue
-): boolean {
-  if (Array.isArray(left) || Array.isArray(right)) {
-    return JSON.stringify(left) === JSON.stringify(right)
+function formatSyncPriceAmount(
+  value: number,
+  currency: PricingCurrency
+): string {
+  const formatted = formatPricingAmount(value, currency)
+  const amount = value * currency.exchangeRate
+  if (amount > 0 && formatted === `${currency.symbol}0`) {
+    return `${currency.symbol}${amount}`
   }
-  return left === right
+  return formatted
 }
 
-export function formatSyncValue(value: RatioSyncValue): string {
-  return Array.isArray(value) ? JSON.stringify(value) : String(value)
-}
-
-export function deleteResolutionField(
-  resolutions: ResolutionsMap,
-  model: string,
-  ratioType: RatioType
-): ResolutionsMap {
-  return applyResolutionRemovals(resolutions, [{ model, ratioType }])
-}
-
-function getDraftModelResolution(
-  drafts: Map<string, Record<string, RatioSyncValue>>,
-  resolutions: ResolutionsMap,
-  model: string
-): Record<string, RatioSyncValue> {
-  const existingDraft = drafts.get(model)
-  if (existingDraft) return existingDraft
-
-  const draft = resolutions[model] ? { ...resolutions[model] } : {}
-  drafts.set(model, draft)
-  return draft
-}
-
-function applyResolutionSelectionToDraft(
-  drafts: Map<string, Record<string, RatioSyncValue>>,
-  resolutions: ResolutionsMap,
-  differences: Record<string, Partial<Record<RatioType, RatioDifferenceEntry>>>,
-  selection: ResolutionSelection
-) {
-  const modelDiffs = differences[selection.model]
-  const preferredType = getPreferredSyncField(
-    modelDiffs || {},
-    selection.ratioType,
-    selection.sourceName
-  )
-  const preferredValue =
-    preferredType === selection.ratioType
-      ? selection.value
-      : (modelDiffs?.[preferredType]?.upstreams?.[selection.sourceName] ??
-        selection.value)
-
-  const finalType = preferredType
-  const finalValue = preferredValue as RatioSyncValue
-  const category = getBillingCategory(finalType, finalValue)
-  const newModelRes = getDraftModelResolution(
-    drafts,
-    resolutions,
-    selection.model
-  )
-
-  Object.keys(newModelRes).forEach((rt) => {
-    const existingCategory = getBillingCategory(rt, newModelRes[rt])
-    if (
-      category !== 'activity' &&
-      existingCategory !== 'activity' &&
-      existingCategory !== category
-    ) {
-      delete newModelRes[rt]
-    }
-  })
-
-  newModelRes[finalType] = finalValue
-
-  if (category === 'tiered' && modelDiffs) {
-    const modeVal = modelDiffs.billing_mode?.upstreams?.[selection.sourceName]
-    const exprVal = modelDiffs.billing_expr?.upstreams?.[selection.sourceName]
-    const schedulesVal =
-      modelDiffs.price_schedules?.upstreams?.[selection.sourceName]
-    if (modeVal !== undefined && modeVal !== null && modeVal !== 'same') {
-      newModelRes['billing_mode'] = modeVal
-    } else if (finalType === 'billing_expr') {
-      newModelRes['billing_mode'] = 'tiered_expr'
-    }
-    if (exprVal !== undefined && exprVal !== null && exprVal !== 'same') {
-      newModelRes['billing_expr'] = exprVal
-    }
-    if (
-      isSelectableUpstreamValue(schedulesVal) &&
-      isDiscountOnlyPriceSchedules(schedulesVal)
-    ) {
-      newModelRes['price_schedules'] = schedulesVal
-    }
-  }
-
-  if (finalType === 'price_schedules' && modelDiffs) {
-    const modeVal = modelDiffs.billing_mode?.upstreams?.[selection.sourceName]
-    const basePriceVal =
-      modelDiffs.model_price?.upstreams?.[selection.sourceName]
-    const hasPrimaryBillingSelection = Object.entries(newModelRes).some(
-      ([ratioType, value]) =>
-        ratioType !== 'price_schedules' &&
-        getBillingCategory(ratioType, value) !== 'activity'
-    )
-    if (
-      modeVal === 'scheduled_price' &&
-      (category === 'price' || !hasPrimaryBillingSelection)
-    ) {
-      newModelRes['billing_mode'] = modeVal
-      if (isSelectableUpstreamValue(basePriceVal)) {
-        newModelRes['model_price'] = basePriceVal
-      }
-    }
-  }
-}
-
-export function resolveResolutionSelection(
-  differences: Record<string, Partial<Record<RatioType, RatioDifferenceEntry>>>,
-  selection: ResolutionSelection
-): ResolvedResolutionSelection {
-  const modelDiffs = differences[selection.model]
-  const preferredType = getPreferredSyncField(
-    modelDiffs || {},
-    selection.ratioType,
-    selection.sourceName
-  )
-  const preferredValue =
-    preferredType === selection.ratioType
-      ? selection.value
-      : (modelDiffs?.[preferredType]?.upstreams?.[selection.sourceName] ??
-        selection.value)
-
-  return {
-    ...selection,
-    ratioType: preferredType,
-    value: preferredValue as RatioSyncValue,
-  }
-}
-
-export function getEffectiveResolutionSelections(
-  differences: Record<string, Partial<Record<RatioType, RatioDifferenceEntry>>>,
-  selections: ResolutionSelection[]
-): ResolvedResolutionSelection[] {
-  const effectiveByKey = new Map<string, ResolvedResolutionSelection>()
-
-  selections.forEach((selection) => {
-    const resolved = resolveResolutionSelection(differences, selection)
-    const category = getBillingCategory(resolved.ratioType, resolved.value)
-
-    if (category !== 'activity') {
-      for (const [key, existing] of effectiveByKey) {
-        const existingCategory = getBillingCategory(
-          existing.ratioType,
-          existing.value
-        )
-        if (
-          existing.model === resolved.model &&
-          existingCategory !== 'activity' &&
-          existingCategory !== category
-        ) {
-          effectiveByKey.delete(key)
-        }
-      }
-    }
-
-    effectiveByKey.set(`${resolved.model}\u0000${resolved.ratioType}`, resolved)
-  })
-
-  return [...effectiveByKey.values()]
-}
-
-export function applyResolutionSelections(
-  resolutions: ResolutionsMap,
-  differences: Record<string, Partial<Record<RatioType, RatioDifferenceEntry>>>,
-  selections: ResolutionSelection[]
-): ResolutionsMap {
-  if (selections.length === 0) return resolutions
-
-  const next = { ...resolutions }
-  const drafts = new Map<string, Record<string, RatioSyncValue>>()
-
-  selections.forEach((selection) => {
-    applyResolutionSelectionToDraft(drafts, resolutions, differences, selection)
-  })
-
-  drafts.forEach((draft, model) => {
-    if (Object.keys(draft).length === 0) {
-      delete next[model]
-    } else {
-      next[model] = draft
-    }
-  })
-
-  return next
-}
-
-export function applyResolutionSelection(
-  resolutions: ResolutionsMap,
-  differences: Record<string, Partial<Record<RatioType, RatioDifferenceEntry>>>,
-  selection: ResolutionSelection
-): ResolutionsMap {
-  return applyResolutionSelections(resolutions, differences, [selection])
-}
-
-export function applyResolutionRemovals(
-  resolutions: ResolutionsMap,
-  removals: ResolutionRemoval[]
-): ResolutionsMap {
-  if (removals.length === 0) return resolutions
-
-  const plan: ResolutionRemovalPlan = new Map()
-  removals.forEach((removal) => {
-    const ratioTypes = plan.get(removal.model)
-    if (ratioTypes) {
-      ratioTypes.add(removal.ratioType)
-    } else {
-      plan.set(removal.model, new Set([removal.ratioType]))
-    }
-  })
-
-  return applyResolutionRemovalPlan(resolutions, plan)
-}
-
-export function applyResolutionRemovalPlan(
-  resolutions: ResolutionsMap,
-  plan: ResolutionRemovalPlan
-): ResolutionsMap {
-  if (plan.size === 0) return resolutions
-
-  const next = { ...resolutions }
-
-  plan.forEach((ratioTypes, model) => {
-    const current = resolutions[model]
-    if (!current) return
-
-    const draft = { ...current }
-    ratioTypes.forEach((ratioType) => {
-      delete draft[ratioType]
-      if (ratioType === 'billing_expr') delete draft['billing_mode']
-      if (ratioType === 'price_schedules') {
-        if (draft['billing_mode'] === 'scheduled_price') {
-          delete draft['billing_mode']
-          delete draft['model_price']
-        }
-      }
-      if (ratioType === 'billing_mode') {
-        delete draft['billing_expr']
-        delete draft['price_schedules']
-      }
+// Prices are USD before group or recharge adjustments. Audio output uses
+// the audio input price as its base, matching realtime quota calculation.
+export function getSyncPriceLines(
+  values: PricingSyncValues,
+  t: (key: string) => string,
+  currency = USD_PRICING_CURRENCY
+): Array<{ label: string; value: string }> {
+  const policies: Array<{ label: string; value: string }> = []
+  if (values.price_schedules?.length) {
+    policies.push({
+      label: t('Time-based activities'),
+      value: String(values.price_schedules.length),
     })
-    if (Object.keys(draft).length === 0) {
-      delete next[model]
-    } else {
-      next[model] = draft
+  }
+  if (values.task_duration_multiplier !== undefined) {
+    policies.push({
+      label: t('Multiply by duration'),
+      value: values.task_duration_multiplier ? t('Enabled') : t('Disabled'),
+    })
+  }
+  for (const [quality, amount] of Object.entries(
+    values.video_resolution_prices ?? {}
+  )) {
+    policies.push({
+      label: quality,
+      value: formatSyncPriceAmount(amount, currency),
+    })
+  }
+  if (getSyncPriceKind(values) === 'request') {
+    if (typeof values.model_price === 'number') {
+      policies.unshift({
+        label: t('Per-request'),
+        value: formatSyncPriceAmount(values.model_price, currency),
+      })
     }
-  })
+    return policies
+  }
+  if (getSyncPriceKind(values) !== 'token') return []
+  const input = Number(values.model_ratio) * 2
+  const formattedInput = formatPricingNumber(input)
+  const lines = [
+    {
+      label: t('Input'),
+      value: formattedInput ? formatSyncPriceAmount(input, currency) : '—',
+    },
+  ]
+  const multipliers = [
+    ['completion_ratio', t('Output')],
+    ['cache_ratio', t('Cache Read')],
+    ['create_cache_ratio', t('Cache write')],
+    ['image_ratio', t('Image input')],
+    ['audio_ratio', t('Audio input')],
+    ['audio_completion_ratio', t('Audio output')],
+  ] as const
+  for (const [field, label] of multipliers) {
+    const ratio = values[field]
+    if (typeof ratio !== 'number') continue
+    let price = input * ratio
+    if (field === 'audio_completion_ratio') {
+      if (typeof values.audio_ratio !== 'number') {
+        lines.push({ label, value: '—' })
+        continue
+      }
+      price *= values.audio_ratio
+    }
+    const formatted = formatPricingNumber(price)
+    lines.push({
+      label,
+      value: formatted ? formatSyncPriceAmount(price, currency) : '—',
+    })
+  }
+  return [...lines, ...policies]
+}
 
-  return next
+export function getSyncExpressionPricing(
+  expression: string,
+  t: (key: string) => string,
+  currency = USD_PRICING_CURRENCY
+) {
+  if (compileBillingExpression(expression).status !== 'ready') return null
+  const { billingExpr, requestRuleExpr } =
+    splitBillingExprAndRequestRules(expression)
+  const tiers = parseTiersFromExpr(billingExpr)
+  // Sync metrics quote prices per million tokens, including the currency preview.
+  if (
+    tiers.length === 0 ||
+    tiers.some((tier) => tier.billingUnit === 'request' || tier.imageCount)
+  ) {
+    return null
+  }
+  const conditionLabels = {
+    p: t('Input tokens'),
+    c: t('Output tokens'),
+    len: t('Full input length'),
+  }
+  const locale = toIntlLocale(i18next.resolvedLanguage || i18next.language)
+  return {
+    requestRuleExpr,
+    tiers: tiers.map((tier) => ({
+      label: tier.label,
+      condition: tier.conditionText
+        ? (formatBillingCondition(tier.conditionText, t, locale) ??
+          t(tier.conditionText))
+        : tier.conditions
+            .map(
+              (condition) =>
+                `${conditionLabels[condition.var]} ${condition.op} ${condition.value.toLocaleString(locale)}`
+            )
+            .join(' ∧ '),
+      lines: BILLING_PRICING_VARS.flatMap((variable) => {
+        const price = variable.field && tier[variable.field]
+        if (typeof price !== 'number') return []
+        return [
+          {
+            label: t(variable.shortLabel),
+            value: formatSyncPriceAmount(price, currency),
+          },
+        ]
+      }),
+    })),
+  }
+}
+
+export function describeSyncPrice(
+  values: PricingSyncValues,
+  t: (key: string) => string,
+  currency = USD_PRICING_CURRENCY
+): string {
+  const kind = getSyncPriceKind(values)
+  if (kind === 'expression') {
+    const parsed = getSyncExpressionPricing(
+      String(values.billing_expr),
+      t,
+      currency
+    )
+    if (parsed) {
+      return [
+        t('Expression pricing'),
+        `${currency.label} / ${t('1M token')}`,
+        ...parsed.tiers.flatMap((tier) => [
+          ...(parsed.tiers.length > 1
+            ? [tier.condition || tier.label || t('Default')]
+            : []),
+          ...tier.lines.map((line) => `${line.label}: ${line.value}`),
+        ]),
+        ...(parsed.requestRuleExpr
+          ? [`${t('Includes request rules')}: ${parsed.requestRuleExpr}`]
+          : []),
+      ].join('\n')
+    }
+    return `${t('Expression pricing')}\n${values.billing_expr}`
+  }
+  if (kind === 'unset') return t('Unset price')
+  const unit =
+    kind === 'request'
+      ? `${currency.label} / ${t('request')}`
+      : `${currency.label} / ${t('1M token')}`
+  return [
+    unit,
+    ...getSyncPriceLines(values, t, currency).map(
+      (line) => `${line.label}: ${line.value}`
+    ),
+  ].join('\n')
+}
+
+export type SyncPriceSelectionContext = {
+  bulkStates: Record<
+    string,
+    { selections: PricingSourceSelection[]; selectedModels: string[] }
+  >
+  selectedSources: PricingSourceSelections
+  adjustments: Record<string, PriceAdjustment>
+  adjustedPrices: Record<string, AdjustedSyncPrice>
+  currency: PricingCurrency | null
+  showUnchanged: boolean
+  onAdjustPrices?: (models: string[], mode: PriceAdjustment) => void
+  isDisabled: boolean
+  onSelectPrices: (selections: PricingSourceSelection[]) => void
+  onUnselectPrices: (models: string[]) => void
+}
+export const SyncPriceContext = createContext<SyncPriceSelectionContext | null>(
+  null
+)
+export function useSyncPriceSelection() {
+  const context = useContext(SyncPriceContext)
+  if (!context) throw new Error('Sync price selection provider is required')
+  return context
 }

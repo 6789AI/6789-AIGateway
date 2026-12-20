@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useEffect, useMemo } from 'react'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -112,7 +112,10 @@ export function BotProtectionSection(props: BotProtectionSectionProps) {
     resolver: zodResolver(schema),
     defaultValues: props.defaultValues,
   })
-  const provider = form.watch('BotProtectionProvider')
+  const provider = useWatch({
+    control: form.control,
+    name: 'BotProtectionProvider',
+  })
 
   useEffect(() => {
     form.reset(props.defaultValues)
@@ -146,8 +149,13 @@ export function BotProtectionSection(props: BotProtectionSectionProps) {
             ...(enabledUpdate ? [enabledUpdate] : []),
           ]
 
-    for (const [key, value] of orderedUpdates) {
-      await updateOption.mutateAsync({ key, value: value ?? '' })
+    try {
+      for (const [key, value] of orderedUpdates) {
+        await updateOption.mutateAsync({ key, value: value ?? '' })
+      }
+    } catch {
+      // useUpdateOption reports the error. Never enable a partially saved provider.
+      return
     }
   }
 

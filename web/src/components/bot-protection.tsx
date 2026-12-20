@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Turnstile } from '@/components/turnstile'
+
 export type BotProtectionProvider =
   | 'turnstile'
   | 'recaptcha'
@@ -43,10 +45,6 @@ type GeeTestInstance = {
 
 declare global {
   interface Window {
-    turnstile?: {
-      render: (element: HTMLElement, options: Record<string, unknown>) => string
-      remove?: (widgetId: string) => void
-    }
     grecaptcha?: {
       render: (element: HTMLElement, options: Record<string, unknown>) => number
       reset?: (widgetId: number) => void
@@ -124,25 +122,6 @@ export function BotProtectionWidget(props: BotProtectionWidgetProps) {
     const reportExpired = () => onExpireRef.current?.()
 
     async function renderWidget() {
-      if (props.provider === 'turnstile') {
-        if (!props.siteKey) return
-        if (!window.turnstile) {
-          await loadExternalScript(
-            'cf-turnstile',
-            'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
-          )
-        }
-        if (cancelled || !window.turnstile) return
-        const widgetId = window.turnstile.render(widgetContainer, {
-          sitekey: props.siteKey,
-          callback: (token: string) => onVerifyRef.current(token),
-          'error-callback': reportExpired,
-          'expired-callback': reportExpired,
-        })
-        cleanup = () => window.turnstile?.remove?.(widgetId)
-        return
-      }
-
       if (props.provider === 'recaptcha') {
         if (!props.siteKey) return
         if (!window.grecaptcha) {
@@ -229,9 +208,11 @@ export function BotProtectionWidget(props: BotProtectionWidgetProps) {
             instance.appendTo(portalHost)
             const geetestRoot =
               portalHost.querySelector<HTMLElement>('.geetest_captcha') ??
-              [...document.querySelectorAll<HTMLElement>(
-                '.geetest_captcha.geetest_float'
-              )].at(-1)
+              [
+                ...document.querySelectorAll<HTMLElement>(
+                  '.geetest_captcha.geetest_float'
+                ),
+              ].at(-1)
             if (geetestRoot && geetestRoot.parentElement !== portalHost) {
               portalHost.appendChild(geetestRoot)
             }
@@ -291,13 +272,17 @@ export function BotProtectionWidget(props: BotProtectionWidgetProps) {
       cleanup()
       widgetContainer.replaceChildren()
     }
-  }, [
-    props.capAPIEndpoint,
-    props.provider,
-    props.siteKey,
-    props.topLayer,
-    t,
-  ])
+  }, [props.capAPIEndpoint, props.provider, props.siteKey, props.topLayer, t])
 
+  if (props.provider === 'turnstile') {
+    return (
+      <Turnstile
+        siteKey={props.siteKey ?? ''}
+        onVerify={props.onVerify}
+        onExpire={props.onExpire}
+        className={props.className}
+      />
+    )
+  }
   return <div ref={containerRef} className={props.className} />
 }

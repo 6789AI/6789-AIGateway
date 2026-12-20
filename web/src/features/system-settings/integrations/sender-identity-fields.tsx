@@ -95,7 +95,6 @@ export function SenderIdentityFields(props: SenderIdentityFieldsProps) {
           </FormItem>
         )}
       />
-
     </>
   )
 }

@@ -17,6 +17,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -43,6 +44,7 @@ func TestGeminiImageRoutes(t *testing.T) {
 		{model_setting.GeminiNanoBananaProModel, "4K"},
 	}
 
+	require.NoError(t, i18n.Init())
 	t.Setenv("SQL_DSN", "")
 	t.Setenv("LOG_SQL_DSN", "")
 	previousDB, previousLogDB := model.DB, model.LOG_DB
@@ -84,6 +86,7 @@ func TestGeminiImageRoutes(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	SetRelayRouter(engine)
+	SetTaskPluginProtocolRouter(engine)
 	base := image.NewRGBA(image.Rect(0, 0, 512, 512))
 	draw.Draw(base, base.Bounds(), image.White, image.Point{}, draw.Src)
 	mask := image.NewGray(base.Bounds())

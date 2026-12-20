@@ -15,42 +15,10 @@ You should have received a copy of the GNU Affero General Public License
 along with this program. If not, see <https://www.gnu.org/licenses/>.
 */
 import assert from 'node:assert/strict'
-import { after, describe, test } from 'node:test'
 
-import { Window } from 'happy-dom'
+import { afterAll, describe, test } from 'vitest'
 
-const domWindow = new Window({ url: 'http://localhost/system-settings' })
-const domGlobals = [
-  'window',
-  'document',
-  'navigator',
-  'HTMLElement',
-  'HTMLButtonElement',
-  'HTMLInputElement',
-  'HTMLFormElement',
-  'HTMLLabelElement',
-  'SVGElement',
-  'Node',
-  'Element',
-  'Event',
-  'PointerEvent',
-  'MouseEvent',
-  'FocusEvent',
-  'CustomEvent',
-  'MutationObserver',
-  'ResizeObserver',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'getComputedStyle',
-] as const
-
-for (const key of domGlobals) {
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
-
+window.history.replaceState(null, '', '/system-settings')
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { QueryClient, QueryClientProvider } =
@@ -71,19 +39,13 @@ await i18n.use(initReactI18next).init({
   resources: { en: { translation: {} } },
 })
 
-const reactTestGlobals = globalThis as typeof globalThis & {
-  IS_REACT_ACT_ENVIRONMENT?: boolean
-}
-reactTestGlobals.IS_REACT_ACT_ENVIRONMENT = true
-
 type ApiPut = (url: string, body?: unknown) => Promise<{ data: unknown }>
 const apiClient = api as unknown as { put: ApiPut }
 const originalPut = apiClient.put
 
 describe('website request limit settings', () => {
-  after(() => {
+  afterAll(() => {
     apiClient.put = originalPut
-    domWindow.close()
   })
 
   test('shows five IP rules and loads saved values', async () => {
@@ -166,10 +128,10 @@ describe('website request limit settings', () => {
       assert.ok(valueSetter)
       valueSetter.call(limit, '0')
       limit.dispatchEvent(
-        new domWindow.Event('input', { bubbles: true }) as unknown as Event
+        new window.Event('input', { bubbles: true }) as unknown as Event
       )
       limit.dispatchEvent(
-        new domWindow.Event('change', { bubbles: true }) as unknown as Event
+        new window.Event('change', { bubbles: true }) as unknown as Event
       )
     })
     const save = container.querySelector<HTMLButtonElement>(

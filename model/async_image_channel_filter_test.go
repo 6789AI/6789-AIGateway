@@ -5,6 +5,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	filterdto "github.com/QuantumNous/new-api/dto"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/glebarez/sqlite"
@@ -66,7 +67,7 @@ func TestAsyncImageChannelSelectionByEligiblePriority(t *testing.T) {
 				{relayconstant.AsyncImageGenerationSelectionPath, 5, 4},
 				{"/v1/images/generations", 0, 1},
 			} {
-				channel, err := GetRandomSatisfiedChannel("default", name, tc.retry, tc.path)
+				channel, err := GetRandomSatisfiedChannel("default", name, tc.retry, []filterdto.ChannelFilter{{Kind: filterdto.FilterRequestPath, RequestPath: tc.path}})
 				require.NoError(t, err)
 				if assert.NotNil(t, channel, "%+v", tc) {
 					assert.Equal(t, tc.want, channel.Id, "%+v", tc)
@@ -99,10 +100,9 @@ func TestFilterChannelsForAsyncImageSelection(t *testing.T) {
 		channel2advancedCustomConfig = oldConfigs
 	})
 
-	got := filterChannelsByRequestPathAndModel(
+	got, _ := filterCandidateIDs(
 		[]int{1, 2, 3, 4, 5, 404},
-		relayconstant.AsyncImageGenerationSelectionPath,
-		"image-alias",
+		"image-alias", []filterdto.ChannelFilter{{Kind: filterdto.FilterRequestPath, RequestPath: relayconstant.AsyncImageGenerationSelectionPath}},
 	)
 	assert.Equal(t, []int{2, 5}, got)
 }
@@ -134,10 +134,9 @@ func TestFilterAbilitiesForAsyncImageSelection(t *testing.T) {
 	require.NoError(t, DB.Create(&channels).Error)
 
 	abilities := []Ability{{ChannelId: 11}, {ChannelId: 12}, {ChannelId: 13}, {ChannelId: 14}, {ChannelId: 15}, {ChannelId: 16}, {ChannelId: 404}}
-	got := filterAbilitiesByRequestPathAndModel(
+	got := filterAbilitiesByConstraints(
 		abilities,
-		relayconstant.AsyncImageGenerationSelectionPath,
-		"image-alias",
+		"image-alias", []filterdto.ChannelFilter{{Kind: filterdto.FilterRequestPath, RequestPath: relayconstant.AsyncImageGenerationSelectionPath}},
 	)
 	require.Len(t, got, 3)
 	assert.Equal(t, 12, got[0].ChannelId)

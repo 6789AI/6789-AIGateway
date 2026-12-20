@@ -57,6 +57,11 @@ func setupFluxPortTaskDB(t *testing.T) {
 }
 
 func TestTripo3DTaskLifecycle(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { checkTripoLifecycle(t, constant.ChannelTypeOpenAI) })
+	t.Run("plugin", func(t *testing.T) { checkTripoLifecycle(t, constant.ChannelTypeTaskPlugin) })
+}
+
+func checkTripoLifecycle(t *testing.T, channelType int) {
 	setupFluxPortTaskDB(t)
 	db := model.DB
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"tripo3d-v3.1-20260211":0.40,"tripo3d-v3.0-20250812":0.30,"tripo3d-segment":0.25,"tripo3d-decimate":0.12,"tripo3d-image2decimate":0.15}`))
@@ -131,8 +136,13 @@ func TestTripo3DTaskLifecycle(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	ch := model.Channel{Type: constant.ChannelTypeOpenAI, Name: "Tripo3D", Key: "tripo-upstream", BaseURL: &server.URL, Group: "default", Status: common.ChannelStatusEnabled, Models: constant.Tripo3DV31 + "," + constant.Tripo3DV30 + ",tripo3d-segment,tripo3d-decimate,tripo3d-image2decimate"}
-	ch.SetOtherSettings(dto.ChannelOtherSettings{AsyncImageEnabled: true, AsyncImageProvider: dto.AsyncImageProviderFluxPort, DisableTaskPollingSleep: true})
+	ch := model.Channel{Type: channelType, Name: "Tripo3D", Key: "tripo-upstream", BaseURL: &server.URL, Group: "default", Status: common.ChannelStatusEnabled, Models: constant.Tripo3DV31 + "," + constant.Tripo3DV30 + ",tripo3d-segment,tripo3d-decimate,tripo3d-image2decimate"}
+	if channelType == constant.ChannelTypeTaskPlugin {
+		ch.SetSetting(dto.ChannelSettings{TaskPluginKey: constant.TaskPlatformTripo3D})
+		ch.SetOtherSettings(dto.ChannelOtherSettings{DisableTaskPollingSleep: true})
+	} else {
+		ch.SetOtherSettings(dto.ChannelOtherSettings{AsyncImageEnabled: true, AsyncImageProvider: dto.AsyncImageProviderFluxPort, DisableTaskPollingSleep: true})
+	}
 	require.NoError(t, ch.Insert())
 	engine := gin.New()
 	SetRelayRouter(engine)

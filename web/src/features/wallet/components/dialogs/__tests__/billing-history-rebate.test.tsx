@@ -17,44 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { after, describe, test } from 'node:test'
 
-import { Window } from 'happy-dom'
+import { afterAll, describe, test } from 'vitest'
 
-const domWindow = new Window({ url: 'http://localhost/wallet' })
-const domGlobals = [
-  'window',
-  'document',
-  'navigator',
-  'location',
-  'history',
-  'localStorage',
-  'HTMLElement',
-  'HTMLButtonElement',
-  'HTMLInputElement',
-  'HTMLLabelElement',
-  'SVGElement',
-  'Node',
-  'Element',
-  'Event',
-  'PointerEvent',
-  'MouseEvent',
-  'FocusEvent',
-  'CustomEvent',
-  'MutationObserver',
-  'ResizeObserver',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'getComputedStyle',
-] as const
-
-for (const key of domGlobals) {
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
-
+window.history.replaceState(null, '', '/wallet')
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { createInstance } = await import('i18next')
@@ -69,11 +35,6 @@ await i18n.use(initReactI18next).init({
   lng: 'en',
   resources: { en: { translation: {} } },
 })
-
-const reactTestGlobals = globalThis as typeof globalThis & {
-  IS_REACT_ACT_ENVIRONMENT?: boolean
-}
-reactTestGlobals.IS_REACT_ACT_ENVIRONMENT = true
 
 type ApiGet = (url: string) => Promise<{ data: unknown }>
 type ApiPost = (url: string, body?: unknown) => Promise<{ data: unknown }>
@@ -102,11 +63,10 @@ async function waitForCondition(
 }
 
 describe('manual top-up completion rebate choice', () => {
-  after(() => {
+  afterAll(() => {
     apiClient.get = originalGet
     apiClient.post = originalPost
     useAuthStore.getState().auth.reset()
-    domWindow.close()
   })
 
   test('defaults to granting a rebate and submits an explicit opt-out', async () => {

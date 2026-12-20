@@ -136,7 +136,7 @@ func TestImageFetchByIDIsScopedToOwnerAndImageTasks(t *testing.T) {
 			TaskID:   "task_video",
 			UserId:   7,
 			Platform: platform,
-			Action:   constant.TaskActionGenerate,
+			Action:   constant.TaskActionImageToVideo,
 			Status:   model.TaskStatusQueued,
 			Progress: "0%",
 		},

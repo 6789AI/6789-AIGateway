@@ -5,6 +5,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	filterdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/glebarez/sqlite"
 	"github.com/samber/lo"
@@ -70,7 +71,7 @@ func TestTripo3DChannelSelectionByEligiblePriority(t *testing.T) {
 				{constant.Tripo3DGeneratePath, "mesh-alias", 0, 0},
 				{"/v1/chat/completions", constant.Tripo3DV31, 0, 1},
 			} {
-				channel, err := GetRandomSatisfiedChannel("default", tc.model, tc.retry, tc.path)
+				channel, err := GetRandomSatisfiedChannel("default", tc.model, tc.retry, []filterdto.ChannelFilter{{Kind: filterdto.FilterRequestPath, RequestPath: tc.path}})
 				require.NoError(t, err)
 				if tc.want == 0 {
 					assert.Nil(t, channel, "%+v", tc)

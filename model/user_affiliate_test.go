@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -97,6 +98,44 @@ func TestInsertWithTxCountsOAuthInvitationOnce(t *testing.T) {
 	assert.Zero(t, updatedInviter.AffQuota)
 }
 
+func TestRegistrationRewardsCommitWithBindingAndFinalizeOnce(t *testing.T) {
+	truncateTables(t)
+	configureRegistrationRewardsForTest(t, true, true, 40, 20, true)
+	inviter := User{Username: "invite-parent", AffCode: "invite-parent"}
+	require.NoError(t, DB.Create(&inviter).Error)
+	aborted := User{Username: "invite-rollback"}
+	require.ErrorIs(t, DB.Transaction(func(tx *gorm.DB) error {
+		if err := aborted.InsertWithTx(tx, inviter.Id); err != nil {
+			return err
+		}
+		return gorm.ErrInvalidTransaction
+	}), gorm.ErrInvalidTransaction)
+	require.NoError(t, DB.First(&inviter, inviter.Id).Error)
+	assert.Zero(t, inviter.AffCount)
+	assert.Zero(t, inviter.AffQuota)
+	invitee := User{Username: "invite-child"}
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
+		return invitee.InsertWithTx(tx, inviter.Id)
+	}))
+	invitee.FinalizeOAuthUserCreation(inviter.Id)
+	invitee.FinalizeOAuthUserCreation(inviter.Id)
+	require.NoError(t, DB.First(&inviter, inviter.Id).Error)
+	require.NoError(t, DB.First(&invitee, invitee.Id).Error)
+	assert.Equal(t, 1, inviter.AffCount)
+	assert.Equal(t, 40, inviter.AffQuota)
+	assert.Equal(t, 40, inviter.AffHistoryQuota)
+	assert.Equal(t, 20, invitee.Quota)
+	require.NoError(t, DB.Model(&inviter).Update("aff_history", common.MaxWalletQuota).Error)
+	next := User{Username: "invite-overflow"}
+	require.ErrorIs(t, next.Insert(inviter.Id), ErrWalletQuotaLimitExceeded)
+	require.NoError(t, DB.First(&inviter, inviter.Id).Error)
+	assert.Equal(t, 1, inviter.AffCount)
+	assert.Equal(t, 40, inviter.AffQuota)
+	var count int64
+	require.NoError(t, DB.Model(&User{}).Where("username = ?", next.Username).Count(&count).Error)
+	assert.Zero(t, count)
+}
+
 func TestRegistrationRewardSwitchesAreIndependent(t *testing.T) {
 	truncateTables(t)
 	configureRegistrationRewardsForTest(t, true, false, 40, 20, true)
@@ -170,6 +209,13 @@ func TestRecalculateInviteCountsRebuildsOnlyRelationshipTotals(t *testing.T) {
 }
 
 func TestValidateAffiliateOptions(t *testing.T) {
+	for _, key := range []string{"QuotaForNewUser", "QuotaForInviter", "QuotaForInvitee"} {
+		assert.NoError(t, validateOptionValue(key, "0"))
+		assert.NoError(t, validateOptionValue(key, strconv.Itoa(common.MaxWalletQuota)))
+		assert.Error(t, validateOptionValue(key, "-1"))
+		assert.Error(t, validateOptionValue(key, "1.1"))
+		assert.ErrorIs(t, validateOptionValue(key, strconv.Itoa(common.MaxWalletQuota+1)), ErrWalletQuotaLimitExceeded)
+	}
 	validValues := map[string][]string{
 		"AffiliateRebatePercentage": {"0", "2.5", "10.00", "100"},
 		"AffiliateRebateEnabled":    {"true", "false"},
@@ -183,7 +229,7 @@ func TestValidateAffiliateOptions(t *testing.T) {
 	}
 
 	invalidValues := map[string][]string{
-		"AffiliateRebatePercentage": {"-0.01", "1.234", "100.01", "not-a-number"},
+		"AffiliateRebatePercentage": {"-0.01", "1.234", "100.01", "not-a-number", "1e2147483647", "1E-2147483647"},
 		"AffiliateRebateEnabled":    {"1", "yes"},
 		"QuotaForInviterEnabled":    {"TRUE", ""},
 		"QuotaForInviteeEnabled":    {"0", "on"},

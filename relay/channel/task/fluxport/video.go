@@ -136,7 +136,7 @@ func (a *VideoAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relayco
 		return service.TaskErrorWrapperLocal(err, "invalid_video_request", http.StatusBadRequest)
 	}
 	a.request = req
-	info.Action = constant.TaskActionTextGenerate
+	info.Action = constant.TaskActionTextToVideo
 	task := relaycommon.TaskSubmitReq{
 		Model: req.Model, Prompt: req.Prompt, Seconds: strconv.Itoa(req.Seconds), Duration: req.Seconds,
 	}
@@ -144,7 +144,7 @@ func (a *VideoAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relayco
 		task.Images = *req.ReferenceImages
 	}
 	if len(task.Images) > 0 || (req.ReferenceAudios != nil && len(*req.ReferenceAudios) > 0) {
-		info.Action = constant.TaskActionReferenceGenerate
+		info.Action = constant.TaskActionReferenceToVideo
 	}
 	c.Set("task_request", task)
 	return nil

@@ -17,41 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { after, describe, test } from 'node:test'
 
-import { Window } from 'happy-dom'
+import { describe, test } from 'vitest'
 
 import type { ModelPromotion } from '@/features/global-banner'
 
 import type { PricingModel } from '../../types'
 
-const domWindow = new Window({ url: 'http://localhost/pricing' })
-const domGlobals = [
-  'window',
-  'document',
-  'navigator',
-  'HTMLElement',
-  'HTMLButtonElement',
-  'SVGElement',
-  'Node',
-  'Element',
-  'Event',
-  'CustomEvent',
-  'MutationObserver',
-  'matchMedia',
-  'customElements',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'getComputedStyle',
-] as const
-
-for (const key of domGlobals) {
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
-
+window.history.replaceState(null, '', '/pricing')
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { createInstance } = await import('i18next')
@@ -70,11 +43,6 @@ await i18n.use(initReactI18next).init({
     },
   },
 })
-
-const reactTestGlobals = globalThis as typeof globalThis & {
-  IS_REACT_ACT_ENVIRONMENT?: boolean
-}
-reactTestGlobals.IS_REACT_ACT_ENVIRONMENT = true
 
 const model: PricingModel = {
   id: 1,
@@ -110,10 +78,6 @@ async function renderCard(
 }
 
 describe('model card promotions', () => {
-  after(() => {
-    domWindow.close()
-  })
-
   test('highlights a free model and shows a free badge', async () => {
     const rendered = await renderCard({
       model_name: model.model_name,

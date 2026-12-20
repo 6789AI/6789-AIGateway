@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -15,7 +16,7 @@ func resetPricingEndpointTestTables(t *testing.T) {
 	t.Helper()
 	originalMemoryCacheEnabled := common.MemoryCacheEnabled
 	common.MemoryCacheEnabled = true
-	require.NoError(t, DB.AutoMigrate(&Channel{}, &Ability{}, &Model{}, &Vendor{}))
+	require.NoError(t, DB.AutoMigrate(&Channel{}, &Ability{}, &Model{}, &Vendor{}, &Option{}))
 	for _, table := range []string{"abilities", "channels", "models", "vendors"} {
 		require.NoError(t, DB.Exec("DELETE FROM "+table).Error)
 	}
@@ -389,4 +390,33 @@ func TestPricingFluxPortVideoEndpointRequiresMappedH3(t *testing.T) {
 			assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, endpoints["other-alias"])
 		})
 	}
+}
+
+func TestPricingCatalogConcurrentRefresh(t *testing.T) {
+	resetPricingEndpointTestTables(t)
+	insertPricingEndpointChannel(t, 501, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{})
+	insertPricingEndpointAbility(t, 501, "gpt-4o")
+	InitChannelCache()
+	expectedPrices := GetPricing()
+	expectedVendors := GetVendors()
+	expectedEndpoints := GetSupportedEndpointMap()
+	require.Len(t, expectedPrices, 1)
+	require.NotEmpty(t, expectedVendors)
+	require.NotEmpty(t, expectedEndpoints)
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		<-start
+		InvalidatePricingCache()
+		RefreshPricing()
+	})
+	wg.Go(func() {
+		<-start
+		assert.Equal(t, expectedPrices, GetPricing())
+		assert.Equal(t, expectedVendors, GetVendors())
+		assert.Equal(t, expectedEndpoints, GetSupportedEndpointMap())
+	})
+	close(start)
+	wg.Wait()
 }

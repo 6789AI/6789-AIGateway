@@ -17,7 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+
+import { test } from 'vitest'
 
 import { searchTroubleshooting } from '../search'
 
@@ -114,8 +115,9 @@ test('finds an error using its translated title', () => {
 })
 
 test('finds a translated title embedded in a pasted message', () => {
-  const results = searchTroubleshooting('请求失败：网关超时请稍后再试', (key) =>
-    key === 'Gateway Timeout' ? '网关超时' : key
+  const results = searchTroubleshooting(
+    '请求失败：网关超时请稍后再试',
+    (key) => (key === 'Gateway Timeout' ? '网关超时' : key)
   )
 
   assert.deepEqual(

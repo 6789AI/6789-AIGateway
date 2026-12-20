@@ -17,40 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { after, describe, test } from 'node:test'
 
-import { Window } from 'happy-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { describe, test } from 'vitest'
 
 import { TASK_ACTIONS, TASK_STATUS } from '../../../constants'
 import type { TaskLog } from '../../../types'
 
-const domWindow = new Window({ url: 'http://localhost/usage-logs/task' })
-const domGlobals = [
-  'window',
-  'document',
-  'navigator',
-  'HTMLElement',
-  'HTMLButtonElement',
-  'SVGElement',
-  'Node',
-  'Element',
-  'Event',
-  'CustomEvent',
-  'MutationObserver',
-  'matchMedia',
-  'customElements',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'getComputedStyle',
-] as const
-
-for (const key of domGlobals) {
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
-
+window.history.replaceState(null, '', '/usage-logs/task')
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { flexRender, getCoreRowModel, useReactTable } =
@@ -65,15 +39,12 @@ await i18n.use(initReactI18next).init({
   resources: { en: { translation: {} } },
 })
 
-const reactTestGlobals = globalThis as typeof globalThis & {
-  IS_REACT_ACT_ENVIRONMENT?: boolean
-}
-reactTestGlobals.IS_REACT_ACT_ENVIRONMENT = true
-
 const baseTaskLog: TaskLog = {
   id: 1,
   user_id: 1,
   platform: '',
+  group: 'default',
+  quota: 0,
   task_id: 'task_public_id',
   action: TASK_ACTIONS.TEXT_GENERATE,
   channel_id: 90,
@@ -82,7 +53,7 @@ const baseTaskLog: TaskLog = {
 }
 
 function ColumnHarness(props: { log: TaskLog; columnID: string }) {
-  const columns = useTaskLogsColumns(false)
+  const columns = useTaskLogsColumns(false, false)
   const table = useReactTable({
     data: [props.log],
     columns,
@@ -104,7 +75,9 @@ async function renderColumn(log: TaskLog, columnID: string) {
   await act(async () => {
     root.render(
       <I18nextProvider i18n={i18n}>
-        <ColumnHarness log={log} columnID={columnID} />
+        <QueryClientProvider client={new QueryClient()}>
+          <ColumnHarness log={log} columnID={columnID} />
+        </QueryClientProvider>
       </I18nextProvider>
     )
   })
@@ -113,10 +86,6 @@ async function renderColumn(log: TaskLog, columnID: string) {
 }
 
 describe('task log columns', () => {
-  after(() => {
-    domWindow.close()
-  })
-
   test('shows the channel number without exposing the provider platform', async () => {
     const rendered = await renderColumn(
       { ...baseTaskLog, platform: 'fluxport_video' },
@@ -137,7 +106,7 @@ describe('task log columns', () => {
         action: TASK_ACTIONS.MUSIC,
         data: JSON.stringify([{ audio_url: 'https://example.com/audio.mp3' }]),
       },
-      'fail_reason'
+      'artifacts'
     )
 
     assert.match(rendered.container.textContent ?? '', /Click to preview audio/)

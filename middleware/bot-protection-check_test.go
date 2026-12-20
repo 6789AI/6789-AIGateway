@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -206,6 +208,59 @@ func TestBotProtectionCheckHonorsScopeAndLegacyParameter(t *testing.T) {
 			router.ServeHTTP(recorder, request)
 			assert.Equal(t, http.StatusNoContent, recorder.Code)
 		})
+	}
+}
+
+func TestBotProtectionHeaderRequiresFreshProofAndProtectsSecret(t *testing.T) {
+	preserveBotProtectionGlobals(t)
+	gin.SetMode(gin.TestMode)
+	common.TurnstileCheckEnabled, common.BotProtectionLoginEnabled = true, true
+	common.BotProtectionProvider = common.BotProtectionProviderTurnstile
+	common.TurnstileSecretKey = "test-secret"
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch r.FormValue("response") {
+		case "fresh":
+			if calls.Load() == 1 {
+				_, _ = io.WriteString(w, `{"success":true}`)
+				return
+			}
+		case "redirect":
+			http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+			return
+		}
+		_, _ = io.WriteString(w, `{"success":false}`)
+	}))
+	defer server.Close()
+	turnstileVerifyURL = server.URL
+	router := gin.New()
+	router.POST("/", BotProtectionCheck(common.BotProtectionScopeLogin), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	for _, tc := range []struct {
+		proof  string
+		status int
+		calls  int32
+	}{
+		{"fresh", http.StatusNoContent, 1},
+		{"fresh", http.StatusOK, 2},
+		{"redirect", http.StatusOK, 3},
+		{"", http.StatusOK, 3},
+		{strings.Repeat("a", 2049), http.StatusOK, 3},
+		{"missing-secret", http.StatusOK, 3},
+	} {
+		if tc.proof == "missing-secret" {
+			common.TurnstileSecretKey = ""
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.Header.Set("X-Bot-Protection", tc.proof)
+		router.ServeHTTP(rec, req)
+		assert.Equal(t, tc.status, rec.Code)
+		assert.Equal(t, tc.calls, calls.Load())
+		if rec.Code != http.StatusNoContent {
+			assert.Contains(t, rec.Body.String(), `"success":false`)
+			assert.NotContains(t, rec.Body.String(), "test-secret")
+		}
 	}
 }
 

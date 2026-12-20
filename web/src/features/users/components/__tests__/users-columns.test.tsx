@@ -17,41 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { after, describe, test } from 'node:test'
 
 import type { VisibilityState } from '@tanstack/react-table'
-import { Window } from 'happy-dom'
+import { describe, test } from 'vitest'
 
 import type { User } from '../../types'
 
-const domWindow = new Window({ url: 'http://localhost/users' })
-const domGlobals = [
-  'window',
-  'document',
-  'navigator',
-  'HTMLElement',
-  'HTMLButtonElement',
-  'SVGElement',
-  'Node',
-  'Element',
-  'Event',
-  'MouseEvent',
-  'FocusEvent',
-  'CustomEvent',
-  'MutationObserver',
-  'ResizeObserver',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'getComputedStyle',
-] as const
-
-for (const key of domGlobals) {
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
-
+window.history.replaceState(null, '', '/users')
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { flexRender, getCoreRowModel, useReactTable } =
@@ -75,11 +47,6 @@ await i18n.use(initReactI18next).init({
     },
   },
 })
-
-const reactTestGlobals = globalThis as typeof globalThis & {
-  IS_REACT_ACT_ENVIRONMENT?: boolean
-}
-reactTestGlobals.IS_REACT_ACT_ENVIRONMENT = true
 
 const baseUser: User = {
   id: 7,
@@ -141,10 +108,6 @@ async function renderColumns(
 }
 
 describe('user table columns', () => {
-  after(() => {
-    domWindow.close()
-  })
-
   test('renders the user email when the email column is selected', async () => {
     const rendered = await renderColumns(['email'])
 

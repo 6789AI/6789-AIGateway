@@ -17,48 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { after, describe, test } from 'node:test'
 
-import { Window } from 'happy-dom'
-
-const domWindow = new Window({ url: 'http://localhost/' })
-const domGlobals = [
-  'window',
-  'document',
-  'navigator',
-  'location',
-  'history',
-  'localStorage',
-  'HTMLElement',
-  'HTMLInputElement',
-  'Node',
-  'Element',
-  'Event',
-  'CustomEvent',
-  'MutationObserver',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'getComputedStyle',
-] as const
-
-for (const key of domGlobals) {
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
+import { describe, test } from 'vitest'
 
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
-const { QueryClient, QueryClientProvider } = await import(
-  '@tanstack/react-query'
-)
-const {
-  createMemoryHistory,
-  createRootRoute,
-  createRouter,
-  RouterProvider,
-} = await import('@tanstack/react-router')
+const { QueryClient, QueryClientProvider } =
+  await import('@tanstack/react-query')
+const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } =
+  await import('@tanstack/react-router')
 const i18next = (await import('i18next')).default
 const { initReactI18next } = await import('react-i18next')
 
@@ -67,15 +34,8 @@ await i18next.use(initReactI18next).init({
   resources: { en: { translation: {} } },
 })
 
-const { UserAuthForm } = await import(
-  '../../sign-in/components/user-auth-form'
-)
+const { UserAuthForm } = await import('../../sign-in/components/user-auth-form')
 const { SignUpForm } = await import('../../sign-up/components/sign-up-form')
-
-const reactTestGlobals = globalThis as typeof globalThis & {
-  IS_REACT_ACT_ENVIRONMENT?: boolean
-}
-reactTestGlobals.IS_REACT_ACT_ENVIRONMENT = true
 
 const status = {
   password_login_enabled: true,
@@ -97,6 +57,7 @@ async function renderAuthForm(component: React.ReactNode) {
     history: createMemoryHistory({ initialEntries: ['/'] }),
   })
 
+  await router.load()
   await act(async () => {
     root.render(
       <QueryClientProvider client={queryClient}>
@@ -125,15 +86,11 @@ function autocompleteFor(container: HTMLElement, name: string) {
 }
 
 describe('authentication credential autocomplete', () => {
-  after(() => {
-    domWindow.close()
-  })
-
   test('marks sign-in credentials for password managers', async () => {
     const rendered = await renderAuthForm(<UserAuthForm />)
 
     assert.equal(
-      rendered.container.querySelector('form')?.autocomplete,
+      rendered.container.querySelector('form')?.getAttribute('autocomplete'),
       'on'
     )
     assert.equal(autocompleteFor(rendered.container, 'username'), 'username')
@@ -149,7 +106,7 @@ describe('authentication credential autocomplete', () => {
     const rendered = await renderAuthForm(<SignUpForm />)
 
     assert.equal(
-      rendered.container.querySelector('form')?.autocomplete,
+      rendered.container.querySelector('form')?.getAttribute('autocomplete'),
       'on'
     )
     assert.equal(autocompleteFor(rendered.container, 'username'), 'username')

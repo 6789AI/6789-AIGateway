@@ -2,6 +2,9 @@ package fluxport
 
 import (
 	"context"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	_ "github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -223,18 +226,22 @@ func TestTripo3DPollingUsesOriginalKeyAndRejectsRedirects(t *testing.T) {
 }
 
 func TestTripo3DPublicResponseAndSettlement(t *testing.T) {
+	plugin, ok := jsplugin.DefaultRegistry.Get("tripo3d")
+	require.True(t, ok)
+	poll := taskcommon.PluginPoll{Plugin: plugin}
+
 	a := &TripoAdaptor{}
 	for _, body := range []string{
 		`{"status":"success","files":{}}`,
 		`{"status":"success","files":{"glb":"javascript:alert(0)"}}`,
 		`{"id":"first","creationsId":"second","status":"failed"}`,
 	} {
-		_, err := a.ParseTaskResult([]byte(body))
+		_, err := a.ParseTaskResult(poll, []byte(body))
 		require.Error(t, err)
 	}
 	for _, status := range []string{"uncertain", "submitting", "retryable", "running"} {
 		body := []byte(`{"id":"private","status":"` + status + `","retry_same_request":false,"charged_amount":123,"query":"https://provider.example.com/private"}`)
-		result, err := a.ParseTaskResult(body)
+		result, err := a.ParseTaskResult(poll, body)
 		require.NoError(t, err)
 		assert.Equal(t, model.TaskStatusInProgress, result.Status)
 		b, err := Tripo3DResponse(&model.Task{Action: constant.TaskActionTripo3DGenerate, TaskID: "task_public", Status: model.TaskStatusInProgress, Data: body})
@@ -242,7 +249,7 @@ func TestTripo3DPublicResponseAndSettlement(t *testing.T) {
 		assert.JSONEq(t, `{"id":"task_public","creationsId":"task_public","query":"/v1/tripo3d/query/task_public","status":"`+status+`","retry_same_request":false}`, string(b))
 	}
 	body := []byte(`{"status":"success","worksId":"private","charged_amount":12,"files":{"glb":"https://assets.example.com/owl.glb?signature=123","fbx":"https://assets.example.com/owl.fbx","obj":"https://assets.example.com/owl.obj","private":"https://provider.example.com/private"}}`)
-	result, err := a.ParseTaskResult(body)
+	result, err := a.ParseTaskResult(poll, body)
 	require.NoError(t, err)
 	assert.Equal(t, model.TaskStatusSuccess, result.Status)
 	assert.Equal(t, "private", result.TaskID)

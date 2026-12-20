@@ -7,7 +7,6 @@ import (
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/tidwall/gjson"
 )
 
 func TestImageRequestAsyncIsGatewayOnly(t *testing.T) {
@@ -22,8 +21,10 @@ func TestImageRequestAsyncIsGatewayOnly(t *testing.T) {
 
 			encoded, err := kitutil.Marshal(request)
 			require.NoError(t, err)
-			assert.False(t, gjson.GetBytes(encoded, "async").Exists())
-			assert.Equal(t, "wanx-v1", gjson.GetBytes(encoded, "model").String())
+			var body map[string]any
+			require.NoError(t, kitutil.Unmarshal(encoded, &body))
+			assert.NotContains(t, body, "async")
+			assert.Equal(t, "wanx-v1", body["model"])
 		})
 	}
 }

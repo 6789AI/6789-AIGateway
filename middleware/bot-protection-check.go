@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,7 +19,10 @@ import (
 
 const maxBotProtectionProofLength = 16 * 1024
 
-var botProtectionHTTPClient = &http.Client{Timeout: 10 * time.Second}
+var botProtectionHTTPClient = &http.Client{
+	Timeout:       10 * time.Second,
+	CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+}
 var turnstileVerifyURL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 var reCaptchaVerifyURL = "https://www.recaptcha.net/recaptcha/api/siteverify"
 var geeTestVerifyURL = "https://gcaptcha4.geetest.com/validate"
@@ -37,38 +41,41 @@ type geeTestProof struct {
 
 func BotProtectionCheck(scope string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if !common.IsBotProtectionEnabled(scope) {
-			c.Next()
-			return
-		}
-		if scope == common.BotProtectionScopeRegister &&
-			common.EmailVerificationEnabled &&
-			common.BotProtectionEmailVerificationEnabled {
+		common.OptionMapRWMutex.RLock()
+		enabled := common.IsBotProtectionEnabled(scope)
+		// When an e-mail challenge is mandatory, registration consumes its
+		// single-use code. Do not consume its bot proof a second time.
+		checkedByEmail := scope == common.BotProtectionScopeRegister && common.EmailVerificationEnabled && common.BotProtectionEmailVerificationEnabled
+		common.OptionMapRWMutex.RUnlock()
+		if !enabled || checkedByEmail {
 			c.Next()
 			return
 		}
 
-		proof := c.Query("bot_protection")
+		proof := strings.TrimSpace(c.GetHeader("X-Bot-Protection"))
 		if proof == "" {
-			proof = c.Query("turnstile")
+			proof = strings.TrimSpace(c.Query("bot_protection"))
 		}
 		if proof == "" {
-			abortBotProtection(c, "请先完成人机验证")
+			proof = strings.TrimSpace(c.Query("turnstile"))
+		}
+		if proof == "" {
+			abortBotProtection(c, "Please complete the human verification")
 			return
 		}
 		if len(proof) > maxBotProtectionProofLength {
-			abortBotProtection(c, "人机验证数据无效")
+			abortBotProtection(c, "Verification failed")
 			return
 		}
 
 		verified, err := verifyBotProtection(c.Request.Context(), proof, c.ClientIP())
 		if err != nil {
-			common.SysLog(err.Error())
-			abortBotProtection(c, "人机验证服务暂时不可用，请稍后重试")
+			common.SysError(common.LogText("Bot protection verification request failed"))
+			abortBotProtection(c, "Verification failed. Please try again.")
 			return
 		}
 		if !verified {
-			abortBotProtection(c, "人机验证失败，请刷新后重试")
+			abortBotProtection(c, "Verification failed. Please try again.")
 			return
 		}
 
@@ -77,29 +84,38 @@ func BotProtectionCheck(scope string) gin.HandlerFunc {
 }
 
 func abortBotProtection(c *gin.Context, message string) {
-	c.JSON(http.StatusOK, gin.H{
-		"success": false,
-		"message": message,
-	})
+	common.ApiErrorT(c, message)
 	c.Abort()
 }
 
 func verifyBotProtection(ctx context.Context, proof string, remoteIP string) (bool, error) {
-	switch common.BotProtectionProvider {
+	common.OptionMapRWMutex.RLock()
+	provider := common.BotProtectionProvider
+	turnstileSecret, recaptchaSecret := common.TurnstileSecretKey, common.ReCaptchaSecretKey
+	captchaID, geeTestSecret := common.GeeTestCaptchaId, common.GeeTestSecretKey
+	capEndpoint, capSecret := common.GetCapAPIEndpoint(), common.CapSecretKey
+	common.OptionMapRWMutex.RUnlock()
+	switch provider {
 	case common.BotProtectionProviderTurnstile:
-		return verifyFormToken(ctx, turnstileVerifyURL, common.TurnstileSecretKey, proof, remoteIP)
+		if len(proof) > 2048 {
+			return false, nil
+		}
+		return verifyFormToken(ctx, turnstileVerifyURL, turnstileSecret, proof, remoteIP)
 	case common.BotProtectionProviderReCaptcha:
-		return verifyFormToken(ctx, reCaptchaVerifyURL, common.ReCaptchaSecretKey, proof, remoteIP)
+		return verifyFormToken(ctx, reCaptchaVerifyURL, recaptchaSecret, proof, remoteIP)
 	case common.BotProtectionProviderGeeTestV4:
-		return verifyGeeTestV4(ctx, proof)
+		return verifyGeeTestV4(ctx, proof, captchaID, geeTestSecret)
 	case common.BotProtectionProviderCap:
-		return verifyCap(ctx, proof)
+		return verifyCap(ctx, proof, capEndpoint, capSecret)
 	default:
-		return false, fmt.Errorf("unsupported bot protection provider: %s", common.BotProtectionProvider)
+		return false, fmt.Errorf("unsupported bot protection provider: %s", provider)
 	}
 }
 
 func verifyFormToken(ctx context.Context, endpoint string, secret string, proof string, remoteIP string) (bool, error) {
+	if strings.TrimSpace(secret) == "" {
+		return false, fmt.Errorf("bot protection secret is missing")
+	}
 	form := url.Values{
 		"secret":   {secret},
 		"response": {proof},
@@ -116,7 +132,10 @@ func verifyFormToken(ctx context.Context, endpoint string, secret string, proof 
 	return sendBotProtectionRequest(req, false)
 }
 
-func verifyGeeTestV4(ctx context.Context, proofJSON string) (bool, error) {
+func verifyGeeTestV4(ctx context.Context, proofJSON, captchaID, secret string) (bool, error) {
+	if strings.TrimSpace(secret) == "" || strings.TrimSpace(captchaID) == "" {
+		return false, fmt.Errorf("GeeTest configuration is missing")
+	}
 	var proof geeTestProof
 	if err := common.UnmarshalJsonStr(proofJSON, &proof); err != nil {
 		return false, nil
@@ -125,7 +144,7 @@ func verifyGeeTestV4(ctx context.Context, proofJSON string) (bool, error) {
 		return false, nil
 	}
 
-	signature := hmac.New(sha256.New, []byte(common.GeeTestSecretKey))
+	signature := hmac.New(sha256.New, []byte(secret))
 	_, _ = signature.Write([]byte(proof.LotNumber))
 	form := url.Values{
 		"lot_number":     {proof.LotNumber},
@@ -134,7 +153,7 @@ func verifyGeeTestV4(ctx context.Context, proofJSON string) (bool, error) {
 		"gen_time":       {proof.GenTime},
 		"sign_token":     {hex.EncodeToString(signature.Sum(nil))},
 	}
-	endpoint := geeTestVerifyURL + "?captcha_id=" + url.QueryEscape(common.GeeTestCaptchaId)
+	endpoint := geeTestVerifyURL + "?captcha_id=" + url.QueryEscape(captchaID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return false, err
@@ -143,13 +162,12 @@ func verifyGeeTestV4(ctx context.Context, proofJSON string) (bool, error) {
 	return sendBotProtectionRequest(req, true)
 }
 
-func verifyCap(ctx context.Context, proof string) (bool, error) {
-	endpoint := common.GetCapAPIEndpoint()
-	if endpoint == "" {
-		return false, fmt.Errorf("cap api endpoint is not configured")
+func verifyCap(ctx context.Context, proof, endpoint, secret string) (bool, error) {
+	if endpoint == "" || strings.TrimSpace(secret) == "" {
+		return false, fmt.Errorf("Cap endpoint or secret is not configured")
 	}
 	body, err := common.Marshal(map[string]string{
-		"secret":   common.CapSecretKey,
+		"secret":   secret,
 		"response": proof,
 	})
 	if err != nil {
@@ -174,7 +192,7 @@ func sendBotProtectionRequest(req *http.Request, useResult bool) (bool, error) {
 	}
 
 	var result botProtectionResponse
-	if err := common.DecodeJson(response.Body, &result); err != nil {
+	if err := common.DecodeJsonBody(io.LimitReader(response.Body, 64<<10), &result); err != nil {
 		return false, err
 	}
 	if useResult {

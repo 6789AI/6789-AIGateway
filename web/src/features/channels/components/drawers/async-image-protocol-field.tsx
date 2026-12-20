@@ -43,7 +43,7 @@ import {
   type ChannelFormValues,
 } from '../../lib/channel-form'
 
-export function AsyncImageProtocolField() {
+export function AsyncImageProtocolField(props: { disabled?: boolean }) {
   const { t } = useTranslation()
   const form = useFormContext<ChannelFormValues>()
   const labels = useMemo<Record<AsyncImageProvider, string>>(
@@ -77,6 +77,7 @@ export function AsyncImageProtocolField() {
           <FormItem className='px-4 py-3'>
             <FormLabel>{t('Asynchronous image protocol')}</FormLabel>
             <Select<AsyncImageProvider>
+              disabled={props.disabled}
               items={labels}
               value={field.value ?? null}
               onValueChange={(value) => {

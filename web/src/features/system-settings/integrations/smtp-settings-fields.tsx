@@ -138,10 +138,7 @@ export function SMTPSettingsFields(props: SMTPSettingsFieldsProps) {
                 </Label>
               </div>
               <div className='flex items-center gap-2'>
-                <RadioGroupItem
-                  value='starttls'
-                  id='smtp-security-starttls'
-                />
+                <RadioGroupItem value='starttls' id='smtp-security-starttls' />
                 <Label
                   htmlFor='smtp-security-starttls'
                   className='cursor-pointer font-normal'

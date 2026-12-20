@@ -31,32 +31,31 @@ import {
   CommandList,
   CommandSeparator,
 } from '@/components/ui/command'
+import { useSearch } from '@/context/search-provider'
 import { useTheme } from '@/context/theme-provider'
 import { useSidebarView } from '@/hooks/use-sidebar-view'
 
 import { ScrollArea } from './ui/scroll-area'
 
-type CommandMenuProps = {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}
-
-export function CommandMenu({ open, onOpenChange }: CommandMenuProps) {
+export function CommandMenu() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const { setTheme } = useTheme()
+  const { open, setOpen } = useSearch()
+  // Offer the same pages as the sidebar, so search never lists pages the
+  // user's role or the sidebar settings hide.
   const { navGroups } = useSidebarView()
 
   const runCommand = React.useCallback(
     (command: () => unknown) => {
-      onOpenChange(false)
+      setOpen(false)
       command()
     },
-    [onOpenChange]
+    [setOpen]
   )
 
   return (
-    <CommandDialog modal open={open} onOpenChange={onOpenChange}>
+    <CommandDialog modal open={open} onOpenChange={setOpen}>
       <Command>
         <CommandInput placeholder={t('Type a command or search...')} />
         <CommandList>
@@ -65,11 +64,13 @@ export function CommandMenu({ open, onOpenChange }: CommandMenuProps) {
             {navGroups.map((group) => (
               <CommandGroup key={group.id || group.title} heading={group.title}>
                 {group.items.map((navItem) => {
+                  if ('customLinkKey' in navItem && navItem.customLinkKey) {
+                    return null
+                  }
                   if (navItem.url) {
-                    if (navItem.customLinkKey) return null
                     return (
                       <CommandItem
-                        key={navItem.url}
+                        key={`${navItem.title}-${navItem.url}`}
                         value={navItem.url}
                         keywords={[navItem.title]}
                         onSelect={() => {
@@ -86,7 +87,7 @@ export function CommandMenu({ open, onOpenChange }: CommandMenuProps) {
 
                   return navItem.items?.map((subItem) => (
                     <CommandItem
-                      key={subItem.url}
+                      key={`${navItem.title}-${subItem.url}`}
                       value={`${navItem.title}-${subItem.url}`}
                       onSelect={() => {
                         runCommand(() => navigate({ to: subItem.url }))

@@ -17,11 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo, useReducer } from 'react'
 import { toast } from 'sonner'
 
 import { useIsAdmin } from '@/hooks/use-admin'
+import { useDebounce } from '@/hooks/use-debounce'
 import { formatQuota } from '@/lib/format'
+import { handleServerError } from '@/lib/handle-server-error'
 
 import {
   getUserBillingHistory,
@@ -46,44 +48,55 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
   const { initialPage = 1, initialPageSize = 10 } = options
   const isAdmin = useIsAdmin()
 
-  const [records, setRecords] = useState<TopupRecord[]>([])
-  const [total, setTotal] = useState(0)
   const [page, setPage] = useState(initialPage)
   const [pageSize, setPageSize] = useState(initialPageSize)
   const [keyword, setKeyword] = useState('')
-  const [loading, setLoading] = useState(false)
+  const debouncedKeyword = useDebounce(keyword)
+  const [revision, refresh] = useReducer((value: number) => value + 1, 0)
   const [completing, setCompleting] = useState(false)
+  const query = useMemo(
+    () => ({ isAdmin, page, pageSize, keyword: debouncedKeyword, revision }),
+    [isAdmin, page, pageSize, debouncedKeyword, revision]
+  )
+  const [history, setHistory] = useState<{
+    query: typeof query
+    records: TopupRecord[]
+    total: number
+  }>()
+  const loading = keyword !== debouncedKeyword || query !== history?.query
 
-  /**
-   * Fetch billing history
-   */
-  const fetchBillingHistory = useCallback(async () => {
-    setLoading(true)
-    try {
-      const response = isAdmin
-        ? await getAllBillingHistory(page, pageSize, keyword)
-        : await getUserBillingHistory(page, pageSize, keyword)
-
-      if (isApiSuccess(response) && response.data) {
-        setRecords(response.data.items || [])
-        setTotal(response.data.total || 0)
-      } else {
-        toast.error(
-          response.message || i18next.t('Failed to load billing history')
-        )
-        setRecords([])
-        setTotal(0)
-      }
-    } catch (error) {
-      // eslint-disable-next-line no-console
-      console.error('Failed to fetch billing history:', error)
-      toast.error(i18next.t('Failed to load billing history'))
-      setRecords([])
-      setTotal(0)
-    } finally {
-      setLoading(false)
+  useEffect(() => {
+    if (keyword !== query.keyword) return
+    let cancelled = false
+    const getHistory = query.isAdmin
+      ? getAllBillingHistory
+      : getUserBillingHistory
+    void getHistory(query.page, query.pageSize, query.keyword)
+      .then((response) => {
+        if (cancelled) return
+        if (!isApiSuccess(response) || !response.data) {
+          handleServerError(
+            response,
+            i18next.t('Failed to load billing history')
+          )
+          setHistory({ query, records: [], total: 0 })
+          return
+        }
+        setHistory({
+          query,
+          records: response.data.items || [],
+          total: response.data.total || 0,
+        })
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return
+        handleServerError(error, i18next.t('Failed to load billing history'))
+        setHistory({ query, records: [], total: 0 })
+      })
+    return () => {
+      cancelled = true
     }
-  }, [isAdmin, page, pageSize, keyword])
+  }, [query, keyword])
 
   /**
    * Complete a pending order (admin only)
@@ -121,22 +134,20 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
             )
           }
           // Refresh the list
-          await fetchBillingHistory()
+          refresh()
           return true
         } else {
-          toast.error(response.message || i18next.t('Failed to complete order'))
+          handleServerError(response, i18next.t('Failed to complete order'))
           return false
         }
       } catch (error) {
-        // eslint-disable-next-line no-console
-        console.error('Failed to complete order:', error)
-        toast.error(i18next.t('Failed to complete order'))
+        handleServerError(error, i18next.t('Failed to complete order'))
         return false
       } finally {
         setCompleting(false)
       }
     },
-    [isAdmin, fetchBillingHistory]
+    [isAdmin, refresh]
   )
 
   /**
@@ -162,14 +173,9 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     setPage(1) // Reset to first page when searching
   }, [])
 
-  // Fetch data when dependencies change
-  useEffect(() => {
-    fetchBillingHistory()
-  }, [fetchBillingHistory])
-
   return {
-    records,
-    total,
+    records: loading ? [] : history.records,
+    total: loading ? 0 : history.total,
     page,
     pageSize,
     keyword,
@@ -180,6 +186,6 @@ export function useBillingHistory(options: UseBillingHistoryOptions = {}) {
     handlePageSizeChange,
     handleSearch,
     handleCompleteOrder,
-    refresh: fetchBillingHistory,
+    refresh,
   }
 }

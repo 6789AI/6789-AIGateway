@@ -17,7 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { describe, test } from 'node:test'
+
+import { describe, test } from 'vitest'
+
+import { ROLE } from '@/lib/roles'
 
 import { buildTopNavLinks, comfyCanvasTopNavLink } from '../top-nav.config.ts'
 
@@ -34,6 +37,42 @@ const modules = {
 const translate = (key: string) => key
 
 describe('top navigation configuration', () => {
+  test('hides local privileged routes while respecting external links', () => {
+    const options = {
+      modules: {
+        ...modules,
+        links: [
+          { key: 'custom-plugins', label: 'Plugins', href: '/task-plugins' },
+          {
+            key: 'custom-processing',
+            label: 'Rules',
+            href: `${location.origin}/request-processing?view=plugins`,
+          },
+          { key: 'custom-users', label: 'Users', href: '/console/user' },
+          {
+            key: 'custom-support',
+            label: 'External',
+            href: 'https://example.com/users',
+          },
+        ],
+      },
+      isAuthed: true,
+      translate,
+    }
+    for (const [role, titles] of [
+      [ROLE.USER, ['External']],
+      [ROLE.ADMIN, ['Users', 'External']],
+      [ROLE.SUPER_ADMIN, ['Plugins', 'Rules', 'Users', 'External']],
+    ] as const) {
+      const links = buildTopNavLinks({ ...options, role })
+      assert.deepEqual(
+        links
+          .filter((link) => link.id?.startsWith('custom-'))
+          .map((link) => link.title),
+        titles
+      )
+    }
+  })
   test('opens Comfy Canvas at the requested external URL', () => {
     assert.deepEqual(comfyCanvasTopNavLink, {
       href: 'https://comfy.6789api.top/',

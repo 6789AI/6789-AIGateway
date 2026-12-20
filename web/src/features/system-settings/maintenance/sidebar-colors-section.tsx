@@ -86,7 +86,7 @@ export function SidebarColorsSection(props: SidebarColorsSectionProps) {
     values: props.config,
   })
 
-  const onSubmit = async (values: SidebarColorFormValues) => {
+  const onSubmit = (values: SidebarColorFormValues) => {
     const colors = { ...props.config }
     for (const group of groups) {
       for (const item of group.items) {
@@ -99,7 +99,7 @@ export function SidebarColorsSection(props: SidebarColorsSectionProps) {
     const serialized = JSON.stringify(colors)
     if (serialized === props.initialSerialized) return
 
-    await updateOption.mutateAsync({
+    updateOption.mutate({
       key: 'SidebarNavColors',
       value: serialized,
     })

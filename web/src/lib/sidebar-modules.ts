@@ -36,7 +36,7 @@ const sidebarLabelSchema = z
   .trim()
   .max(MAX_SIDEBAR_LABEL_LENGTH, 'Maximum 40 characters.')
 
-const sidebarLinkSchema = z.object({
+const sidebarLinkSchema = z.looseObject({
   key: z.string().regex(/^custom-[a-zA-Z0-9-]{1,64}$/),
   label: sidebarLabelSchema.min(1, 'Required'),
   href: z
@@ -74,6 +74,8 @@ function parseSidebarCustomLinks(raw: unknown): SidebarCustomLinks {
 }
 
 export const sidebarModulesSchema = z.object({
+  // Keep unknown metadata apart from the switch values consumed by the UI.
+  metadata: z.record(z.string(), z.unknown()).optional(),
   sections: z.record(z.string(), z.record(z.string(), z.boolean())),
   moduleLabels: z.partialRecord(
     z.enum(SIDEBAR_LINK_SECTIONS),
@@ -100,6 +102,7 @@ const DEFAULT_SECTIONS: SidebarSections = {
     token: true,
     log: true,
     troubleshooting: true,
+    audit: true,
     midjourney: true,
     task: true,
   },
@@ -108,6 +111,7 @@ const DEFAULT_SECTIONS: SidebarSections = {
     topup: true,
     redemptionTopup: true,
     personal: true,
+    security: true,
   },
   admin: {
     enabled: true,
@@ -168,26 +172,45 @@ export function parseSidebarModulesAdmin(
 
   try {
     const parsed = JSON.parse(value) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { sections, moduleLabels: {}, customLinks: {} }
+    }
+    const metadata: Record<string, unknown> = {}
     for (const [key, raw] of Object.entries(parsed)) {
       if (
         key === 'customLinks' ||
         key === 'moduleLabels' ||
-        key === '__proto__' ||
-        !raw ||
-        typeof raw !== 'object' ||
-        Array.isArray(raw)
+        Object.hasOwn(Object.prototype, key)
       ) {
         continue
       }
-      const section = Object.hasOwn(sections, key)
-        ? sections[key]
-        : { enabled: true }
+      const known = Object.hasOwn(sections, key)
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        if (!known) metadata[key] = raw
+        continue
+      }
+      if (
+        !known &&
+        typeof (raw as Record<string, unknown>).enabled !== 'boolean'
+      ) {
+        metadata[key] = raw
+        continue
+      }
+      const section = known ? sections[key] : { enabled: true }
+      const extras: Record<string, unknown> = {}
       for (const [module, flag] of Object.entries(raw)) {
+        if (Object.hasOwn(Object.prototype, module)) continue
+        if (!Object.hasOwn(section, module) && typeof flag !== 'boolean') {
+          extras[module] = flag
+          continue
+        }
         section[module] = parseHeaderNavBoolean(flag, section[module] ?? true)
       }
+      if (Object.keys(extras).length) metadata[key] = extras
       sections[key] = section
     }
     return {
+      ...(Object.keys(metadata).length && { metadata }),
       sections,
       moduleLabels: normalizeSidebarLabels(parsed.moduleLabels),
       customLinks: parseSidebarCustomLinks(parsed.customLinks),
@@ -204,8 +227,14 @@ export function serializeSidebarModulesAdmin(
     ([, items]) => items.length
   )
   const moduleLabels = normalizeSidebarLabels(config.moduleLabels)
+  const settings = { ...config.metadata }
+  for (const [key, flags] of Object.entries(config.sections)) {
+    const extra = settings[key]
+    settings[key] =
+      extra && typeof extra === 'object' ? { ...extra, ...flags } : flags
+  }
   return JSON.stringify({
-    ...config.sections,
+    ...settings,
     ...(Object.keys(moduleLabels).length && { moduleLabels }),
     ...(links.length && { customLinks: Object.fromEntries(links) }),
   })

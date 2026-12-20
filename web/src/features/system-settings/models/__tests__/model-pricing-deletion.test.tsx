@@ -1,3 +1,8 @@
+import assert from 'node:assert/strict'
+
+import type { ComponentProps } from 'react'
+import { test } from 'vitest'
+
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,59 +21,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import assert from 'node:assert/strict'
-import { after, test } from 'node:test'
+import { SettingsPageProvider } from '../../components/settings-page-context'
 
-import { Window } from 'happy-dom'
-import type { ComponentProps } from 'react'
-
-const domWindow = new Window({
-  url: 'http://localhost/system-settings/billing/model-pricing',
-})
-const domGlobals = [
-  'window',
-  'document',
-  'navigator',
-  'location',
-  'localStorage',
-  'HTMLElement',
-  'HTMLButtonElement',
-  'HTMLInputElement',
-  'SVGElement',
-  'Node',
-  'Element',
-  'Event',
-  'KeyboardEvent',
-  'PointerEvent',
-  'MouseEvent',
-  'FocusEvent',
-  'CustomEvent',
-  'MutationObserver',
-  'ResizeObserver',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'getComputedStyle',
-  'matchMedia',
-] as const
-
-const previousGlobals = new Map<string, PropertyDescriptor | undefined>()
-for (const key of domGlobals) {
-  previousGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
-const actEnvironment = 'IS_REACT_ACT_ENVIRONMENT'
-previousGlobals.set(
-  actEnvironment,
-  Object.getOwnPropertyDescriptor(globalThis, actEnvironment)
-)
-Object.defineProperty(globalThis, actEnvironment, {
-  configurable: true,
-  value: true,
-})
-
+window.history.replaceState(null, '', '/system-settings/billing/model-pricing')
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { useForm } = await import('react-hook-form')
@@ -82,14 +37,6 @@ const i18n = createInstance()
 await i18n.use(initReactI18next).init({
   lng: 'en',
   resources: { en: { translation: {} } },
-})
-
-after(() => {
-  domWindow.close()
-  for (const [key, descriptor] of previousGlobals) {
-    if (descriptor) Object.defineProperty(globalThis, key, descriptor)
-    else Reflect.deleteProperty(globalThis, key)
-  }
 })
 
 type ModelFormValues = ComponentProps<typeof ModelRatioForm>['savedValues']
@@ -111,6 +58,7 @@ function PricingFormFixture(props: {
     ExposeRatioEnabled: false,
     FreeModelBannerEnabled: false,
     BillingMode: '{}',
+    PluginBillingExpr: '{}',
     BillingExpr: '{}',
     PriceSchedules: '{}',
     TaskDurationMultiplier: '{}',
@@ -141,7 +89,9 @@ async function renderPricingForm(
     root.render(
       <QueryClientProvider client={queryClient}>
         <I18nextProvider i18n={i18n}>
-          <PricingFormFixture onSave={onSave} />
+          <SettingsPageProvider actionsContainer={container}>
+            <PricingFormFixture onSave={onSave} />
+          </SettingsPageProvider>
         </I18nextProvider>
       </QueryClientProvider>
     )
@@ -180,7 +130,7 @@ async function deleteModelFromMenu(cell: HTMLTableCellElement) {
 
 test('deleting the open model through the row menu closes its pricing editor', async (t) => {
   const { container, cleanup } = await renderPricingForm(async () => {})
-  t.after(cleanup)
+  t.onTestFinished(cleanup)
   const cell = findModelNameCell(container)
   await act(async () => cell.click())
   assert.ok(
@@ -199,14 +149,19 @@ test('a deletion can be saved from the visual list when no editor is open', asyn
   const { container, cleanup } = await renderPricingForm(async (values) => {
     savedValues.push(values)
   })
-  t.after(cleanup)
+  t.onTestFinished(cleanup)
   await deleteModelFromMenu(findModelNameCell(container))
 
-  const saveButton = [...container.querySelectorAll('button')].find(
-    (button) => button.textContent.trim() === 'Save model prices'
+  const saveButton = [...container.querySelectorAll('button')].find((button) =>
+    button.textContent.trim().startsWith('Save model prices')
   )
   assert.ok(saveButton, 'Expected a Save button after deleting the last row')
   await act(async () => saveButton.click())
+  const confirm = [...document.querySelectorAll('button')].find(
+    (button) => button.textContent.trim() === 'Confirm and save'
+  )
+  assert.ok(confirm)
+  await act(async () => confirm.click())
 
   assert.equal(savedValues.length, 1)
   assert.equal(savedValues[0].ModelPrice, '{}')

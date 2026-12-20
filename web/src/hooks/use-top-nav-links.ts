@@ -53,5 +53,11 @@ export function useTopNavLinks(): TopNavLink[] {
   const docsLink: string | undefined = status?.docs_link as string | undefined
   const isAuthed = !!auth?.user
 
-  return buildTopNavLinks({ modules, docsLink, isAuthed, translate: t })
+  return buildTopNavLinks({
+    modules,
+    docsLink,
+    isAuthed,
+    role: auth.user?.role,
+    translate: t,
+  })
 }

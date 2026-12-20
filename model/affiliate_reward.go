@@ -37,7 +37,10 @@ func grantAffiliateRewardTx(tx *gorm.DB, inviteeId int, sourceType string, sourc
 	if inviteeId <= 0 || sourceType == "" || sourceId == "" || creditedQuota <= 0 {
 		return 0, nil
 	}
-	if !common.AffiliateRebateEnabled || common.AffiliateRebateBasisPoints <= 0 || !operation_setting.IsPaymentComplianceConfirmed() {
+	common.OptionMapRWMutex.RLock()
+	enabled, basisPoints := common.AffiliateRebateEnabled, common.AffiliateRebateBasisPoints
+	common.OptionMapRWMutex.RUnlock()
+	if !enabled || basisPoints <= 0 || basisPoints > 10_000 || !operation_setting.IsPaymentComplianceConfirmed() {
 		return 0, nil
 	}
 
@@ -65,10 +68,10 @@ func grantAffiliateRewardTx(tx *gorm.DB, inviteeId int, sourceType string, sourc
 	}
 
 	rewardDecimal := decimal.NewFromInt(int64(creditedQuota)).
-		Mul(decimal.NewFromInt(common.AffiliateRebateBasisPoints)).
+		Mul(decimal.NewFromInt(basisPoints)).
 		Div(decimal.NewFromInt(10_000)).
 		Floor()
-	rewardQuota, clamp := common.QuotaFromDecimalChecked(rewardDecimal)
+	rewardQuota, clamp := common.WalletQuotaFromDecimalStrict(rewardDecimal)
 	if clamp != nil {
 		return 0, fmt.Errorf("affiliate rebate quota is out of range: %w", clamp)
 	}
@@ -77,7 +80,7 @@ func grantAffiliateRewardTx(tx *gorm.DB, inviteeId int, sourceType string, sourc
 		rewardQuota = 1
 	}
 
-	result := tx.Model(&User{}).Where("id = ?", invitee.InviterId).Updates(map[string]interface{}{
+	result := tx.Model(&User{}).Where("id = ? AND aff_quota <= ? AND aff_history <= ?", invitee.InviterId, common.MaxWalletQuota-rewardQuota, common.MaxWalletQuota-rewardQuota).Updates(map[string]any{
 		"aff_quota":   gorm.Expr("aff_quota + ?", rewardQuota),
 		"aff_history": gorm.Expr("aff_history + ?", rewardQuota),
 	})
@@ -85,6 +88,13 @@ func grantAffiliateRewardTx(tx *gorm.DB, inviteeId int, sourceType string, sourc
 		return 0, result.Error
 	}
 	if result.RowsAffected == 0 {
+		var count int64
+		if err := tx.Model(&User{}).Where("id = ?", invitee.InviterId).Count(&count).Error; err != nil {
+			return 0, err
+		}
+		if count != 0 {
+			return 0, ErrWalletQuotaLimitExceeded
+		}
 		// A deleted inviter should not make a valid recharge fail.
 		return 0, nil
 	}

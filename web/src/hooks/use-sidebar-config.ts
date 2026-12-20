@@ -19,11 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { ExternalLink, Link2 } from 'lucide-react'
 import { useMemo } from 'react'
 
-import { normalizeHref } from '@/components/layout/lib/url-utils'
 import type { NavGroup, NavItem, NavLink } from '@/components/layout/types'
 import { useStatus } from '@/hooks/use-status'
-import { resolveLegacyRoute } from '@/lib/legacy-route'
-import { ROLE } from '@/lib/roles'
 import {
   isSidebarLinkSection,
   parseSidebarModulesAdmin,
@@ -31,7 +28,10 @@ import {
 } from '@/lib/sidebar-modules'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { getSidebarModuleRoute } from './sidebar-module-routes'
+import {
+  getSidebarModuleRoute,
+  localNavigationTarget,
+} from './sidebar-module-routes'
 
 type SidebarSections = SidebarModulesAdminConfig['sections']
 type SidebarModulesUserConfig = SidebarSections | null
@@ -170,27 +170,10 @@ function resolveNavGroup(
       icon: Link2,
     }
     const sitePath = link.href.startsWith('/')
-    const destination = new URL(link.href, 'https://sidebar.invalid')
-    if (
-      sitePath ||
-      (typeof window !== 'undefined' &&
-        destination.origin === window.location.origin)
-    ) {
-      // Pasted URLs to this site inherit the same rules as relative paths.
-      const legacyHref = resolveLegacyRoute(link.href)
-      const path = normalizeHref(
-        legacyHref
-          ? new URL(legacyHref, destination).pathname
-          : destination.pathname
-      ).toLowerCase()
-      const base = `/${path.split('/')[1]}`
-      const target = getSidebarModuleRoute(path) ? path : base
-      if (!isModuleEnabled(target, adminConfig, userConfig)) continue
-      if (base === '/system-info' || base === '/system-settings') {
-        item.requiredRole = ROLE.SUPER_ADMIN
-      } else if (getSidebarModuleRoute(target)?.section === 'admin') {
-        item.requiredRole = ROLE.ADMIN
-      }
+    const local = localNavigationTarget(link.href)
+    if (local) {
+      if (!isModuleEnabled(local.target, adminConfig, userConfig)) continue
+      item.requiredRole = local.requiredRole
     }
     if (!sitePath) {
       item.externalUrl = link.href

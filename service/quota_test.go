@@ -1,6 +1,7 @@
 package service
 
 import (
+	"net/http/httptest"
 	"testing"
 
 	"github.com/QuantumNous/new-api/model"
@@ -36,15 +37,18 @@ func TestPreWssConsumeQuotaKeepsFrozenFreeActivityFree(t *testing.T) {
 			},
 		},
 	}
-	ctx, _ := gin.CreateTestContext(nil)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("GET", "/v1/realtime", nil)
 
-	require.NoError(t, PreWssConsumeQuota(ctx, relayInfo, &dto.RealtimeUsage{
+	quota, err := PreWssConsumeQuota(ctx, relayInfo, &dto.RealtimeUsage{
 		TotalTokens: 1_000,
 		InputTokens: 1_000,
 		InputTokenDetails: dto.InputTokenDetails{
 			TextTokens: 1_000,
 		},
-	}))
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 0, quota)
 
 	userQuota, err := model.GetUserQuota(userID, true)
 	require.NoError(t, err)
@@ -76,16 +80,19 @@ func TestPreWssConsumeQuotaReservesCumulativeFrozenDiscountOnce(t *testing.T) {
 			},
 		},
 	}
-	ctx, _ := gin.CreateTestContext(nil)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("GET", "/v1/realtime", nil)
 	require.Nil(t, PreConsumeBilling(ctx, 50, relayInfo))
 
-	require.NoError(t, PreWssConsumeQuota(ctx, relayInfo, &dto.RealtimeUsage{
+	quota, err := PreWssConsumeQuota(ctx, relayInfo, &dto.RealtimeUsage{
 		TotalTokens: 200,
 		InputTokens: 200,
 		InputTokenDetails: dto.InputTokenDetails{
 			TextTokens: 200,
 		},
-	}))
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 100, quota)
 	assert.Equal(t, 100, relayInfo.Billing.GetPreConsumedQuota())
 	assert.Equal(t, 100, relayInfo.FinalPreConsumedQuota)
 
@@ -109,15 +116,18 @@ func TestPreWssConsumeQuotaUsesFrozenTieredDiscount(t *testing.T) {
 			DiscountRate: &discountRate,
 		},
 	}
-	ctx, _ := gin.CreateTestContext(nil)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("GET", "/v1/realtime", nil)
 
-	require.NoError(t, PreWssConsumeQuota(ctx, relayInfo, &dto.RealtimeUsage{
+	quota, err := PreWssConsumeQuota(ctx, relayInfo, &dto.RealtimeUsage{
 		TotalTokens: 1_000,
 		InputTokens: 1_000,
 		InputTokenDetails: dto.InputTokenDetails{
 			TextTokens: 1_000,
 		},
-	}))
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 250, quota)
 
 	assert.Equal(t, []int{250}, billing.reserveTargets)
 	assert.Equal(t, 250, relayInfo.FinalPreConsumedQuota)

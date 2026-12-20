@@ -18,7 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   DEFAULT_HEADER_NAV_LINKS,
-  parseHeaderNavLinks,
+  parseHeaderNavModules as parseModules,
+  type HeaderNavModules,
   type HeaderNavLinkConfig,
 } from '@/lib/nav-modules'
 
@@ -27,126 +28,18 @@ export {
   serializeSidebarModulesAdmin,
 } from '@/lib/sidebar-modules'
 
-export type HeaderNavAccessConfig = {
-  enabled: boolean
-  requireAuth: boolean
-}
-
-export type HeaderNavModulesConfig = {
-  home: boolean
-  console: boolean
-  comfyCanvas: boolean
-  pricing: HeaderNavAccessConfig
-  rankings: HeaderNavAccessConfig
-  docs: boolean
-  about: boolean
+export type HeaderNavModulesConfig = HeaderNavModules & {
   links: HeaderNavLinkConfig[]
-  [key: string]: boolean | HeaderNavAccessConfig | HeaderNavLinkConfig[]
-}
-
-export const HEADER_NAV_DEFAULT: HeaderNavModulesConfig = {
-  home: true,
-  console: true,
-  comfyCanvas: true,
-  pricing: {
-    enabled: true,
-    requireAuth: false,
-  },
-  rankings: {
-    enabled: true,
-    requireAuth: false,
-  },
-  docs: true,
-  about: true,
-  links: DEFAULT_HEADER_NAV_LINKS,
-}
-
-const toBoolean = (value: unknown, fallback: boolean): boolean => {
-  if (typeof value === 'boolean') return value
-  if (typeof value === 'number') return value === 1
-  if (typeof value === 'string') {
-    const normalized = value.trim().toLowerCase()
-    if (normalized === 'true' || normalized === '1') return true
-    if (normalized === 'false' || normalized === '0') return false
-  }
-  return fallback
-}
-
-const cloneHeaderNavDefault = (): HeaderNavModulesConfig => ({
-  ...HEADER_NAV_DEFAULT,
-  pricing: { ...HEADER_NAV_DEFAULT.pricing },
-  rankings: { ...HEADER_NAV_DEFAULT.rankings },
-  links: DEFAULT_HEADER_NAV_LINKS.map((link) => ({ ...link })),
-})
-
-const parseAccessModule = (
-  raw: unknown,
-  fallback: HeaderNavAccessConfig
-): HeaderNavAccessConfig => {
-  if (
-    typeof raw === 'boolean' ||
-    typeof raw === 'string' ||
-    typeof raw === 'number'
-  ) {
-    return {
-      enabled: toBoolean(raw, fallback.enabled),
-      requireAuth: fallback.requireAuth,
-    }
-  }
-  if (raw && typeof raw === 'object') {
-    const record = raw as Record<string, unknown>
-    return {
-      enabled: toBoolean(record.enabled, fallback.enabled),
-      requireAuth: toBoolean(record.requireAuth, fallback.requireAuth),
-    }
-  }
-  return { ...fallback }
 }
 
 export function parseHeaderNavModules(
   value: string | null | undefined
 ): HeaderNavModulesConfig {
-  const base = cloneHeaderNavDefault()
-  if (!value) {
-    return base
-  }
-  try {
-    const parsed = JSON.parse(value) as Record<string, unknown>
-    const result: HeaderNavModulesConfig = {
-      ...base,
-      pricing: { ...base.pricing },
-      rankings: { ...base.rankings },
-    }
-
-    Object.entries(parsed).forEach(([key, raw]) => {
-      if (key === 'links') {
-        result.links = parseHeaderNavLinks(raw)
-        return
-      }
-      if (key === 'pricing') {
-        result.pricing = parseAccessModule(raw, base.pricing)
-        return
-      }
-      if (key === 'rankings') {
-        result.rankings = parseAccessModule(raw, base.rankings)
-        return
-      }
-
-      if (typeof raw === 'boolean') {
-        result[key] = raw
-        return
-      }
-      if (typeof raw === 'string' || typeof raw === 'number') {
-        result[key] = toBoolean(raw, Boolean(base[key]))
-        return
-      }
-    })
-
-    return result
-  } catch {
-    return base
-  }
+  const modules = parseModules(value)
+  return { ...modules, links: modules.links ?? DEFAULT_HEADER_NAV_LINKS }
 }
+
+export const HEADER_NAV_DEFAULT = parseHeaderNavModules(null)
 
 export function serializeHeaderNavModules(
   config: HeaderNavModulesConfig

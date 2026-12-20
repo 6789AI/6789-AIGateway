@@ -18,8 +18,8 @@ var sidebarLinkKey = regexp.MustCompile(`^custom-[a-zA-Z0-9-]{1,64}$`)
 
 var sidebarModuleLabelKeys = map[string][]string{
 	"chat":     {"title", "playground", "chat"},
-	"console":  {"title", "overview", "detail", "token", "log", "troubleshooting", "midjourney", "task"},
-	"personal": {"title", "topup", "redemptionTopup", "personal"},
+	"console":  {"title", "overview", "detail", "token", "log", "audit", "troubleshooting", "midjourney", "task"},
+	"personal": {"title", "topup", "redemptionTopup", "personal", "security"},
 	"admin":    {"title", "channel", "models", "redemption", "user", "setting", "subscription", "systemInfo"},
 }
 

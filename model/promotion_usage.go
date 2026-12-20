@@ -147,6 +147,18 @@ func ReservePromotionUse(userId int, requestId string, activityKey string, activ
 	for attempt := 0; attempt < promotionReservationAttempts; attempt++ {
 		granted := false
 		err := DB.Transaction(func(tx *gorm.DB) error {
+			// Serialize this user's shared allowance before any consistent
+			// read. Under MySQL REPEATABLE READ a lookup before the lock
+			// would freeze a snapshot that omits the preceding reservation.
+			var user User
+			result := lockForUpdate(tx).Select("used_quota").Take(&user, "id = ?", userId)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 {
+				return fmt.Errorf("user %d not found", userId)
+			}
+
 			var existing PromotionReservation
 			err := tx.Where("request_id = ?", requestId).Take(&existing).Error
 			if err == nil {
@@ -160,14 +172,6 @@ func ReservePromotionUse(userId int, requestId string, activityKey string, activ
 				return err
 			}
 
-			var user User
-			result := lockForUpdate(tx).Select("used_quota").Take(&user, "id = ?", userId)
-			if result.Error != nil {
-				return result.Error
-			}
-			if result.RowsAffected == 0 {
-				return fmt.Errorf("user %d not found", userId)
-			}
 			allowance := PromotionAllowanceForUsedQuota(user.UsedQuota)
 			var activeUsages []PromotionUsage
 			if err := tx.Where("user_id = ? AND activity_key IN ?", userId, poolKeys).Find(&activeUsages).Error; err != nil {

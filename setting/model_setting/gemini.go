@@ -2,6 +2,7 @@ package model_setting
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -136,14 +137,5 @@ func IsStandardGeminiImageModel(model string) bool {
 }
 
 func IsGeminiModelSupportImagine(model string) bool {
-	// Older installations may have a saved list that predates these models.
-	if IsStandardGeminiImageModel(model) {
-		return true
-	}
-	for _, v := range geminiSettings.SupportedImagineModels {
-		if v == model {
-			return true
-		}
-	}
-	return false
+	return IsStandardGeminiImageModel(model) || slices.Contains(geminiSettings.SupportedImagineModels, model)
 }

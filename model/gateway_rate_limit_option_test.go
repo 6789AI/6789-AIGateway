@@ -39,7 +39,7 @@ func TestGatewayRateLimitOptionPersistsAndReloads(t *testing.T) {
 	assert.Equal(t, config, common.GetGatewayRateLimits())
 
 	common.SetGatewayRateLimits(previousConfig)
-	loadOptionsFromDatabase()
+	require.NoError(t, LoadOptionsFromDatabase())
 	assert.Equal(t, config, common.GetGatewayRateLimits())
 
 	config.Login.Limit = 0

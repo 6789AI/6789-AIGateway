@@ -17,36 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { after, describe, test } from 'node:test'
 
-import { Window } from 'happy-dom'
+import { describe, test } from 'vitest'
 
 import type { BannerConfig, GlobalBannerView } from '../types'
-
-const domWindow = new Window({ url: 'http://localhost/' })
-const domGlobals = [
-  'window',
-  'document',
-  'navigator',
-  'HTMLElement',
-  'SVGElement',
-  'Node',
-  'Element',
-  'Event',
-  'CustomEvent',
-  'MutationObserver',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'getComputedStyle',
-  'scrollTo',
-] as const
-
-for (const key of domGlobals) {
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
 
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
@@ -80,16 +54,7 @@ await zhCNI18n.use(initReactI18next).init({
   },
 })
 
-const reactTestGlobals = globalThis as typeof globalThis & {
-  IS_REACT_ACT_ENVIRONMENT?: boolean
-}
-reactTestGlobals.IS_REACT_ACT_ENVIRONMENT = true
-
 describe('global banner', () => {
-  after(() => {
-    domWindow.close()
-  })
-
   test('renders scheduled free and discount promotions with automatic content and countdown', async () => {
     const rootRoute = createRootRoute()
     const indexRoute = createRoute({
@@ -170,9 +135,12 @@ describe('global banner', () => {
     assert.ok(freeModelBanner)
     assert.match(
       freeModelBanner.getAttribute('style') ?? '',
-      /background-color: #123456/i
+      /background-color: rgb\(18, 52, 86\)/i
     )
-    assert.match(freeModelBanner.getAttribute('style') ?? '', /color: #fedcba/i)
+    assert.match(
+      freeModelBanner.getAttribute('style') ?? '',
+      /color: rgb\(254, 220, 186\)/i
+    )
     assert.match(freeModelBanner.textContent ?? '', /video-free is free now/)
     assert.match(freeModelBanner.textContent ?? '', /clip-discount is 20% off/)
     assert.equal(freeModelBanner.querySelectorAll('svg').length, 1)
@@ -192,9 +160,12 @@ describe('global banner', () => {
     assert.ok(actionLink?.querySelector('span')?.classList.contains('truncate'))
     assert.match(
       actionLink?.getAttribute('style') ?? '',
-      /background-color: #123456/i
+      /background-color: rgb\(18, 52, 86\)/i
     )
-    assert.match(actionLink?.getAttribute('style') ?? '', /color: #ffffff/i)
+    assert.match(
+      actionLink?.getAttribute('style') ?? '',
+      /color: rgb\(255, 255, 255\)/i
+    )
     assert.match(frame.textContent ?? '', /Route content/)
 
     await act(async () => root.unmount())

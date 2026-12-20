@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { toast } from 'sonner'
 
 import type { BotProtectionProvider } from '@/components/bot-protection'
@@ -40,20 +40,26 @@ const providers = new Set<BotProtectionProvider>([
 export function useBotProtection(scope: BotProtectionScope) {
   const { status } = useStatus()
   const [proof, setProof] = useState('')
+  const [widgetKey, setWidgetKey] = useState(0)
+  const clearProof = useCallback(() => setProof(''), [])
   const configuredProvider = status?.bot_protection_provider
   const provider = providers.has(configuredProvider as BotProtectionProvider)
     ? (configuredProvider as BotProtectionProvider)
     : 'turnstile'
   const masterEnabled =
-    status?.bot_protection_enabled ?? status?.turnstile_check ?? false
+    status?.bot_protection_enabled ??
+    status?.turnstile_check ??
+    status?.data?.turnstile_check ??
+    false
   const siteKey =
-    status?.bot_protection_site_key ?? status?.turnstile_site_key ?? ''
+    status?.bot_protection_site_key ??
+    status?.turnstile_site_key ??
+    status?.data?.turnstile_site_key ??
+    ''
   const capAPIEndpoint = status?.bot_protection_cap_api_endpoint ?? ''
-  const providerConfigured =
-    provider === 'cap' ? Boolean(capAPIEndpoint) : Boolean(siteKey)
 
   const scopeEnabled = status?.[`bot_protection_${scope}_enabled`] ?? true
-  const isEnabled = Boolean(masterEnabled && scopeEnabled && providerConfigured)
+  const isEnabled = Boolean(masterEnabled && scopeEnabled)
 
   const validate = (): boolean => {
     if (isEnabled && !proof) {
@@ -65,7 +71,17 @@ export function useBotProtection(scope: BotProtectionScope) {
     return true
   }
 
+  const consumeProof = () => {
+    if (!isEnabled) return ''
+    if (!validate()) return null
+    clearProof()
+    setWidgetKey((current) => current + 1)
+    return proof
+  }
   return {
+    widgetKey,
+    clearProof,
+    consumeProof,
     isEnabled,
     provider,
     siteKey,

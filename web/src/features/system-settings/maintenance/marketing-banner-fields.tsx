@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { HugeiconsIcon } from '@hugeicons/react'
 import { RotateCcw } from 'lucide-react'
-import { useId } from 'react'
+import { useEffect, useId, useState } from 'react'
 import {
   useWatch,
   type FieldPath,
@@ -335,10 +335,13 @@ export function BannerFields(props: BannerFieldsProps) {
     effectPreset,
     previewBackgroundColor
   )
-  const remainingSeconds = Math.max(
-    0,
-    Math.ceil(countdownEndAt - Date.now() / 1000)
-  )
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!isGlobal || !countdownEnabled || !countdownEndAt) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [isGlobal, countdownEnabled, countdownEndAt])
+  const remainingSeconds = Math.max(0, Math.ceil(countdownEndAt - now / 1000))
   const countdown = getCountdownParts(remainingSeconds)
   const countdownText = `${countdown.days}:${countdown.hours}:${countdown.minutes}:${countdown.seconds}`
   const sectionTitle = isGlobal

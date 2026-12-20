@@ -13,6 +13,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -33,6 +34,7 @@ type fluxVideoFixture struct {
 
 func setupFluxVideo(t *testing.T, channelType int, upstream http.HandlerFunc) fluxVideoFixture {
 	t.Helper()
+	require.NoError(t, i18n.Init())
 	setupFluxPortTaskDB(t)
 	oldRetry := common.RetryTimes
 	saved := map[string]string{}
@@ -61,6 +63,7 @@ func setupFluxVideo(t *testing.T, channelType int, upstream http.HandlerFunc) fl
 	require.NoError(t, ch.Insert())
 	engine := gin.New()
 	SetVideoRouter(engine)
+	SetTaskPluginProtocolRouter(engine)
 	return fluxVideoFixture{engine, user.Id, ch.Id}
 }
 
@@ -241,4 +244,63 @@ func TestFluxPortVideoQueryAfterFinalQuotaReservation(t *testing.T) {
 	f.request(t, "/v1/videos/another-video", "", "", 401)
 	require.NoError(t, model.DB.Model(&model.Token{}).Where("user_id = ?", f.userID).Update("status", common.TokenStatusDisabled).Error)
 	f.request(t, query, "", "", 401)
+}
+
+func TestGatewayTaskPluginBindings(t *testing.T) {
+	for _, tc := range []struct {
+		key, model, endpoint, body, receipt, poll, query string
+		wantBalance                                      int
+	}{
+		{constant.TaskPlatformFluxPortVideo, constant.FluxPortH3Model, "/v1/videos",
+			`{"model":"minimax-h3-满血","prompt":"sky","seconds":3,"resolution":"768p","aspect_ratio":"9:16"}`,
+			`{"id":"private-job","status":"queued"}`, `{"id":"private-job","status":"completed","video_available":true}`, "/v1/videos/private-job", 8500},
+		{constant.TaskPlatformFluxPort, "midjourney-v8.2", "/v1/images/generations",
+			`{"model":"midjourney-v8.2","prompt":"mountain","async":true}`,
+			`{"task_id":"private-job","status":"queued"}`, `{"task_id":"private-job","status":"success","assets":[{"url":"/v1/images/tasks/private-job/assets/1.png"}]}`, "/v1/images/tasks/private-job?view=summary", 9500},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			var posts atomic.Int32
+			f := setupFluxVideo(t, constant.ChannelTypeTaskPlugin, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "Bearer original-secret", r.Header.Get("Authorization"))
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPost {
+					posts.Add(1)
+					assert.Equal(t, tc.endpoint, r.URL.Path)
+					w.WriteHeader(http.StatusAccepted)
+					fmt.Fprint(w, tc.receipt)
+					return
+				}
+				assert.Equal(t, tc.query, r.URL.RequestURI())
+				fmt.Fprint(w, tc.poll)
+			})
+			var ch model.Channel
+			require.NoError(t, model.DB.First(&ch, f.channelID).Error)
+			ch.SetSetting(dto.ChannelSettings{TaskPluginKey: tc.key})
+			ch.SetOtherSettings(dto.ChannelOtherSettings{DisableTaskPollingSleep: true})
+			ch.Models = tc.model
+			ch.ModelMapping = nil
+			require.NoError(t, model.DB.Save(&ch).Error)
+			require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id = ?", ch.Id).Update("model", tc.model).Error)
+			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"`+tc.model+`":0.5}`))
+			if tc.key == constant.TaskPlatformFluxPortVideo {
+				require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"billing_setting.task_duration_multiplier": `{"minimax-h3-满血":true}`}))
+			}
+			SetRelayRouter(f.engine)
+			receipt := f.request(t, tc.endpoint, "submit", tc.body, 202)
+			location := receipt.Header().Get("Location")
+			require.NotEmpty(t, location)
+			assert.Equal(t, location, f.request(t, tc.endpoint, "submit", tc.body, 202).Header().Get("Location"))
+			assert.EqualValues(t, 1, posts.Load())
+			var task model.Task
+			require.NoError(t, model.DB.First(&task).Error)
+			require.NotNil(t, task.PrivateData.Execution)
+			require.NotNil(t, task.PrivateData.Execution.TaskPlugin)
+			assert.Equal(t, tc.key, task.PrivateData.Execution.TaskPlugin.Key)
+			assert.Equal(t, tc.key, string(task.Platform))
+			pollFluxVideo(t)
+			query := f.request(t, location, "", "", 200)
+			assert.Equal(t, "completed", gjson.Get(query.Body.String(), "status").String())
+			f.balance(t, tc.wantBalance)
+		})
+	}
 }

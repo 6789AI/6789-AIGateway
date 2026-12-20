@@ -49,7 +49,7 @@ func TestSidebarLabelsAndLinksPersistAcrossRefreshAndInvalidUpdates(t *testing.T
 	assert.Equal(t, value, common.OptionMap[key])
 	assert.Equal(t, value, requireOptionValue(t, db, key))
 	delete(common.OptionMap, key)
-	loadOptionsFromDatabase()
+	require.NoError(t, LoadOptionsFromDatabase())
 	assert.Equal(t, value, common.OptionMap[key])
 }
 
@@ -60,6 +60,7 @@ func TestSidebarOptionAcceptsResetAndValidatesModuleNames(t *testing.T) {
 		wantError    bool
 	}{
 		{"clear labels", `{}`, false},
+		{"official modules", `{"console":{"audit":"登录日志"},"personal":{"security":"安全设置"}}`, false},
 		{"blank restores default", `{"console":{"task":"","midjourney":"  "}}`, false},
 		{"at limit after trimming", `{"personal":{"redemptionTopup":" ` + limit + ` "}}`, false},
 		{"over browser length limit", `{"personal":{"redemptionTopup":"` + limit + `x"}}`, true},

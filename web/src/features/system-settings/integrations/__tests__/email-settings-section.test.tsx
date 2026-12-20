@@ -16,193 +16,370 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import assert from 'node:assert/strict'
-import { after, describe, test } from 'node:test'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { useState, type ComponentProps } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { Window } from 'happy-dom'
+import { api } from '@/lib/api'
 
-const domWindow = new Window({ url: 'http://localhost/' })
-const domGlobals = [
-  'window',
-  'document',
-  'navigator',
-  'HTMLElement',
-  'HTMLInputElement',
-  'SVGElement',
-  'Node',
-  'Element',
-  'Event',
-  'CustomEvent',
-  'MutationObserver',
-  'requestAnimationFrame',
-  'cancelAnimationFrame',
-  'getComputedStyle',
-] as const
+import { SettingsPageProvider } from '../../components/settings-page-context'
+import { createEmailSchema } from '../email-settings-schema'
+import { EmailSettingsSection } from '../email-settings-section'
 
-for (const key of domGlobals) {
-  Object.defineProperty(globalThis, key, {
-    configurable: true,
-    value: domWindow[key],
-  })
-}
-
-const { act } = await import('react')
-const { createRoot } = await import('react-dom/client')
-const { QueryClient, QueryClientProvider } =
-  await import('@tanstack/react-query')
-const { createInstance } = await import('i18next')
-const { I18nextProvider, initReactI18next } = await import('react-i18next')
-const { SettingsPageProvider } =
-  await import('../../components/settings-page-context')
-const { EmailSettingsSection } = await import('../email-settings-section')
-
-const i18n = createInstance()
-await i18n.use(initReactI18next).init({
-  lng: 'en',
-  resources: { en: { translation: {} } },
-})
-
-const reactTestGlobals = globalThis as typeof globalThis & {
-  IS_REACT_ACT_ENVIRONMENT?: boolean
-}
-reactTestGlobals.IS_REACT_ACT_ENVIRONMENT = true
-
-const defaultValues = {
-  EmailSenderProvider: 'smtp' as const,
+type EmailValues = ComponentProps<typeof EmailSettingsSection>['defaultValues']
+const defaults: EmailValues = {
+  EmailSenderProvider: 'smtp',
+  BTMailAPIURL: '',
+  BTMailFrom: '',
+  BTMailFromName: '',
+  BTMailPassword: '',
+  SMTPFromName: '',
+  QuotaRemindEnabled: true,
+  QuotaRemindThreshold: '0',
+  EmailProvider: 'smtp',
+  ResendApiKey: '',
+  ResendKeyConfigured: true,
+  ResendFrom: 'notify@example.com',
   SMTPServer: 'smtp.example.com',
   SMTPPort: '587',
-  SMTPAccount: 'smtp-user',
-  SMTPFromName: 'SMTP Sender',
-  SMTPFrom: 'smtp@example.com',
+  SMTPAccount: 'sender@example.com',
+  SMTPFrom: 'sender@example.com',
   SMTPToken: '',
   SMTPSSLEnabled: false,
   SMTPStartTLSEnabled: true,
   SMTPInsecureSkipVerify: false,
   SMTPForceAuthLogin: false,
-  BTMailAPIURL:
-    'https://panel.example.com:8888/mail_sys/send_mail_http.json',
-  BTMailFromName: 'BT Sender',
-  BTMailFrom: 'bt@example.com',
-  BTMailPassword: '',
 }
 
-describe('sending settings provider switch', () => {
-  after(() => domWindow.close())
+function EmailFixture(props: { values: EmailValues }) {
+  const [actions, setActions] = useState<HTMLDivElement | null>(null)
+  return (
+    <SettingsPageProvider actionsContainer={actions}>
+      <div ref={setActions} />
+      <EmailSettingsSection defaultValues={props.values} />
+    </SettingsPageProvider>
+  )
+}
+function renderEmail(values: Partial<EmailValues> = {}) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <EmailFixture values={{ ...defaults, ...values }} />
+    </QueryClientProvider>
+  )
+  return userEvent.setup()
+}
+afterEach(() => vi.restoreAllMocks())
 
-  test('retains each provider configuration while switching', async () => {
-    const container = document.createElement('div')
-    const actionsContainer = document.createElement('div')
-    document.body.append(container, actionsContainer)
-    const root = createRoot(container)
-    const queryClient = new QueryClient({
-      defaultOptions: { mutations: { retry: false } },
+describe('email delivery settings', () => {
+  it('preserves separate BT Mail and SMTP drafts across provider switches', async () => {
+    const user = renderEmail({
+      BTMailAPIURL: 'https://panel.example.com',
+      BTMailFromName: 'BT Sender',
     })
-
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <I18nextProvider i18n={i18n}>
-            <SettingsPageProvider actionsContainer={actionsContainer}>
-              <EmailSettingsSection
-                defaultValues={defaultValues}
-                btMailPasswordConfigured
-              />
-            </SettingsPageProvider>
-          </I18nextProvider>
-        </QueryClientProvider>
-      )
+    await user.click(screen.getByRole('radio', { name: 'BT Mail API' }))
+    const url = screen.getByDisplayValue('https://panel.example.com')
+    await user.type(url, '/send')
+    await user.type(screen.getByDisplayValue('BT Sender'), ' 2')
+    await user.click(screen.getByRole('radio', { name: 'SMTP' }))
+    expect(screen.getByDisplayValue('smtp.example.com')).toBeVisible()
+    await user.click(screen.getByRole('radio', { name: 'BT Mail API' }))
+    expect(
+      screen.getByDisplayValue('https://panel.example.com/send')
+    ).toBeVisible()
+    expect(screen.getByDisplayValue('BT Sender 2')).toBeVisible()
+  })
+  it('switches from Resend to BT Mail only after the credentials are saved', async () => {
+    const request = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = renderEmail({
+      EmailProvider: 'resend',
+      BTMailAPIURL: 'https://panel.example.com',
+      BTMailFrom: 'sender@example.com',
     })
+    await user.click(screen.getByRole('radio', { name: 'BT Mail API' }))
+    await user.type(screen.getByLabelText('Mailbox password'), 'example')
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(3))
+    expect(request.mock.calls.map(([, data]) => data)).toEqual([
+      { key: 'BTMailPassword', value: 'example' },
+      { key: 'EmailSenderProvider', value: 'bt_mail' },
+      { key: 'EmailProvider', value: 'smtp' },
+    ])
+  })
 
-    const smtpInput = container.querySelector<HTMLInputElement>(
-      'input[name="SMTPServer"]'
+  it('keeps balance notifications editable when Resend is selected', async () => {
+    const request = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = renderEmail({ EmailProvider: 'resend' })
+    expect(
+      screen.getByRole('textbox', { name: 'Sender email address' })
+    ).toBeVisible()
+    await user.click(
+      screen.getByRole('switch', { name: 'Low balance reminder' })
     )
-    assert.equal(smtpInput?.value, 'smtp.example.com')
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith('/api/option/', {
+        key: 'QuotaRemindEnabled',
+        value: false,
+      })
+    )
+    expect(request).toHaveBeenCalledTimes(1)
+  })
 
-    const btMailButton = [...container.querySelectorAll('button')].find(
-      (button) => button.textContent === 'BT Mail API'
-    )
-    assert.ok(btMailButton)
-    await act(async () => {
-      btMailButton.dispatchEvent(
-        new domWindow.MouseEvent('click', { bubbles: true }) as unknown as Event
+  it('requires a key before first activating Resend and does not disable SMTP', async () => {
+    const request = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = renderEmail({ ResendKeyConfigured: false })
+    await user.click(screen.getByRole('radio', { name: 'Resend API' }))
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+    expect(
+      await screen.findByText(
+        'Configure a Resend API key before enabling Resend'
       )
+    ).toBeVisible()
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('selects only one provider, hides inactive fields and retains SMTP drafts when switching back', async () => {
+    const request = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = renderEmail()
+    const host = screen.getByRole('textbox', { name: 'SMTP Host' })
+    await user.clear(host)
+    await user.type(host, 'draft.smtp.example.com')
+    await user.click(screen.getByRole('radio', { name: 'Resend API' }))
+    expect(screen.getByRole('radio', { name: 'Resend API' })).toBeChecked()
+    expect(screen.getByRole('radio', { name: 'SMTP' })).not.toBeChecked()
+    expect(
+      screen.queryByRole('textbox', { name: 'SMTP Host' })
+    ).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Resend API key')).toHaveAttribute(
+      'type',
+      'password'
+    )
+    await user.click(screen.getByRole('radio', { name: 'SMTP' }))
+    expect(screen.getByRole('textbox', { name: 'SMTP Host' })).toHaveValue(
+      'draft.smtp.example.com'
+    )
+    expect(screen.queryByLabelText('Resend API key')).not.toBeInTheDocument()
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('saves Resend credentials before activating it and ignores invalid inactive SMTP fields', async () => {
+    const request = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = renderEmail({
+      ResendKeyConfigured: false,
+      SMTPPort: 'invalid',
+      SMTPFrom: 'invalid',
     })
+    await user.click(screen.getByRole('radio', { name: 'Resend API' }))
+    const from = screen.getByRole('textbox', { name: 'Sender email address' })
+    await user.clear(from)
+    await user.type(from, 'mail@example.com')
+    await user.type(
+      screen.getByRole('textbox', { name: 'Sender name' }),
+      'New API'
+    )
+    await user.type(screen.getByLabelText('Resend API key'), 'test-key')
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(3))
+    expect(request.mock.calls.map((call) => call[1])).toEqual([
+      { key: 'ResendFrom', value: '"New API" <mail@example.com>' },
+      { key: 'ResendApiKey', value: 'test-key' },
+      { key: 'EmailProvider', value: 'resend' },
+    ])
+    await waitFor(() =>
+      expect(screen.getByLabelText('Resend API key')).toHaveValue('')
+    )
+  })
 
-    const btMailURLInput = container.querySelector<HTMLInputElement>(
-      'input[name="BTMailAPIURL"]'
-    )
-    assert.equal(
-      btMailURLInput?.value,
-      'https://panel.example.com:8888/mail_sys/send_mail_http.json'
-    )
-    assert.equal(
-      container.querySelector<HTMLInputElement>('input[name="BTMailFromName"]')
-        ?.value,
-      'BT Sender'
-    )
-    const btMailNameInput = container.querySelector<HTMLInputElement>(
-      'input[name="BTMailFromName"]'
-    )
-    assert.ok(btMailNameInput)
-    await act(async () => {
-      const valueSetter = Object.getOwnPropertyDescriptor(
-        domWindow.HTMLInputElement.prototype,
-        'value'
-      )?.set
-      valueSetter?.call(btMailNameInput, 'Updated BT Sender')
-      btMailNameInput.dispatchEvent(
-        new domWindow.Event('input', { bubbles: true }) as unknown as Event
-      )
+  it('keeps a saved Resend key when its input is blank', async () => {
+    const request = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = renderEmail({ EmailProvider: 'resend' })
+    const from = screen.getByRole('textbox', { name: 'Sender email address' })
+    await user.clear(from)
+    await user.type(from, 'changed@example.com')
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
+    expect(request).toHaveBeenCalledWith('/api/option/', {
+      key: 'ResendFrom',
+      value: 'changed@example.com',
     })
-    assert.ok(btMailURLInput)
-    await act(async () => {
-      const valueSetter = Object.getOwnPropertyDescriptor(
-        domWindow.HTMLInputElement.prototype,
-        'value'
-      )?.set
-      valueSetter?.call(
-        btMailURLInput,
-        'https://new-panel.example.com/mail_sys/send_mail_http.json'
-      )
-      btMailURLInput.dispatchEvent(
-        new domWindow.Event('input', { bubbles: true }) as unknown as Event
-      )
-    })
+  })
 
-    const smtpButton = [...container.querySelectorAll('button')].find(
-      (button) => button.textContent === 'SMTP'
+  it('retains both Resend sender drafts when switching providers', async () => {
+    const user = renderEmail({ EmailProvider: 'resend' })
+    const from = screen.getByRole('textbox', { name: 'Sender email address' })
+    await user.clear(from)
+    await user.type(from, 'notify@another.example')
+    await user.type(
+      screen.getByRole('textbox', { name: 'Sender name' }),
+      'New API 通知'
     )
-    assert.ok(smtpButton)
-    await act(async () => {
-      smtpButton.dispatchEvent(
-        new domWindow.MouseEvent('click', { bubbles: true }) as unknown as Event
-      )
-    })
-    assert.equal(
-      container.querySelector<HTMLInputElement>('input[name="SMTPServer"]')
-        ?.value,
-      'smtp.example.com'
+    await user.click(screen.getByRole('radio', { name: 'SMTP' }))
+    expect(screen.getByRole('textbox', { name: 'Sender name' })).toHaveValue('')
+    await user.click(screen.getByRole('radio', { name: 'Resend API' }))
+    expect(
+      screen.getByRole('textbox', { name: 'Sender email address' })
+    ).toHaveValue('notify@another.example')
+    expect(screen.getByRole('textbox', { name: 'Sender name' })).toHaveValue(
+      'New API 通知'
     )
+  })
 
-    await act(async () => {
-      btMailButton.dispatchEvent(
-        new domWindow.MouseEvent('click', { bubbles: true }) as unknown as Event
-      )
+  it('switches back to SMTP without clearing or updating Resend credentials', async () => {
+    const request = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = renderEmail({ EmailProvider: 'resend' })
+    await user.click(screen.getByRole('radio', { name: 'SMTP' }))
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
+    expect(request).toHaveBeenCalledWith('/api/option/', {
+      key: 'EmailProvider',
+      value: 'smtp',
     })
-    assert.equal(
-      container.querySelector<HTMLInputElement>('input[name="BTMailAPIURL"]')
-        ?.value,
-      'https://new-panel.example.com/mail_sys/send_mail_http.json'
-    )
-    assert.equal(
-      container.querySelector<HTMLInputElement>('input[name="BTMailFromName"]')
-        ?.value,
-      'Updated BT Sender'
-    )
+  })
 
-    await act(async () => root.unmount())
-    queryClient.clear()
-    container.remove()
-    actionsContainer.remove()
+  it('does not activate Resend if saving its credential fails', async () => {
+    const request = vi.spyOn(api, 'put').mockResolvedValue({
+      data: { success: false, message: 'Credential save rejected' },
+    })
+    const user = renderEmail()
+    await user.click(screen.getByRole('radio', { name: 'Resend API' }))
+    await user.type(screen.getByLabelText('Resend API key'), 'test-key')
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled()
+    )
+    expect(request.mock.calls.map((call) => call[1])).toEqual([
+      { key: 'ResendApiKey', value: 'test-key' },
+    ])
+  })
+
+  it('rejects an empty Resend sender without submitting settings', async () => {
+    const request = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = renderEmail({ EmailProvider: 'resend', ResendFrom: '' })
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+    expect(
+      await screen.findByText('Enter a valid sender email address')
+    ).toBeVisible()
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('supports changing the provider with the keyboard', async () => {
+    const user = renderEmail()
+    await user.click(screen.getByRole('radio', { name: 'SMTP' }))
+    await user.keyboard('{ArrowRight}')
+    expect(screen.getByRole('radio', { name: 'Resend API' })).toBeChecked()
+    expect(
+      screen.getByRole('textbox', { name: 'Sender email address' })
+    ).toBeVisible()
+  })
+
+  it('loads a legacy named sender into two fields without changing saved settings', async () => {
+    const request = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = renderEmail({
+      EmailProvider: 'resend',
+      ResendFrom: 'New API <notify@example.com>',
+    })
+    expect(
+      screen.getByRole('textbox', { name: 'Sender email address' })
+    ).toHaveValue('notify@example.com')
+    expect(screen.getByRole('textbox', { name: 'Sender name' })).toHaveValue(
+      'New API'
+    )
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('round-trips quoted sender names and allows clearing the name', async () => {
+    const request = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = renderEmail({
+      EmailProvider: 'resend',
+      ResendFrom: '"New API, \\"Mail\\"" <notify@example.com>',
+    })
+    const name = screen.getByRole('textbox', { name: 'Sender name' })
+    expect(name).toHaveValue('New API, "Mail"')
+    await user.clear(name)
+    await user.type(name, 'New API, "Support"')
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() =>
+      expect(request).toHaveBeenLastCalledWith('/api/option/', {
+        key: 'ResendFrom',
+        value: '"New API, \\"Support\\"" <notify@example.com>',
+      })
+    )
+    await user.clear(name)
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+    await waitFor(() =>
+      expect(request).toHaveBeenLastCalledWith('/api/option/', {
+        key: 'ResendFrom',
+        value: 'notify@example.com',
+      })
+    )
+  })
+
+  it.each(['notify', 'New API <notify@example.com>'])(
+    'rejects %s instead of a complete standalone sender email',
+    async (address) => {
+      const request = vi
+        .spyOn(api, 'put')
+        .mockResolvedValue({ data: { success: true } })
+      const user = renderEmail({ EmailProvider: 'resend' })
+      const from = screen.getByRole('textbox', { name: 'Sender email address' })
+      await user.clear(from)
+      await user.type(from, address)
+      await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+      expect(
+        await screen.findByText('Enter a valid sender email address')
+      ).toBeVisible()
+      expect(request).not.toHaveBeenCalled()
+    }
+  )
+
+  it('validates provider values on the form boundary', () => {
+    expect(
+      createEmailSchema((key) => key).safeParse({
+        ...defaults,
+        ResendSenderName: '',
+        EmailProvider: 'both',
+      }).success
+    ).toBe(false)
+  })
+
+  it('rejects line breaks in a Resend sender name', () => {
+    const parsed = createEmailSchema((key) => key).safeParse({
+      ...defaults,
+      EmailProvider: 'resend',
+      ResendSenderName: 'New API\r\nBcc: other@example.com',
+    })
+    expect(parsed.success).toBe(false)
+    if (!parsed.success) {
+      expect(parsed.error.issues).toEqual([
+        expect.objectContaining({ path: ['ResendSenderName'] }),
+      ])
+    }
   })
 })

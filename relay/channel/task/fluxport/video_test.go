@@ -2,6 +2,9 @@ package fluxport
 
 import (
 	"context"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	_ "github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -52,15 +55,15 @@ func TestFluxPortVideoRequestAndPrice(t *testing.T) {
 		name, input, resolution, action string
 		seconds                         float64
 	}{
-		{"text", videoTextRequest, "768p", constant.TaskActionTextGenerate, 3},
+		{"text", videoTextRequest, "768p", constant.TaskActionTextToVideo, 3},
 		{"ordered references", `{"model":"alias","prompt":"图一到图二","seconds":8,"resolution":"1080p","aspect_ratio":"1:1",
 			"reference_images":["https://cdn.example/b.png?sig=2%2B&v=5","http://cdn.example/a.png"],
 			"reference_audios":["https://cdn.example/z.mp3","https://cdn.example/b.mp3","https://cdn.example/a.mp3"]}`,
-			"1080p", constant.TaskActionReferenceGenerate, 8},
+			"1080p", constant.TaskActionReferenceToVideo, 8},
 		{"empty references", `{"model":"alias","prompt":"海面","seconds":15,"resolution":"1080p","aspect_ratio":"21:9","reference_images":[],"reference_audios":[]}`,
-			"1080p", constant.TaskActionTextGenerate, 15},
+			"1080p", constant.TaskActionTextToVideo, 15},
 		{"extended", `{"model":"alias","prompt":"海面","seconds":30,"resolution":"768p","aspect_ratio":"6:9"}`,
-			"768p", constant.TaskActionTextGenerate, 30},
+			"768p", constant.TaskActionTextToVideo, 30},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, info, a := videoContext(t, tc.input)
@@ -279,6 +282,10 @@ func TestFluxPortVideoRequiresExplicitProviderEndpoint(t *testing.T) {
 }
 
 func TestFluxPortVideoStatusAndPublicResponse(t *testing.T) {
+	plugin, ok := jsplugin.DefaultRegistry.Get("fluxport_video")
+	require.True(t, ok)
+	poll := taskcommon.PluginPoll{Plugin: plugin}
+
 	a := &VideoAdaptor{}
 	for _, tc := range []struct {
 		name, fields, internal, public string
@@ -303,7 +310,7 @@ func TestFluxPortVideoStatusAndPublicResponse(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := []byte(`{"id":"private_id","model":"private_name","error":{"message":"private_key"},"url":"https://private.example",` + tc.fields + `}`)
-			info, err := a.ParseTaskResult(data)
+			info, err := a.ParseTaskResult(poll, data)
 			require.NoError(t, err)
 			assert.Equal(t, "private_id", info.TaskID)
 			assert.Equal(t, tc.internal, info.Status)
@@ -336,12 +343,12 @@ func TestFluxPortVideoStatusAndPublicResponse(t *testing.T) {
 			}
 		})
 	}
-	statusOnly, err := a.ParseTaskResult([]byte(`{"status":"completed"}`))
+	statusOnly, err := a.ParseTaskResult(poll, []byte(`{"status":"completed"}`))
 	require.NoError(t, err)
 	assert.Empty(t, statusOnly.TaskID)
 	assert.Equal(t, model.TaskStatusSuccess, statusOnly.Status)
 	for _, body := range []string{`{"id":"x","status":"unknown"}`, `{"id":"../x","status":"completed"}`, `{"id":null,"status":"failed"}`} {
-		_, err := a.ParseTaskResult([]byte(body))
+		_, err := a.ParseTaskResult(poll, []byte(body))
 		assert.Error(t, err)
 	}
 	assert.Equal(t, "5", VideoRetryAfter(&model.Task{Status: model.TaskStatusQueued}))

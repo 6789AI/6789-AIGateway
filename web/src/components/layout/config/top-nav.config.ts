@@ -1,3 +1,6 @@
+import { localNavigationTarget } from '@/hooks/sidebar-module-routes'
+import { ROLE } from '@/lib/roles'
+
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -31,6 +34,7 @@ export const comfyCanvasTopNavLink = {
 type BuildTopNavLinksOptions = {
   modules: HeaderNavModules
   docsLink?: string
+  role?: number
   isAuthed: boolean
   translate: (key: string) => string
 }
@@ -83,6 +87,8 @@ export function buildTopNavLinks(
 
     const href = item.href || builtin?.href
     if (!href || !isSafeHeaderNavHref(href)) return []
+    const requiredRole = localNavigationTarget(href)?.requiredRole
+    if (requiredRole && (options.role ?? ROLE.GUEST) < requiredRole) return []
     const title = item.label || (builtin && options.translate(builtin.title))
     if (!title) return []
 

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"github.com/QuantumNous/new-api/service"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -18,9 +19,9 @@ func TestShouldRetryAsyncImageCapabilityMismatch(t *testing.T) {
 		LocalError: true,
 	}
 
-	assert.True(t, shouldRetryTaskRelay(c, 1, taskErr, 1))
-	assert.False(t, shouldRetryTaskRelay(c, 1, taskErr, 0))
+	assert.True(t, decideTaskRetry(c, taskErr, 1).Action == "retry")
+	assert.False(t, decideTaskRetry(c, taskErr, 0).Action == "retry")
 
-	c.Set("specific_channel_id", 1)
-	assert.False(t, shouldRetryTaskRelay(c, 1, taskErr, 1))
+	service.GetChannelConstraints(c).AddPin(taskdto.ChannelPin{ChannelId: 1, Source: taskdto.PinSourceToken, Rank: taskdto.PinRankToken, RetryMode: taskdto.PinRetrySingleAttempt})
+	assert.False(t, decideTaskRetry(c, taskErr, 1).Action == "retry")
 }

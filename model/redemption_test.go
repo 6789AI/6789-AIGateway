@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strings"
 	"sync"
 	"testing"
 
@@ -148,6 +149,35 @@ func TestRedeemCreditsQuotaExactlyOnce(t *testing.T) {
 	assert.Equal(t, 500, user.Quota)
 }
 
+func TestRedeemRejectsWalletOverflow(t *testing.T) {
+	userId, key := setupRedeemFixture(t, 11)
+	require.NoError(t, DB.Model(&User{}).Where("id = ?", userId).Update("quota", common.MaxWalletQuota-10).Error)
+
+	_, err := Redeem(key, userId)
+	require.ErrorIs(t, err, ErrRedeemFailed)
+
+	var user User
+	require.NoError(t, DB.First(&user, "id = ?", userId).Error)
+	assert.Equal(t, common.MaxWalletQuota-10, user.Quota)
+
+	var redemption Redemption
+	require.NoError(t, DB.First(&redemption, "key = ?", key).Error)
+	assert.Equal(t, common.RedemptionCodeStatusEnabled, redemption.Status)
+}
+
+func TestRedemptionQuotaRejectsWalletOverflow(t *testing.T) {
+	setupRedeemFixture(t, 500)
+
+	redemption := &Redemption{
+		Name:        "overflow-redemption",
+		Key:         "10000000000000000000000000000002",
+		Status:      common.RedemptionCodeStatusEnabled,
+		Quota:       common.MaxWalletQuota + 1,
+		CreatedTime: common.GetTimestamp(),
+	}
+	require.Error(t, redemption.Insert())
+}
+
 // Exactly one of several concurrent redeems of the same code may win, and
 // quota must be credited exactly once.
 func TestRedeemConcurrentSingleSuccess(t *testing.T) {
@@ -157,7 +187,7 @@ func TestRedeemConcurrentSingleSuccess(t *testing.T) {
 	successes := make([]bool, goroutines)
 	var wg sync.WaitGroup
 	wg.Add(goroutines)
-	for i := 0; i < goroutines; i++ {
+	for i := range goroutines {
 		go func(idx int) {
 			defer wg.Done()
 			if _, err := Redeem(key, userId); err == nil {
@@ -258,6 +288,14 @@ func TestRedemptionBatchAllowsOneCodePerUser(t *testing.T) {
 	require.NoError(t, err)
 	_, err = Redeem(unrestrictedKeys[0], users[0].Id)
 	require.NoError(t, err)
+	require.NoError(t, DB.First(&firstUser, users[0].Id).Error)
+	assert.Equal(t, 750, firstUser.Quota)
+
+	// A missing batch can arrive padded to CHAR(32) from a legacy store.
+	missingBatch := Redemption{Key: common.GetUUID(), Quota: 250, OnePerUser: true, BatchID: strings.Repeat(" ", 32)}
+	require.NoError(t, DB.Create(&missingBatch).Error)
+	_, err = Redeem(missingBatch.Key, users[0].Id)
+	require.ErrorIs(t, err, ErrRedeemFailed)
 	require.NoError(t, DB.First(&firstUser, users[0].Id).Error)
 	assert.Equal(t, 750, firstUser.Quota)
 

@@ -1,3 +1,5 @@
+import type { QueryClient } from '@tanstack/react-query'
+
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,8 +18,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { getStatus } from '@/lib/api'
 import { normalizeNavColor } from '@/lib/navigation-colors'
+import { readCachedStatus, statusQueryOptions } from '@/lib/status-query'
 
 export type ModuleAccess = { enabled: boolean; requireAuth: boolean }
 
@@ -55,7 +57,7 @@ export type HeaderNavModules = {
   docs: boolean
   about: boolean
   links?: HeaderNavLinkConfig[]
-  [key: string]: boolean | ModuleAccess | HeaderNavLinkConfig[] | undefined
+  [key: string]: unknown
 }
 
 const DEFAULT_HEADER_NAV_MODULES: HeaderNavModules = {
@@ -123,13 +125,15 @@ export function parseHeaderNavLinks(raw: unknown): HeaderNavLinkConfig[] {
     if (label.length > 40 || (href && !isSafeHeaderNavHref(href))) continue
     if (!isBuiltin && (!label || !href)) continue
 
-    const color = normalizeNavColor(record.color)
+    const { color: rawColor, enabled, ...metadata } = record
+    const color = normalizeNavColor(rawColor)
     links.push({
+      ...metadata,
       key,
       label,
       href,
       ...(color ? { color } : {}),
-      ...(!isBuiltin ? { enabled: record.enabled !== false } : {}),
+      ...(!isBuiltin ? { enabled: enabled !== false } : {}),
     })
     seen.add(key)
   }
@@ -169,9 +173,10 @@ function parseAccess(raw: unknown, fallback: ModuleAccess): ModuleAccess {
       requireAuth: fallback.requireAuth,
     }
   }
-  if (raw && typeof raw === 'object') {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
     const r = raw as Record<string, unknown>
     return {
+      ...r,
       enabled: parseHeaderNavBoolean(r.enabled, fallback.enabled),
       requireAuth: parseHeaderNavBoolean(r.requireAuth, fallback.requireAuth),
     }
@@ -180,11 +185,11 @@ function parseAccess(raw: unknown, fallback: ModuleAccess): ModuleAccess {
 }
 
 function parseHeaderNavRecord(raw: unknown): Record<string, unknown> | null {
-  if (!raw || String(raw).trim() === '') return null
-  if (raw && typeof raw === 'object') return raw as Record<string, unknown>
-
   try {
-    return JSON.parse(String(raw)) as Record<string, unknown>
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null
   } catch {
     return null
   }
@@ -210,16 +215,11 @@ export function parseHeaderNavModules(raw: unknown): HeaderNavModules {
     }
 
     const fallback = result[key]
-    if (
-      typeof fallback === 'boolean' ||
-      typeof value === 'boolean' ||
-      typeof value === 'number' ||
-      typeof value === 'string'
-    ) {
-      result[key] = parseHeaderNavBoolean(
-        value,
-        typeof fallback === 'boolean' ? fallback : true
-      )
+    if (typeof fallback === 'boolean') {
+      result[key] = parseHeaderNavBoolean(value, fallback)
+    } else if (!Object.hasOwn(Object.prototype, key)) {
+      // Future settings are opaque to this version. Preserve their JSON types.
+      result[key] = value
     }
   })
 
@@ -232,26 +232,12 @@ export function parseHeaderNavModulesFromStatus(
   return parseHeaderNavModules(status?.HeaderNavModules)
 }
 
-function getCachedStatus(): Record<string, unknown> | null {
-  try {
-    if (typeof window === 'undefined') return null
-    const raw = window.localStorage.getItem('status')
-    return raw ? (JSON.parse(raw) as Record<string, unknown>) : null
-  } catch {
-    return null
-  }
-}
-
-function cacheStatus(status: Record<string, unknown> | null): void {
-  try {
-    if (typeof window !== 'undefined' && status) {
-      window.localStorage.setItem('status', JSON.stringify(status))
-    }
-  } catch {
-    /* empty */
-  }
-}
-
+/**
+ * Resolve one module's access flags from an already-loaded status payload.
+ *
+ * Falls back to the module's default when status is missing or does not carry
+ * a `HeaderNavModules` entry for it.
+ */
 export function getModuleAccessFromStatus(
   status: Record<string, unknown> | null,
   module: HeaderNavModule
@@ -259,27 +245,53 @@ export function getModuleAccessFromStatus(
   return parseHeaderNavModulesFromStatus(status)[module] ?? DEFAULTS[module]
 }
 
+/**
+ * Read module access synchronously from the persisted status snapshot.
+ *
+ * For render paths that cannot await, such as deciding whether to show a nav
+ * item. Never issues a request; use {@link getModuleAccessForGuard} when the
+ * caller can await.
+ */
 export function getModuleAccess(module: HeaderNavModule): ModuleAccess {
-  return getModuleAccessFromStatus(getCachedStatus(), module)
+  return getModuleAccessFromStatus(readCachedStatus(), module)
 }
 
-export async function getFreshModuleAccess(
+/**
+ * Resolve module access for a router `beforeLoad` guard.
+ *
+ * Reads through the shared `['status']` cache, so a guard on a fresh page load
+ * reuses the request already started during boot instead of issuing its own.
+ *
+ * Fresh entries resolve immediately. Stale or invalidated entries await a
+ * shared refresh before deciding navigation; a background refresh cannot undo
+ * a redirect already made by a guard. The backend still authorizes requests.
+ *
+ * On failure this fails closed, reporting the module as disabled and
+ * auth-required.
+ */
+export async function getModuleAccessForGuard(
+  queryClient: QueryClient,
   module: HeaderNavModule
 ): Promise<ModuleAccess> {
   try {
-    const status = (await getStatus()) as Record<string, unknown> | null
-    cacheStatus(status)
+    const status = await queryClient.fetchQuery(statusQueryOptions)
     return getModuleAccessFromStatus(status, module)
   } catch {
     return { enabled: false, requireAuth: true }
   }
 }
 
+/**
+ * Whether an admin sidebar entry is enabled by `SidebarModulesAdmin`.
+ *
+ * Fails open: an absent, blank, or unparsable configuration keeps every module
+ * visible, so a status read that has not landed yet cannot blank the sidebar.
+ */
 export function isSidebarModuleEnabled(
   section: string,
   module: string
 ): boolean {
-  const status = getCachedStatus()
+  const status = readCachedStatus()
   if (!status) return true
 
   const raw = status.SidebarModulesAdmin

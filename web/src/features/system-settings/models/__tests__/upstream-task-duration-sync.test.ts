@@ -16,127 +16,50 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import assert from 'node:assert/strict'
-import { describe, test } from 'node:test'
+import { describe, it, expect } from 'vitest'
 
 import {
-  applyResolutionSelection,
-  applyResolutionSelections,
-  getBillingCategory,
-  getPreferredSyncField,
-  getVisibleRatioTypesForSource,
-  type RatioDifferenceEntry,
-} from '../upstream-ratio-sync-helpers'
+  pricingOptions,
+  applyPriceSyncSelections,
+  pricingValuesByModel,
+} from '@/features/model-pricing/pricing'
 
-describe('task duration multiplier upstream sync', () => {
-  test('treats the setting as an adjunct to fixed pricing', () => {
-    assert.equal(
-      getBillingCategory('task_duration_multiplier', false),
-      'activity'
-    )
-  })
-
-  test('selecting the setting preserves an existing fixed-price resolution', () => {
-    const durationDifference: RatioDifferenceEntry = {
-      current: true,
-      upstreams: { upstream: false },
-      confidence: { upstream: true },
-    }
-    const resolutions = applyResolutionSelection(
-      { 'video-model': { model_price: 0.2 } },
-      {
-        'video-model': {
-          task_duration_multiplier: durationDifference,
-        },
-      },
-      {
-        model: 'video-model',
-        ratioType: 'task_duration_multiplier',
-        value: false,
-        sourceName: 'upstream',
-      }
-    )
-
-    assert.deepEqual(resolutions, {
-      'video-model': {
-        model_price: 0.2,
-        task_duration_multiplier: false,
-      },
+describe('upstream task duration policy', () => {
+  it('keeps a false duration multiplier and resolution prices on fixed base-price sync', () => {
+    const before = pricingOptions({
+      ModelPrice: '{"video":1}',
+      TaskDurationMultiplier: '{"video":false}',
+      VideoResolutionPrices: '{"video":{"720p":0}}',
+    })
+    const after = applyPriceSyncSelections(before, {
+      video: { model_price: 0.5 },
+    })
+    expect(pricingValuesByModel(after).get('video')).toEqual({
+      ModelPrice: 0.5,
+      'billing_setting.billing_mode': 'ratio',
+      'billing_setting.task_duration_multiplier': false,
+      'billing_setting.video_resolution_prices': { '720p': 0 },
     })
   })
-
-  test('keeps the setting independently selectable for scheduled fixed pricing', () => {
-    const sourceName = 'upstream'
-    const schedules = [
-      {
-        id: 'discount-hours',
-        type: 'absolute',
-        adjustment_type: 'discount',
-        discount_rate: 0.8,
-        start_at: 100,
-        end_at: 200,
-      },
-    ]
-    const differences = {
-      'video-model': {
-        billing_mode: {
-          current: null,
-          upstreams: { [sourceName]: 'scheduled_price' as const },
-          confidence: { [sourceName]: true },
-        },
-        model_price: {
-          current: 0.5,
-          upstreams: { [sourceName]: 0.2 },
-          confidence: { [sourceName]: true },
-        },
-        price_schedules: {
-          current: null,
-          upstreams: { [sourceName]: schedules },
-          confidence: { [sourceName]: true },
-        },
-        task_duration_multiplier: {
-          current: true,
-          upstreams: { [sourceName]: false },
-          confidence: { [sourceName]: true },
-        },
-      },
-    }
-
-    assert.equal(
-      getPreferredSyncField(
-        differences['video-model'],
-        'task_duration_multiplier',
-        sourceName
-      ),
-      'task_duration_multiplier'
+  it('applies an explicit false independently of a scheduled base price', () => {
+    const options = pricingOptions({
+      BillingMode: '{"video":"scheduled_price"}',
+      ModelPrice: '{"video":1}',
+      PriceSchedules:
+        '{"video":[{"id":"free","type":"absolute","price":0,"start_at":100,"end_at":200}]}',
+    })
+    const after = applyPriceSyncSelections(options, {
+      video: { task_duration_multiplier: false },
+    })
+    expect(after['billing_setting.task_duration_multiplier']).toBe(
+      '{"video":false}'
     )
-    assert.deepEqual(
-      getVisibleRatioTypesForSource(differences['video-model'], sourceName),
-      ['price_schedules', 'task_duration_multiplier']
+    expect(after.ModelPrice).toEqual(options.ModelPrice)
+    expect(after['billing_setting.billing_mode']).toEqual(
+      options['billing_setting.billing_mode']
     )
-    assert.deepEqual(
-      applyResolutionSelections({}, differences, [
-        {
-          model: 'video-model',
-          ratioType: 'price_schedules',
-          value: schedules,
-          sourceName,
-        },
-        {
-          model: 'video-model',
-          ratioType: 'task_duration_multiplier',
-          value: false,
-          sourceName,
-        },
-      ]),
-      {
-        'video-model': {
-          billing_mode: 'scheduled_price',
-          model_price: 0.2,
-          price_schedules: schedules,
-          task_duration_multiplier: false,
-        },
-      }
+    expect(after['billing_setting.price_schedules']).toEqual(
+      options['billing_setting.price_schedules']
     )
   })
 })

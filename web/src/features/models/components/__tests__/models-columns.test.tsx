@@ -17,16 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
 
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
-
-import { installTestDom } from '@/lib/__tests__/test-dom'
+import { test } from 'vitest'
 
 import type { Model, Vendor } from '../../types'
+import { ModelsProvider } from '../models-provider'
 
-installTestDom()
 const { renderToStaticMarkup } = await import('react-dom/server')
 const { flexRender, getCoreRowModel, useReactTable } =
   await import('@tanstack/react-table')
@@ -72,7 +70,9 @@ function MetadataCells(props: { model: Model; vendor: Vendor }) {
 function renderCells(row: Model, provider = vendor) {
   return renderToStaticMarkup(
     <I18nextProvider i18n={i18n}>
-      <MetadataCells model={row} vendor={provider} />
+      <ModelsProvider>
+        <MetadataCells model={row} vendor={provider} />
+      </ModelsProvider>
     </I18nextProvider>
   )
 }

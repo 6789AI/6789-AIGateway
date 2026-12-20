@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/mail"
 	"net/smtp"
 	"net/url"
 	"strconv"
@@ -361,12 +362,22 @@ func TestPublicEmailFailureReasonRemovesBTMailAndSMTPEndpoints(t *testing.T) {
 	BTMailAPIURL = "https://192.168.1.222:18343/mail_sys/send_mail_http.json"
 	SMTPServer = "192.168.1.222"
 	SMTPPort = 587
+	BTMailFrom = "redacted@example.com"
+	BTMailPassword = "ex!ample$$"
+	OptionMapRWMutex.RLock()
+	settings := btMailSettingsLocked()
+	OptionMapRWMutex.RUnlock()
 
 	tests := []struct {
 		name        string
 		internalErr error
 		want        string
 	}{
+		{
+			name:        "BT Mail credential rejection",
+			internalErr: fmt.Errorf("rejected %s %s %s", BTMailFrom, BTMailPassword, url.QueryEscape(BTMailPassword)),
+			want:        "rejected *** *** ***",
+		},
 		{
 			name: "BT Mail HTTP transport error",
 			internalErr: fmt.Errorf("宝塔邮局 API 请求失败: %w", &url.Error{
@@ -387,7 +398,7 @@ func TestPublicEmailFailureReasonRemovesBTMailAndSMTPEndpoints(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			publicErr := fmt.Errorf("发件失败：%s", publicEmailFailureReason(tt.internalErr))
+			publicErr := fmt.Errorf("发件失败：%s", settings.publicFailureReason(tt.internalErr))
 			assert.EqualError(t, publicErr, "发件失败："+tt.want)
 			assert.NotContains(t, publicErr.Error(), "192.168.1.222")
 			assert.NotContains(t, publicErr.Error(), "18343")
@@ -524,7 +535,7 @@ func TestSMTPPlainAuthRejectsRemotePlaintextConnection(t *testing.T) {
 	client, err := smtp.NewClient(conn, SMTPServer)
 	require.NoError(t, err)
 
-	err = client.Auth(getSMTPAuth())
+	err = client.Auth(AutoSMTPAuth(SMTPAccount, SMTPToken))
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unencrypted connection")
 
@@ -546,7 +557,7 @@ func TestNewSMTPClientHonorsExplicitStartTLSWhenPortIs465(t *testing.T) {
 	SMTPStartTLSEnabled = true
 	SMTPInsecureSkipVerify = true
 
-	client, err := newSMTPClient(fmt.Sprintf("%s:%d", server.host, server.port))
+	client, err := smtpSettingsSnapshot().newClient(fmt.Sprintf("%s:%d", server.host, server.port))
 	require.NoError(t, err)
 	defer client.Close()
 
@@ -569,7 +580,7 @@ func TestNewSMTPClientKeepsImplicitTLSForLegacyPort465(t *testing.T) {
 	SMTPStartTLSEnabled = false
 	SMTPInsecureSkipVerify = true
 
-	client, err := newSMTPClient(fmt.Sprintf("%s:%d", server.host, server.port))
+	client, err := smtpSettingsSnapshot().newClient(fmt.Sprintf("%s:%d", server.host, server.port))
 	require.NoError(t, err)
 	defer client.Close()
 }
@@ -619,12 +630,13 @@ func TestSendEmailSkipsAuthWhenCredentialsAreIncomplete(t *testing.T) {
 	SMTPInsecureSkipVerify = false
 	SMTPForceAuthLogin = false
 	SMTPAccount = "sender@example.com"
-	SMTPFrom = "sender@example.com"
+	SMTPFrom = ""
 	SMTPToken = ""
 	SystemName = "New API"
 
 	err := SendEmail("Verification", "receiver@example.com", "<p>123456</p>")
 	require.NoError(t, err)
+	require.Empty(t, SMTPFrom, "concurrent deliveries must not write the fallback sender to global settings")
 
 	select {
 	case command := <-server.authCommands:
@@ -635,6 +647,11 @@ func TestSendEmailSkipsAuthWhenCredentialsAreIncomplete(t *testing.T) {
 	select {
 	case message := <-server.messages:
 		require.Contains(t, message, "<p>123456</p>")
+		parsed, err := mail.ReadMessage(strings.NewReader(message))
+		require.NoError(t, err)
+		from, err := parsed.Header.AddressList("From")
+		require.NoError(t, err)
+		require.Equal(t, []*mail.Address{{Name: "New API", Address: "sender@example.com"}}, from)
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for SMTP DATA")
 	}

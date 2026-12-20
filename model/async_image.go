@@ -9,12 +9,40 @@ import (
 	"github.com/QuantumNous/new-api/setting/model_setting"
 )
 
+// TaskProtocolSettings projects an explicit plugin binding onto the legacy
+// image and video switches, without mutating the saved channel. A stale
+// switch on a channel converted to a plugin never changes its protocol.
+func (channel *Channel) TaskProtocolSettings() dto.ChannelOtherSettings {
+	settings := channel.GetOtherSettings()
+	if channel.Type != constant.ChannelTypeTaskPlugin {
+		return settings
+	}
+	settings.AsyncImageEnabled = false
+	settings.AsyncImageProvider = ""
+	settings.VideoProtocol = ""
+	switch channel.GetSetting().TaskPluginKey {
+	case constant.TaskPlatformFluxPort, constant.TaskPlatformTripo3D:
+		settings.AsyncImageProvider = dto.AsyncImageProviderFluxPort
+	case constant.TaskPlatformAsyncImageNewAPI:
+		settings.AsyncImageProvider = dto.AsyncImageProviderNewAPI
+	case "alibaba":
+		settings.AsyncImageProvider = dto.AsyncImageProviderAli
+	case constant.TaskPlatformFluxPortVideo:
+		settings.VideoProtocol = dto.VideoProtocolFluxPort
+	}
+	settings.AsyncImageEnabled = settings.AsyncImageProvider != ""
+	return settings
+}
+
 func ChannelSupportsAsyncImage(channel *Channel, modelName string) bool {
 	mapped := channelMappedTaskModel(channel, modelName)
 	if mapped == "" {
 		return false
 	}
-	return ChannelMetadataSupportsAsyncImage(channel.Type, channel.GetBaseURL(), channel.GetOtherSettings(), mapped)
+	if channel.Type == constant.ChannelTypeTaskPlugin && channel.GetSetting().TaskPluginKey == constant.TaskPlatformTripo3D {
+		return false
+	}
+	return ChannelMetadataSupportsAsyncImage(channel.Type, channel.GetBaseURL(), channel.TaskProtocolSettings(), mapped)
 }
 
 // Tripo3D shares FluxPort's channel setting but has its own native routes.
@@ -24,7 +52,10 @@ func ChannelSupportsTripo3D(channel *Channel, path, modelName string) bool {
 	if mapped == "" || !ChannelTypeSupportsImageGeneration(channel.Type) {
 		return false
 	}
-	settings := channel.GetOtherSettings()
+	if channel.Type == constant.ChannelTypeTaskPlugin && channel.GetSetting().TaskPluginKey != constant.TaskPlatformTripo3D {
+		return false
+	}
+	settings := channel.TaskProtocolSettings()
 	if !settings.AsyncImageEnabled || AsyncImageProvider(settings) != dto.AsyncImageProviderFluxPort {
 		return false
 	}
@@ -113,7 +144,7 @@ func ChannelTypeSupportsImageGeneration(channelType int) bool {
 		constant.ChannelTypeReplicate,
 		constant.ChannelTypeAdvancedCustom,
 		constant.ChannelTypeSub2API,
-		constant.ChannelTypeNewAPI:
+		constant.ChannelTypeNewAPI, constant.ChannelTypeTaskPlugin:
 		return true
 	default:
 		return false

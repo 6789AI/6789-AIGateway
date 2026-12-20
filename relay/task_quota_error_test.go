@@ -37,7 +37,7 @@ func TestTaskFetchHidesUpstreamQuotaDetails(t *testing.T) {
 		mode             int
 	}{
 		{"image", "/v1/images/generations/", constant.TaskActionImageGenerate, constant.TaskPlatformAsyncImageNewAPI, relayconstant.RelayModeImageFetch},
-		{"video", "/v1/videos/", constant.TaskActionGenerate, constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeOpenAI)), relayconstant.RelayModeVideoFetchByID},
+		{"video", "/v1/videos/", constant.TaskActionImageToVideo, constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeOpenAI)), relayconstant.RelayModeVideoFetchByID},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			require.NoError(t, db.Create(&model.Task{
