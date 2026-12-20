@@ -113,6 +113,11 @@ describe('model card promotions', () => {
     assert.ok(card)
     assert.equal(card.dataset.modelPromotion, 'discount')
     assert.ok(card.classList.contains('bg-promotion/10'))
+    assert.ok(
+      card.classList.contains('overflow-visible'),
+      'The discount badge must remain visible above the card border'
+    )
+    assert.ok(!card.classList.contains('overflow-hidden'))
     assert.equal(badge?.textContent, '20% off')
 
     await act(async () => rendered.root.unmount())
@@ -148,6 +153,7 @@ describe('model card promotions', () => {
     assert.ok(card)
     assert.equal(card.hasAttribute('data-model-promotion'), false)
     assert.ok(!card.classList.contains('bg-promotion/10'))
+    assert.ok(card.classList.contains('overflow-hidden'))
     assert.equal(
       rendered.container.querySelector('[data-model-promotion-badge]'),
       null

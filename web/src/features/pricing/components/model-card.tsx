@@ -306,7 +306,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
       className={cn(
         'hover:ring-foreground/20 relative h-full min-w-0 gap-3 transition-colors',
         promotionLabel &&
-          'border-promotion/60 bg-promotion/10 hover:bg-promotion/15'
+          'border-promotion/60 bg-promotion/10 hover:bg-promotion/15 overflow-visible'
       )}
     >
       {promotionLabel && (
