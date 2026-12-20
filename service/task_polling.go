@@ -200,7 +200,7 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 				continue
 			}
 			lookupID := upstreamID
-			if platform == constant.TaskPlatformTripo3D {
+			if platform.UsesPollSchedule() {
 				// Generation and mesh work IDs can overlap across endpoints or
 				// accounts. FetchTask still uses the original provider ID.
 				lookupID = task.TaskID
@@ -435,10 +435,10 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 	}
 	cacheGetChannel, err := model.CacheGetChannel(channelId)
 	if err != nil {
-		if platform == constant.TaskPlatformTripo3D {
+		if platform.UsesPollSchedule() {
 			// A cache miss or temporary database error says nothing about
 			// upstream completion. Retry later with the channel's proxy policy.
-			return fmt.Errorf("Tripo3D channel temporarily unavailable: %w", err)
+			return fmt.Errorf("%s channel temporarily unavailable: %w", platform, err)
 		}
 		reason := fmt.Sprintf("Failed to get channel info, channel ID: %d", channelId)
 		for _, upstreamID := range taskIds {
@@ -454,25 +454,29 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 	if adaptor == nil {
 		return fmt.Errorf("video adaptor not found")
 	}
+	channelOtherSettings := cacheGetChannel.GetOtherSettings()
 	info := &relaycommon.RelayInfo{}
 	info.ChannelMeta = &relaycommon.ChannelMeta{
 		ChannelType:          cacheGetChannel.Type,
 		ChannelId:            cacheGetChannel.Id,
 		ChannelBaseUrl:       cacheGetChannel.GetBaseURL(),
-		ChannelOtherSettings: cacheGetChannel.GetOtherSettings(),
+		ChannelOtherSettings: channelOtherSettings,
 	}
 	info.ApiKey = cacheGetChannel.Key
-	channelOtherSettings := cacheGetChannel.GetOtherSettings()
 	disablePollingSleep := channelOtherSettings.DisableTaskPollingSleep
 	for i, taskId := range taskIds {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		taskOtherSettings := channelOtherSettings
-		if task := taskM[taskId]; task != nil && task.PrivateData.PollingConfig != nil {
-			switch task.PrivateData.PollingConfig.VideoProtocol {
-			case dto.VideoProtocolOpenAI, dto.VideoProtocolVinted:
-				taskOtherSettings.VideoProtocol = task.PrivateData.PollingConfig.VideoProtocol
+		task := taskM[taskId]
+		if task != nil && task.Action != constant.TaskActionImageGenerate && platform != constant.TaskPlatformTripo3D {
+			if cfg := task.PrivateData.PollingConfig; cfg != nil && cfg.VideoProtocol != "" {
+				taskOtherSettings.VideoProtocol = cfg.VideoProtocol
+			}
+			if !model.IsSupportedVideoProtocol(taskOtherSettings.VideoProtocol) {
+				logger.LogError(ctx, fmt.Sprintf("Skipping task %s on channel #%d with unsupported video protocol", task.TaskID, channelId))
+				continue
 			}
 		}
 		info.ChannelOtherSettings = taskOtherSettings
@@ -494,10 +498,15 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 	return nil
 }
 
+const maxPollDelaySeconds = 7 * 24 * 60 * 60
+
 // Tripo3DPollDelay accepts both forms of HTTP Retry-After. The provider
 // recommends five seconds between polls and retains tasks for a week.
 func Tripo3DPollDelay(header string, now time.Time) int64 {
-	const maxSeconds = 7 * 24 * 60 * 60
+	return fluxPortRetryAfter(header, now)
+}
+
+func fluxPortRetryAfter(header string, now time.Time) int64 {
 	seconds, err := strconv.ParseInt(strings.TrimSpace(header), 10, 64)
 	if err != nil {
 		seconds = 0
@@ -505,10 +514,28 @@ func Tripo3DPollDelay(header string, now time.Time) int64 {
 			seconds = date.Unix() - now.Unix()
 		}
 	}
-	return min(max(seconds, 5), maxSeconds)
+	return min(max(seconds, 5), maxPollDelaySeconds)
 }
 
-func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *model.Channel, taskId string, taskM map[string]*model.Task) error {
+// NextTaskPollAt respects both forms of HTTP Retry-After and the longer
+// FluxPort video hint. Deadlines are stored as whole Unix seconds.
+func NextTaskPollAt(platform constant.TaskPlatform, header string, body []byte, now time.Time) int64 {
+	seconds := fluxPortRetryAfter(header, now)
+	if platform != constant.TaskPlatformFluxPortVideo {
+		return now.Unix() + seconds
+	}
+	var hint struct {
+		PollAfterMS int64 `json:"poll_after_ms"`
+	}
+	if len(body) > 0 && common.Unmarshal(body, &hint) == nil && hint.PollAfterMS > 0 {
+		millis := min(hint.PollAfterMS, int64(maxPollDelaySeconds*1000))
+		seconds = max(seconds, (millis+999)/1000)
+	}
+	// Do not truncate a fractional second and query earlier than allowed.
+	return now.Add(time.Second-time.Nanosecond).Unix() + seconds
+}
+
+func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *model.Channel, taskId string, taskM map[string]*model.Task) (pollErr error) {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -529,6 +556,21 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	if privateData.Key != "" {
 		key = privateData.Key
 	}
+	snap := task.Snapshot()
+	if task.Platform == constant.TaskPlatformFluxPortVideo {
+		// A transport error, malformed reply or mismatched ID must back off
+		// without replacing the last valid receipt or changing billing.
+		defer func() {
+			if pollErr != nil {
+				if task.NextPollAt == snap.NextPollAt {
+					task.NextPollAt = NextTaskPollAt(task.Platform, "", nil, time.Now())
+				}
+				if err := task.ReschedulePoll(snap); err != nil {
+					pollErr = errors.Join(pollErr, err)
+				}
+			}
+		}()
+	}
 	resp, err := adaptor.FetchTask(baseURL, key, map[string]any{
 		"task_id":        task.GetUpstreamTaskID(),
 		"action":         task.Action,
@@ -540,19 +582,22 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	defer resp.Body.Close()
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
+		if task.Platform == constant.TaskPlatformFluxPortVideo {
+			task.NextPollAt = NextTaskPollAt(task.Platform, resp.Header.Get("Retry-After"), nil, time.Now())
+		}
 		return fmt.Errorf("readAll failed for task %s: %w", taskId, err)
 	}
 
-	snap := task.Snapshot()
-	if task.Platform == constant.TaskPlatformTripo3D {
-		now := time.Now()
-		task.NextPollAt = now.Unix() + Tripo3DPollDelay(resp.Header.Get("Retry-After"), now)
+	if task.Platform.UsesPollSchedule() {
+		task.NextPollAt = NextTaskPollAt(task.Platform, resp.Header.Get("Retry-After"), responseBody, time.Now())
 		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 			// A failed lookup does not imply that generation itself failed.
-			if _, err := task.UpdateFromSnapshot(snap); err != nil {
-				return err
+			if task.Platform == constant.TaskPlatformTripo3D {
+				if _, err := task.UpdateFromSnapshot(snap); err != nil {
+					return err
+				}
 			}
-			return fmt.Errorf("Tripo3D query returned HTTP %d for task %s", resp.StatusCode, taskId)
+			return fmt.Errorf("%s query returned HTTP %d for task %s", task.Platform, resp.StatusCode, taskId)
 		}
 	} else {
 		logger.LogDebug(ctx, "updateVideoSingleTask response: %s", responseBody)
@@ -576,13 +621,13 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	} else if taskResult, err = adaptor.ParseTaskResult(responseBody); err != nil {
 		return fmt.Errorf("parseTaskResult failed for task %s: %w", taskId, err)
 	}
-	verifyID := task.Platform == constant.TaskPlatformFluxPort || (task.Platform == constant.TaskPlatformTripo3D && taskResult.TaskID != "")
+	verifyID := task.Platform.IsFluxPort() && (task.Platform == constant.TaskPlatformFluxPort || taskResult.TaskID != "")
 	if verifyID && taskResult.TaskID != task.GetUpstreamTaskID() {
 		return fmt.Errorf("FluxPort returned an unexpected task ID for task %s", task.TaskID)
 	}
 	MergeTaskBillingRatios(task, taskResult.BillingRatios)
 
-	if task.Platform == constant.TaskPlatformTripo3D {
+	if task.Platform.UsesPollSchedule() {
 		// Keep large numeric IDs intact instead of converting through float64.
 		task.Data = responseBody
 	} else {
@@ -650,7 +695,9 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		}
 		shouldSettle = true
 	case model.TaskStatusFailure:
-		logger.LogJson(ctx, fmt.Sprintf("Task %s failed", taskId), task)
+		if task.Platform != constant.TaskPlatformFluxPortVideo {
+			logger.LogJson(ctx, fmt.Sprintf("Task %s failed", taskId), task)
+		}
 		task.Status = model.TaskStatusFailure
 		task.Progress = taskcommon.ProgressComplete
 		if task.FinishTime == 0 {

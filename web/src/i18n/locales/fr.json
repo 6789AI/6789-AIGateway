@@ -5310,6 +5310,7 @@
     "Use exact model names such as gpt-4o, or regex rules prefixed with re: such as re:^gemini-.": "Utilisez des noms de modèle exacts comme gpt-4o, ou des règles regex préfixées par re: comme re:^gemini-.",
     "Use external tools to extend capabilities": "Utiliser des outils externes pour étendre les capacités",
     "Use https://api.ai-media.vip for midjourney-v8.2. For /v1/tripo3d/*, use https://api.uselg.top and a Tripo3D group key.": "Utilisez https://api.ai-media.vip pour midjourney-v8.2. Pour /v1/tripo3d/*, utilisez https://api.uselg.top et une clé du groupe Tripo3D.",
+    "Use https://api.ai-media.vip with a group key for {{model}}. Set per-second prices for 768p and 1080p and enable “{{setting}}”.": "Utilisez https://api.ai-media.vip avec une clé du groupe correspondant à {{model}}. Définissez les tarifs par seconde pour 768p et 1080p et activez « {{setting}} ».",
     "Use one available reset credit for this channel. The reset request is sent only after confirmation.": "Utilise un crédit de réinitialisation disponible pour ce canal. La demande n’est envoyée qu’après confirmation.",
     "Use one available reset credit to refresh the current Codex usage windows.": "Utilise un crédit de réinitialisation disponible pour actualiser les fenêtres d’utilisation Codex actuelles.",
     "Use our unified OpenAI-compatible endpoint in your applications": "Utilisez notre point de terminaison unifié compatible OpenAI dans vos applications",

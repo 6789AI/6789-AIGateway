@@ -997,15 +997,17 @@ func (channel *Channel) ValidateSettings() error {
 		}
 	}
 	videoProtocol := strings.ToLower(strings.TrimSpace(channelOtherSettings.VideoProtocol))
-	if videoProtocol != "" &&
-		videoProtocol != dto.VideoProtocolOpenAI &&
-		videoProtocol != dto.VideoProtocolVinted {
+	if !IsSupportedVideoProtocol(videoProtocol) {
 		return fmt.Errorf("invalid video_protocol: %s", channelOtherSettings.VideoProtocol)
 	}
-	if videoProtocol == dto.VideoProtocolVinted &&
-		channel.Type != constant.ChannelTypeOpenAI &&
-		channel.Type != constant.ChannelTypeSora {
-		return fmt.Errorf("video protocol %s is not supported for channel type %d", videoProtocol, channel.Type)
+	if videoProtocol == dto.VideoProtocolFluxPort {
+		if channel.Type != constant.ChannelTypeOpenAI && channel.Type != constant.ChannelTypeSora {
+			return fmt.Errorf("video protocol %s is not supported for channel type %d", videoProtocol, channel.Type)
+		}
+		endpoint, err := url.Parse(strings.TrimSpace(channel.GetBaseURL()))
+		if err != nil || !ValidFluxPortVideoEndpoint(endpoint) {
+			return fmt.Errorf("set the FluxPort video base URL to https://api.ai-media.vip or a trusted reverse proxy")
+		}
 	}
 	if channel.Type == constant.ChannelTypeAdvancedCustom {
 		if channelOtherSettings.AdvancedCustom == nil {
@@ -1025,23 +1027,29 @@ func (channel *Channel) ValidateSettings() error {
 	return nil
 }
 
-// IsVintedVideoChannel identifies the Vinted task protocol independently of a
-// database record ID. The hostname fallback keeps existing deployments working
-// until their channel is saved with an explicit video protocol.
-func IsVintedVideoChannel(channelType int, baseURL string, settings dto.ChannelOtherSettings) bool {
-	if channelType != constant.ChannelTypeOpenAI && channelType != constant.ChannelTypeSora {
-		return false
+// ValidFluxPortVideoEndpoint prevents sending a FluxPort credential to the
+// OpenAI/Sora default when the administrator leaves the base URL blank.
+func ValidFluxPortVideoEndpoint(u *url.URL) bool {
+	return u != nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" &&
+		!strings.EqualFold(strings.TrimRight(u.Hostname(), "."), "api.openai.com") &&
+		u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == ""
+}
+
+// IsFluxPortVideoChannel requires an explicit opt-in. Other providers and
+// legacy OpenAI video channels may use the same model name or base URL.
+func IsFluxPortVideoChannel(channelType int, settings dto.ChannelOtherSettings) bool {
+	return (channelType == constant.ChannelTypeOpenAI || channelType == constant.ChannelTypeSora) &&
+		strings.EqualFold(strings.TrimSpace(settings.VideoProtocol), dto.VideoProtocolFluxPort)
+}
+
+// IsSupportedVideoProtocol accepts an unset protocol for existing OpenAI-compatible
+// channels. An explicit unknown value must never fall back to another provider.
+func IsSupportedVideoProtocol(protocol string) bool {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "", dto.VideoProtocolOpenAI, dto.VideoProtocolFluxPort:
+		return true
 	}
-	protocol := strings.ToLower(strings.TrimSpace(settings.VideoProtocol))
-	if protocol != "" {
-		return protocol == dto.VideoProtocolVinted
-	}
-	parsed, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil {
-		return false
-	}
-	hostname := strings.ToLower(parsed.Hostname())
-	return hostname == "vinted.cam" || strings.HasSuffix(hostname, ".vinted.cam")
+	return false
 }
 
 func (channel *Channel) GetSetting() dto.ChannelSettings {

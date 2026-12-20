@@ -1,14 +1,13 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -16,19 +15,13 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/task/fluxport"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
 )
-
-type vintedSignedURLResponse struct {
-	URL     string `json:"url"`
-	Quality string `json:"quality"`
-}
-
-var errVintedOriginalNotReady = errors.New("Vinted original video is not ready")
 
 // videoProxyError returns a standardized OpenAI-style error response.
 func videoProxyError(c *gin.Context, status int, errType, message string) {
@@ -38,55 +31,6 @@ func videoProxyError(c *gin.Context, status int, errType, message string) {
 			"type":    errType,
 		},
 	})
-}
-
-func resolveVintedVideoURL(ctx context.Context, client *http.Client, baseURL, apiKey, upstreamTaskID string) (string, error) {
-	requestURL := fmt.Sprintf(
-		"%s/v1/videos/%s/signed_url",
-		strings.TrimRight(baseURL, "/"),
-		url.PathEscape(upstreamTaskID),
-	)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusConflict {
-		return "", fmt.Errorf("%w: signed URL endpoint returned status %d", errVintedOriginalNotReady, resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("signed URL endpoint returned status %d", resp.StatusCode)
-	}
-
-	var payload vintedSignedURLResponse
-	if err := common.DecodeJson(io.LimitReader(resp.Body, 1<<20), &payload); err != nil {
-		return "", fmt.Errorf("decode signed URL response: %w", err)
-	}
-	payload.URL = strings.TrimSpace(payload.URL)
-	if payload.URL == "" {
-		return "", fmt.Errorf("signed URL response is missing url")
-	}
-	// Current Vinted signed URLs do not promise a quality field. Still refuse
-	// an explicitly labelled preview from legacy deployments.
-	if quality := strings.TrimSpace(payload.Quality); quality != "" && quality != "original" {
-		return "", fmt.Errorf("%w: signed URL quality is %q", errVintedOriginalNotReady, payload.Quality)
-	}
-
-	base, err := url.Parse(strings.TrimRight(baseURL, "/") + "/")
-	if err != nil {
-		return "", fmt.Errorf("parse Vinted base URL: %w", err)
-	}
-	reference, err := url.Parse(payload.URL)
-	if err != nil {
-		return "", fmt.Errorf("parse signed video URL: %w", err)
-	}
-	return base.ResolveReference(reference).String(), nil
 }
 
 func isForwardableVideoResponseStatus(status int) bool {
@@ -126,9 +70,32 @@ func VideoProxy(c *gin.Context) {
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to query task")
 		return
 	}
-	if !exists || task == nil || task.Platform.IsFluxPort() {
+	isFluxPortVideo := task != nil && task.Platform == constant.TaskPlatformFluxPortVideo
+	if !exists || task == nil || (task.Platform.IsFluxPort() && !isFluxPortVideo) {
 		videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
 		return
+	}
+
+	if task.HasUnsupportedVideoProtocol() {
+		videoProxyError(c, http.StatusGone, "unsupported_video_protocol", "Video protocol is no longer supported")
+		return
+	}
+
+	if isFluxPortVideo {
+		c.Header("Cache-Control", "private, no-store")
+		available, expired, err := fluxport.VideoAssetStatus(task.Data)
+		switch {
+		case expired:
+			videoProxyError(c, http.StatusGone, "video_expired", "Video has expired")
+			return
+		case err != nil && task.Status == model.TaskStatusSuccess:
+			videoProxyError(c, http.StatusBadGateway, "server_error", "Invalid video asset status")
+			return
+		case task.Status != model.TaskStatusFailure && (!available || task.Status != model.TaskStatusSuccess):
+			c.Header("Retry-After", cmp.Or(fluxport.VideoRetryAfter(task), "5"))
+			videoProxyError(c, http.StatusConflict, "video_not_ready", "Video is not ready, retry the same task")
+			return
+		}
 	}
 
 	if task.Status != model.TaskStatusSuccess {
@@ -162,26 +129,18 @@ func VideoProxy(c *gin.Context) {
 		}
 	}
 
-	isVinted := model.IsVintedVideoChannel(channel.Type, baseURL, channel.GetOtherSettings())
 	requestHeaders := make(http.Header)
-	if isVinted {
-		apiKey := task.PrivateData.Key
-		if apiKey == "" {
-			apiKey = channel.Key
-		}
-		lookupCtx, cancelLookup := context.WithTimeout(c.Request.Context(), 30*time.Second)
-		videoURL, err = resolveVintedVideoURL(lookupCtx, client, baseURL, apiKey, task.GetUpstreamTaskID())
-		cancelLookup()
+	if isFluxPortVideo {
+		// A rotated multi-key channel must never replace the original task's credential or destination.
+		poll, err := fluxport.VideoPollingRequest(task.PrivateData.PollingConfig, task.PrivateData.UpstreamTaskID)
 		if err != nil {
-			logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to resolve Vinted video URL for task %s: %s", taskID, err.Error()))
-			if errors.Is(err, errVintedOriginalNotReady) {
-				c.Header("Retry-After", "5")
-				videoProxyError(c, http.StatusConflict, "video_not_ready", "Original video is not ready")
-				return
-			}
-			videoProxyError(c, http.StatusBadGateway, "server_error", "Failed to resolve video URL")
+			videoProxyError(c, http.StatusBadGateway, "server_error", "Invalid video task configuration")
 			return
 		}
+		poll.URL.Path += "/content"
+		videoURL = poll.URL.String()
+		requestHeaders.Set("Authorization", poll.Header.Get("Authorization"))
+		client = fluxPortVideoDownloadClient(client)
 	} else {
 		switch channel.Type {
 		case constant.ChannelTypeGemini:
@@ -206,6 +165,10 @@ func VideoProxy(c *gin.Context) {
 				return
 			}
 		case constant.ChannelTypeOpenAI, constant.ChannelTypeSora:
+			if !model.IsSupportedVideoProtocol(channel.GetOtherSettings().VideoProtocol) {
+				videoProxyError(c, http.StatusGone, "unsupported_video_protocol", "Video protocol is no longer supported")
+				return
+			}
 			videoURL = fmt.Sprintf("%s/v1/videos/%s/content", baseURL, task.GetUpstreamTaskID())
 			requestHeaders.Set("Authorization", "Bearer "+channel.Key)
 		default:
@@ -243,7 +206,7 @@ func VideoProxy(c *gin.Context) {
 	}
 
 	downloadTimeout := 60 * time.Second
-	if isVinted {
+	if isFluxPortVideo {
 		downloadTimeout = 10 * time.Minute
 	}
 	downloadCtx, cancelDownload := context.WithTimeout(c.Request.Context(), downloadTimeout)
@@ -274,23 +237,20 @@ func VideoProxy(c *gin.Context) {
 	}
 	defer resp.Body.Close()
 
+	if isFluxPortVideo && !prepareFluxPortVideoDownload(c, resp) {
+		return
+	}
 	if !isForwardableVideoResponseStatus(resp.StatusCode) {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Upstream returned status %d for %s", resp.StatusCode, relaycommon.SanitizeURLForLog(videoURL)))
 		videoProxyError(c, http.StatusBadGateway, "server_error",
 			fmt.Sprintf("Upstream service returned status %d", resp.StatusCode))
 		return
 	}
-	if isVinted && strings.EqualFold(strings.TrimSpace(resp.Header.Get("X-Video-Quality")), "preview") {
-		logger.LogError(c.Request.Context(), fmt.Sprintf("Vinted returned preview video content for task %s", taskID))
-		c.Header("Retry-After", "5")
-		videoProxyError(c, http.StatusConflict, "video_not_ready", "Original video is not ready")
-		return
-	}
-
-	copyVideoProxyHeaders(c.Writer.Header(), resp.Header)
-
-	if resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
-		c.Writer.Header().Set("Cache-Control", "public, max-age=86400")
+	if !isFluxPortVideo {
+		copyVideoProxyHeaders(c.Writer.Header(), resp.Header)
+		if resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+			c.Writer.Header().Set("Cache-Control", "public, max-age=86400")
+		}
 	}
 	c.Writer.WriteHeader(resp.StatusCode)
 	if c.Request.Method == http.MethodHead {

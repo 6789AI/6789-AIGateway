@@ -24,7 +24,8 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-func TestTripo3DTaskLifecycle(t *testing.T) {
+func setupFluxPortTaskDB(t *testing.T) {
+	t.Helper()
 	t.Setenv("SQL_DSN", "")
 	t.Setenv("LOG_SQL_DSN", "")
 	oldDB, oldLog, oldPath := model.DB, model.LOG_DB, common.SQLitePath
@@ -53,6 +54,11 @@ func TestTripo3DTaskLifecycle(t *testing.T) {
 	service.GetTaskAdaptorFunc = func(p constant.TaskPlatform) service.TaskPollingAdaptor { return relay.GetTaskAdaptor(p) }
 	constant.UpdateTask, constant.TaskQueryLimit = true, 10
 	common.QuotaPerUnit = 1000
+}
+
+func TestTripo3DTaskLifecycle(t *testing.T) {
+	setupFluxPortTaskDB(t)
+	db := model.DB
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"tripo3d-v3.1-20260211":0.40,"tripo3d-v3.0-20250812":0.30,"tripo3d-segment":0.25,"tripo3d-decimate":0.12,"tripo3d-image2decimate":0.15}`))
 	user := model.User{Username: "tripo-owner", Quota: 10000, Group: "default", Status: common.UserStatusEnabled}
 	user.SetSetting(dto.UserSetting{BillingPreference: "wallet_only"})

@@ -77,7 +77,7 @@ export const MAX_HTTP2_CONNECTION_SHARDS = 8
 export const ASYNC_IMAGE_PROTOCOLS = ['ali', 'new_api', 'fluxport'] as const
 export type AsyncImageProvider = (typeof ASYNC_IMAGE_PROTOCOLS)[number]
 
-export const VIDEO_PROTOCOLS = ['openai', 'vinted'] as const
+export const VIDEO_PROTOCOLS = ['openai', 'fluxport'] as const
 export type VideoProtocol = (typeof VIDEO_PROTOCOLS)[number]
 
 export const ASYNC_IMAGE_CHANNEL_TYPES = new Set([
@@ -93,22 +93,6 @@ export function supportsVideoProtocolConfiguration(
   channelType: number
 ): boolean {
   return channelType === 1 || channelType === 55
-}
-
-export function getDefaultVideoProtocol(
-  channelType: number,
-  baseUrl: string | undefined
-): VideoProtocol {
-  if (!supportsVideoProtocolConfiguration(channelType)) return 'openai'
-  try {
-    const hostname = new URL(baseUrl || '').hostname.toLowerCase()
-    if (hostname === 'vinted.cam' || hostname.endsWith('.vinted.cam')) {
-      return 'vinted'
-    }
-  } catch {
-    // Incomplete URLs use the OpenAI-compatible default while editing.
-  }
-  return 'openai'
 }
 
 export function getDefaultAsyncImageProvider(
@@ -342,6 +326,9 @@ export const channelFormSchema = z
     upstream_model_update_ignored_models: z.string().optional(),
   })
   .superRefine((data, ctx) => {
+    if (supportsVideoProtocolConfiguration(data.type) && !data.video_protocol) {
+      addRequiredIssue(ctx, 'video_protocol', 'Required')
+    }
     if (data.async_image_enabled === true) {
       if (!supportsAsyncImageConfiguration(data.type)) {
         addRequiredIssue(
@@ -359,7 +346,9 @@ export const channelFormSchema = z
       }
     }
     if (
-      [3, 8, 36, 45, CHANNEL_TYPE_NEW_API].includes(data.type) &&
+      ([3, 8, 36, 45, CHANNEL_TYPE_NEW_API].includes(data.type) ||
+        (supportsVideoProtocolConfiguration(data.type) &&
+          data.video_protocol === 'fluxport')) &&
       !data.base_url?.trim()
     ) {
       addRequiredIssue(
@@ -595,10 +584,7 @@ export function transformChannelToFormDefaults(
   let asyncImageEnabled = false
   let asyncImageProviderExplicit = false
   let asyncImageProvider: AsyncImageProvider | undefined
-  let videoProtocol: VideoProtocol = getDefaultVideoProtocol(
-    channel.type,
-    channel.base_url || undefined
-  )
+  let videoProtocol = CHANNEL_FORM_DEFAULT_VALUES.video_protocol
   let upstreamModelUpdateCheckEnabled = false
   let upstreamModelUpdateAutoSyncEnabled = false
   let upstreamModelUpdateIgnoredModels = ''
@@ -626,8 +612,14 @@ export function transformChannelToFormDefaults(
       if (isAsyncImageProvider(normalized)) asyncImageProvider = normalized
       // Never substitute a guessed protocol when editing an enabled channel.
       asyncImageProviderExplicit = asyncImageEnabled || Boolean(provider)
-      if (VIDEO_PROTOCOLS.includes(parsed.video_protocol)) {
-        videoProtocol = parsed.video_protocol
+      const savedVideoProtocol: unknown = parsed.video_protocol
+      const protocol =
+        typeof savedVideoProtocol === 'string'
+          ? savedVideoProtocol.trim().toLowerCase()
+          : savedVideoProtocol
+      if (protocol != null && protocol !== '') {
+        // Leave retired protocols unselected until the operator chooses a replacement.
+        videoProtocol = VIDEO_PROTOCOLS.find((value) => value === protocol)
       }
       upstreamModelUpdateCheckEnabled =
         parsed.upstream_model_update_check_enabled === true

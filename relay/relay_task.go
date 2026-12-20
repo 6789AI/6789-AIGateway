@@ -31,20 +31,18 @@ import (
 )
 
 type TaskSubmitResult struct {
-	UpstreamTaskID   string
-	TaskData         []byte
-	Platform         constant.TaskPlatform
-	Quota            int
-	ClientResponse   *TaskClientResponse
-	DeferredResponse *TaskClientResponse
-	PollingConfig    *model.TaskPollingConfig
+	UpstreamTaskID string
+	TaskData       []byte
+	Platform       constant.TaskPlatform
+	Quota          int
+	ClientResponse *TaskClientResponse
+	PollingConfig  *model.TaskPollingConfig
 	//PerCallPrice   types.PriceData
 }
 
 type TaskClientResponse struct {
 	StatusCode int
 	Header     http.Header
-	Body       []byte
 }
 
 // ResolveOriginTask 处理基于已有任务的提交（remix / continuation）：
@@ -81,6 +79,10 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 		return service.TaskErrorWrapperLocal(errors.New("task_origin_not_exist"), "task_not_exist", http.StatusBadRequest)
 	}
 
+	if originTask.HasUnsupportedVideoProtocol() {
+		return service.TaskErrorWrapperLocal(errors.New("video protocol is no longer supported"), "unsupported_video_protocol", http.StatusGone)
+	}
+
 	// 从原始任务推导模型名称
 	if info.OriginModelName == "" {
 		if originTask.Properties.OriginModelName != "" {
@@ -103,6 +105,9 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	}
 	if ch.Status != common.ChannelStatusEnabled {
 		return service.TaskErrorWrapperLocal(errors.New("the channel of the origin task is disabled"), "task_channel_disable", http.StatusBadRequest)
+	}
+	if info.Action == constant.TaskActionRemix && !model.IsSupportedVideoProtocol(ch.GetOtherSettings().VideoProtocol) {
+		return service.TaskErrorWrapperLocal(errors.New("unsupported video protocol"), "unsupported_video_protocol", http.StatusBadRequest)
 	}
 	info.LockedChannel = ch
 
@@ -165,6 +170,13 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// 1. 确定 platform → 创建适配器 → 验证请求
 	platform := constant.TaskPlatform(c.GetString("platform"))
 	isTripo := info.RelayMode == relayconstant.RelayModeTripo3DSubmit
+	if info.RelayMode == relayconstant.RelayModeVideoSubmit && !model.IsSupportedVideoProtocol(info.ChannelOtherSettings.VideoProtocol) {
+		return nil, service.TaskErrorWrapperLocal(errors.New("unsupported video protocol"), "unsupported_video_protocol", http.StatusBadRequest)
+	}
+	isFluxVideo := info.RelayMode == relayconstant.RelayModeVideoSubmit && model.IsFluxPortVideoChannel(info.ChannelType, info.ChannelOtherSettings)
+	if isFluxVideo {
+		platform = constant.TaskPlatformFluxPortVideo
+	}
 	if isTripo {
 		if !info.ChannelOtherSettings.AsyncImageEnabled || model.AsyncImageProvider(info.ChannelOtherSettings) != relaykitdto.AsyncImageProviderFluxPort {
 			return nil, service.TaskErrorWrapperLocal(errors.New("Tripo3D requires a FluxPort channel"), "tripo3d_not_supported", http.StatusBadRequest)
@@ -290,6 +302,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	if err != nil {
 		return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest)
 	}
+	if isFluxVideo && !priceData.UsePrice {
+		return nil, service.TaskErrorWrapperLocal(errors.New("configure a fixed video price for the FluxPort model"), "model_price_error", http.StatusBadRequest)
+	}
 	if isTripo && !priceData.UsePrice {
 		return nil, service.TaskErrorWrapperLocal(errors.New("configure a per-call price for the Tripo3D model"), "model_price_error", http.StatusBadRequest)
 	}
@@ -340,9 +355,12 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}
 
 	// 9. 发送请求
-	info.DiscardUnsentModal = false
+	info.DiscardUnsentSubmission = false
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
+		if isFluxVideo {
+			return nil, service.TaskErrorWrapper(errors.New("FluxPort video submission could not be confirmed. Contact support with your request ID before resubmitting."), "video_submission_uncertain", http.StatusBadGateway)
+		}
 		return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError)
 	}
 	if !platform.IsFluxPort() && resp != nil && (resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices) {
@@ -383,14 +401,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		}
 	}
 	var clientResponse *TaskClientResponse
-	var deferredResponse *TaskClientResponse
 	var pollingConfig *model.TaskPollingConfig
-	if len(info.TaskClientResponseBody) > 0 {
-		deferredResponse = &TaskClientResponse{
-			StatusCode: info.TaskClientResponseStatus,
-			Body:       info.TaskClientResponseBody,
-		}
-	}
 	if provider, ok := adaptor.(channel.TaskPollingConfigProvider); ok {
 		pollingConfig, err = provider.TaskPollingConfig(upstreamTaskID)
 		if err != nil {
@@ -407,19 +418,18 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		}
 	}
 
-	if isTripo {
+	if isTripo || isFluxVideo {
 		// Persist and reserve exactly once before returning the native receipt.
 		clientResponse = &TaskClientResponse{StatusCode: http.StatusAccepted}
 	}
 
 	return &TaskSubmitResult{
-		UpstreamTaskID:   upstreamTaskID,
-		TaskData:         taskData,
-		Platform:         platform,
-		Quota:            finalQuota,
-		ClientResponse:   clientResponse,
-		DeferredResponse: deferredResponse,
-		PollingConfig:    pollingConfig,
+		UpstreamTaskID: upstreamTaskID,
+		TaskData:       taskData,
+		Platform:       platform,
+		Quota:          finalQuota,
+		ClientResponse: clientResponse,
+		PollingConfig:  pollingConfig,
 	}, nil
 }
 
@@ -554,7 +564,7 @@ func sunoFetchRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *dto.Ta
 			return
 		}
 		for _, task := range taskModels {
-			if task.Platform == constant.TaskPlatformTripo3D {
+			if task.Platform == constant.TaskPlatformTripo3D || task.Platform == constant.TaskPlatformFluxPortVideo {
 				continue
 			}
 			tasks = append(tasks, TaskModel2Dto(task, false))
@@ -602,15 +612,28 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		taskResp = service.TaskErrorWrapper(err, "get_task_failed", http.StatusInternalServerError)
 		return
 	}
-	if !exist || originTask.Platform.IsFluxPort() {
+	if !exist || (originTask.Platform.IsFluxPort() && originTask.Platform != constant.TaskPlatformFluxPortVideo) {
 		taskResp = service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusBadRequest)
 		return
 	}
 
+	if originTask.HasUnsupportedVideoProtocol() {
+		return nil, service.TaskErrorWrapperLocal(errors.New("video protocol is no longer supported"), "unsupported_video_protocol", http.StatusGone)
+	}
+
 	isOpenAIVideoAPI := strings.HasPrefix(c.Request.RequestURI, "/v1/videos/")
 
-	// Gemini/Vertex 支持实时查询：用户 fetch 时直接从上游拉取最新状态
-	if realtimeResp := tryRealtimeFetch(c.Request.Context(), originTask, isOpenAIVideoAPI); len(realtimeResp) > 0 {
+	// FluxPort clients read the persisted snapshot. Gemini and Vertex
+	// retain their realtime lookup when supported.
+	if originTask.Platform == constant.TaskPlatformFluxPortVideo {
+		if originTask.PrivateData.TokenId != common.GetContextKeyInt(c, constant.ContextKeyTokenId) {
+			return nil, service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusNotFound)
+		}
+		c.Header("Cache-Control", "private, no-store")
+		if retry := fluxport.VideoRetryAfter(originTask); retry != "" {
+			c.Header("Retry-After", retry)
+		}
+	} else if realtimeResp := tryRealtimeFetch(c.Request.Context(), originTask, isOpenAIVideoAPI); len(realtimeResp) > 0 {
 		respBody = realtimeResp
 		return
 	}
@@ -830,6 +853,15 @@ func TaskModel2Dto(task *model.Task, isAdmin bool) *dto.TaskDto {
 		// The raw provider receipt contains private task IDs and asset paths.
 		result.Data, _ = (&fluxport.TaskAdaptor{}).ConvertToOpenAIImageTask(task)
 		result.ResultURL = ""
+	}
+	if !isAdmin && task.Platform == constant.TaskPlatformFluxPortVideo {
+		result.Data, _ = fluxport.VideoResponse(task)
+		result.ResultURL = ""
+		if task.Status == model.TaskStatusSuccess {
+			if ready, _, err := fluxport.VideoAssetStatus(task.Data); err == nil && ready {
+				result.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
+			}
+		}
 	}
 	if !isAdmin && task.Platform == constant.TaskPlatformTripo3D {
 		result.Data, _ = fluxport.Tripo3DResponse(task)

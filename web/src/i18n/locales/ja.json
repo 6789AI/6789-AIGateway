@@ -5310,6 +5310,7 @@
     "Use exact model names such as gpt-4o, or regex rules prefixed with re: such as re:^gemini-.": "gpt-4o のような完全一致のモデル名、または re:^gemini- のように re: で始まる正規表現ルールを使えます。",
     "Use external tools to extend capabilities": "外部ツールを利用して機能を拡張",
     "Use https://api.ai-media.vip for midjourney-v8.2. For /v1/tripo3d/*, use https://api.uselg.top and a Tripo3D group key.": "midjourney-v8.2 には https://api.ai-media.vip を使用します。/v1/tripo3d/* には https://api.uselg.top と Tripo3D グループのキーを使用してください。",
+    "Use https://api.ai-media.vip with a group key for {{model}}. Set per-second prices for 768p and 1080p and enable “{{setting}}”.": "https://api.ai-media.vip と {{model}} に対応するグループキーを使用してください。768p と 1080p それぞれの秒単価を設定し、「{{setting}}」を有効にしてください。",
     "Use one available reset credit for this channel. The reset request is sent only after confirmation.": "このチャンネルで利用可能なリセット回数を1回使用します。確認後にのみリセット要求を送信します。",
     "Use one available reset credit to refresh the current Codex usage windows.": "利用可能なリセット回数を1回使用して、現在の Codex 使用量ウィンドウを更新します。",
     "Use our unified OpenAI-compatible endpoint in your applications": "アプリケーションでOpenAI互換の統一エンドポイントを使用",

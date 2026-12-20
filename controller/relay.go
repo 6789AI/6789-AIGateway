@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relay"
+	"github.com/QuantumNous/new-api/relay/channel/task/fluxport"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -558,20 +559,37 @@ func prepareTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (bo
 	channelSettings, _ := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
 	isImage := relayInfo.RelayMode == relayconstant.RelayModeImageSubmit
 	isTripo := relayInfo.RelayMode == relayconstant.RelayModeTripo3DSubmit
+	const fluxVideoScope = "fluxport-video"
+	clientKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	channelType := common.GetContextKeyInt(c, constant.ContextKeyChannelType)
+	isFluxVideo := relayInfo.RelayMode == relayconstant.RelayModeVideoSubmit && model.IsFluxPortVideoChannel(channelType, channelSettings)
+	if !isFluxVideo && clientKey != "" && (c.Request.URL.Path == "/v1/videos" || c.Request.URL.Path == "/v1/video/generations") {
+		// The same model can be routed to a different protocol on a later
+		// request. Never let it repeat a previous FluxPort POST.
+		scope := model.TaskSubmissionScopeHash(relayInfo.UserId, relayInfo.TokenId, fluxVideoScope, clientKey)
+		if exists, err := model.HasTaskSubmission(scope); err != nil {
+			return false, service.TaskErrorWrapperLocal(err, "task_idempotency_failed", http.StatusServiceUnavailable)
+		} else if exists {
+			return false, service.TaskErrorWrapperLocal(errors.New("this key is bound to a FluxPort video submission, check the original task"), "idempotency_conflict", http.StatusConflict)
+		}
+	}
 	if isImage || isTripo {
 		if !channelSettings.AsyncImageEnabled || model.AsyncImageProvider(channelSettings) != dto.AsyncImageProviderFluxPort {
 			return false, nil
 		}
-	} else if !model.IsVintedVideoChannel(
-		common.GetContextKeyInt(c, constant.ContextKeyChannelType),
-		common.GetContextKeyString(c, constant.ContextKeyChannelBaseUrl),
-		channelSettings,
-	) {
+	} else if !isFluxVideo {
 		return false, nil
 	}
 
-	clientKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
 	scopePath := c.Request.URL.Path
+	if isFluxVideo {
+		// FluxPort video does not document upstream idempotency. Serialize
+		// both video entry points locally and never forward this header.
+		scopePath = fluxVideoScope
+		if clientKey == "" {
+			clientKey = uuid.NewString()
+		}
+	}
 	if isTripo {
 		// A single UUID identifies one operation, including its path. Keep the
 		// client UUID separate from the credential sent to FluxPort.
@@ -586,6 +604,9 @@ func prepareTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (bo
 	}
 	if len([]rune(clientKey)) > 200 {
 		return false, service.TaskErrorWrapperLocal(errors.New("Idempotency-Key must not exceed 200 characters"), "invalid_request", http.StatusBadRequest)
+	}
+	if isFluxVideo {
+		c.Header("Idempotency-Key", clientKey)
 	}
 	sourceKey := clientKey
 	if sourceKey == "" {
@@ -612,7 +633,7 @@ func prepareTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (bo
 	}
 	if isTripo {
 		relayInfo.UpstreamIdempotencyKey = uuid.NewSHA1(uuid.NameSpaceURL, []byte(scopeHash)).String()
-	} else {
+	} else if !isFluxVideo {
 		relayInfo.UpstreamIdempotencyKey = "newapi-" + scopeHash
 	}
 	if clientKey == "" && !modal {
@@ -666,6 +687,13 @@ func prepareTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (bo
 		if !exists || task == nil {
 			return false, service.TaskErrorWrapperLocal(errors.New("the idempotent task no longer exists"), "idempotent_task_gone", http.StatusGone)
 		}
+		if isFluxVideo {
+			if task.Platform != constant.TaskPlatformFluxPortVideo || task.PrivateData.TokenId != relayInfo.TokenId {
+				return false, service.TaskErrorWrapperLocal(errors.New("unexpected FluxPort video task"), "idempotency_conflict", http.StatusConflict)
+			}
+			writeFluxPortVideoResponse(c, task)
+			return true, nil
+		}
 		if isTripo {
 			if task.Platform != constant.TaskPlatformTripo3D || task.PrivateData.TokenId != relayInfo.TokenId {
 				return false, service.TaskErrorWrapperLocal(errors.New("unexpected Tripo3D task"), "idempotency_conflict", http.StatusConflict)
@@ -677,36 +705,23 @@ func prepareTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (bo
 			writeTripo3DResponse(c, task, http.StatusAccepted)
 			return true, nil
 		}
-		if isImage {
-			if task.Platform != constant.TaskPlatformFluxPort || task.Action != constant.TaskActionImageGenerate {
-				return false, service.TaskErrorWrapperLocal(errors.New("unexpected image task"), "idempotency_conflict", http.StatusConflict)
-			}
-			c.Header("Location", "/v1/images/generations/"+task.TaskID)
-			c.Header("Retry-After", "5")
-			image := dto.NewImageTaskResponse(task.TaskID)
-			image.CreatedAt = task.CreatedAt
-			image.Model = task.Properties.OriginModelName
-			switch task.Status {
-			case model.TaskStatusInProgress:
-				image.Status = dto.ImageTaskStatusInProgress
-			case model.TaskStatusSuccess:
-				image.Status = dto.ImageTaskStatusCompleted
-			case model.TaskStatusFailure:
-				image.Status = dto.ImageTaskStatusFailed
-			}
-			c.JSON(http.StatusAccepted, image)
-			return true, nil
+		if task.Platform != constant.TaskPlatformFluxPort || task.Action != constant.TaskActionImageGenerate {
+			return false, service.TaskErrorWrapperLocal(errors.New("unexpected image task"), "idempotency_conflict", http.StatusConflict)
 		}
-		status := "queued"
+		c.Header("Location", "/v1/images/generations/"+task.TaskID)
+		c.Header("Retry-After", "5")
+		image := dto.NewImageTaskResponse(task.TaskID)
+		image.CreatedAt = task.CreatedAt
+		image.Model = task.Properties.OriginModelName
 		switch task.Status {
 		case model.TaskStatusInProgress:
-			status = "running"
+			image.Status = dto.ImageTaskStatusInProgress
 		case model.TaskStatusSuccess:
-			status = "succeeded"
+			image.Status = dto.ImageTaskStatusCompleted
 		case model.TaskStatusFailure:
-			status = "failed"
+			image.Status = dto.ImageTaskStatusFailed
 		}
-		c.JSON(http.StatusAccepted, gin.H{"id": task.TaskID, "status": status, "idempotent": "1"})
+		c.JSON(http.StatusAccepted, image)
 		return true, nil
 	case model.TaskSubmissionOwner:
 	default:
@@ -715,7 +730,7 @@ func prepareTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (bo
 
 	// Reclaimed leases may already have reached FluxPort. Only a new
 	// reservation can safely be released after a local validation error.
-	relayInfo.DiscardUnsentModal = modal && reservation.TaskID == relayInfo.PublicTaskID
+	relayInfo.DiscardUnsentSubmission = (modal || isFluxVideo) && reservation.TaskID == relayInfo.PublicTaskID
 	relayInfo.PublicTaskID = reservation.TaskID
 	relayInfo.TaskSubmissionScope = scopeHash
 	relayInfo.TaskSubmissionLeaseToken = reservation.LeaseToken
@@ -725,30 +740,33 @@ func prepareTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (bo
 		}
 		return false, nil
 	}
+	if isFluxVideo {
+		// The previous POST may have succeeded even when its receipt was
+		// lost. A bound reservation must never authorize another POST.
+		return false, service.TaskErrorWrapperLocal(errors.New("previous video submission could not be confirmed, check with the provider before creating a new task"), "idempotency_uncertain", http.StatusConflict)
+	}
 	lockedChannel, err := model.GetChannelById(reservation.ChannelID, true)
 	if err != nil {
 		return false, service.TaskErrorWrapperLocal(err, "task_idempotency_channel_unavailable", http.StatusServiceUnavailable)
 	}
-	if isImage || isTripo {
-		if status, ok := lockedChannel.ChannelInfo.MultiKeyStatusList[reservation.ChannelKeyIndex]; ok && status != common.ChannelStatusEnabled {
-			return false, service.TaskErrorWrapperLocal(errors.New("original FluxPort credential is disabled"), "task_idempotency_channel_unavailable", http.StatusServiceUnavailable)
-		}
-		group := relayInfo.UsingGroup
-		if group == "auto" {
-			group = common.GetContextKeyString(c, constant.ContextKeyAutoGroup)
-		}
-		currentID := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
-		_, pinned := common.GetContextKey(c, constant.ContextKeyTokenSpecificChannelId)
-		supported := model.ChannelSupportsAsyncImage(lockedChannel, relayInfo.OriginModelName)
-		if isTripo {
-			supported = model.ChannelSupportsTripo3D(lockedChannel, c.Request.URL.Path, relayInfo.OriginModelName)
-		}
-		if lockedChannel.Status != common.ChannelStatusEnabled ||
-			model.AsyncImageProvider(lockedChannel.GetOtherSettings()) != dto.AsyncImageProviderFluxPort ||
-			!supported ||
-			(currentID != lockedChannel.Id && (pinned || !model.IsChannelEnabledForGroupModel(group, relayInfo.OriginModelName, lockedChannel.Id))) {
-			return false, service.TaskErrorWrapperLocal(errors.New("original FluxPort channel is unavailable"), "task_idempotency_channel_unavailable", http.StatusServiceUnavailable)
-		}
+	if status, ok := lockedChannel.ChannelInfo.MultiKeyStatusList[reservation.ChannelKeyIndex]; ok && status != common.ChannelStatusEnabled {
+		return false, service.TaskErrorWrapperLocal(errors.New("original FluxPort credential is disabled"), "task_idempotency_channel_unavailable", http.StatusServiceUnavailable)
+	}
+	group := relayInfo.UsingGroup
+	if group == "auto" {
+		group = common.GetContextKeyString(c, constant.ContextKeyAutoGroup)
+	}
+	currentID := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
+	_, pinned := common.GetContextKey(c, constant.ContextKeyTokenSpecificChannelId)
+	supported := model.ChannelSupportsAsyncImage(lockedChannel, relayInfo.OriginModelName)
+	if isTripo {
+		supported = model.ChannelSupportsTripo3D(lockedChannel, c.Request.URL.Path, relayInfo.OriginModelName)
+	}
+	if lockedChannel.Status != common.ChannelStatusEnabled ||
+		model.AsyncImageProvider(lockedChannel.GetOtherSettings()) != dto.AsyncImageProviderFluxPort ||
+		!supported ||
+		(currentID != lockedChannel.Id && (pinned || !model.IsChannelEnabledForGroupModel(group, relayInfo.OriginModelName, lockedChannel.Id))) {
+		return false, service.TaskErrorWrapperLocal(errors.New("original FluxPort channel is unavailable"), "task_idempotency_channel_unavailable", http.StatusServiceUnavailable)
 	}
 	if setupErr := middleware.SetupContextForSelectedChannel(c, lockedChannel, relayInfo.OriginModelName); setupErr != nil {
 		return false, service.TaskErrorWrapperLocal(setupErr.Err, "task_idempotency_channel_unavailable", http.StatusServiceUnavailable)
@@ -757,7 +775,7 @@ func prepareTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (bo
 	if err != nil {
 		return false, service.TaskErrorWrapperLocal(err, "task_idempotency_channel_unavailable", http.StatusServiceUnavailable)
 	}
-	if (isImage || isTripo) && reservation.ChannelFingerprint != imageChannelFingerprint(scopeHash, lockedChannel.GetBaseURL(), key) {
+	if reservation.ChannelFingerprint != imageChannelFingerprint(scopeHash, lockedChannel.GetBaseURL(), key) {
 		return false, service.TaskErrorWrapperLocal(errors.New("original FluxPort channel credentials changed"), "task_idempotency_channel_unavailable", http.StatusServiceUnavailable)
 	}
 	common.SetContextKey(c, constant.ContextKeyChannelKey, key)
@@ -795,7 +813,7 @@ func relayTask(c *gin.Context, relayMode int) {
 			service.RefundPromotionUse(c, relayInfo)
 			if !relayInfo.TaskSubmissionCompleted {
 				release := model.FailTaskSubmission
-				if relayInfo.DiscardUnsentModal {
+				if relayInfo.DiscardUnsentSubmission {
 					release = model.DiscardUnsentTaskSubmission
 				}
 				if failErr := release(relayInfo.TaskSubmissionScope, relayInfo.PublicTaskID, relayInfo.TaskSubmissionLeaseToken); failErr != nil {
@@ -853,8 +871,9 @@ func relayTask(c *gin.Context, relayMode int) {
 			}
 		}
 
-		if relayInfo.RelayMode == relayconstant.RelayModeImageSubmit && retryParam.GetRetry() > 0 &&
-			model.AsyncImageProvider(channel.GetOtherSettings()) == dto.AsyncImageProviderFluxPort {
+		if retryParam.GetRetry() > 0 &&
+			((relayInfo.RelayMode == relayconstant.RelayModeImageSubmit && model.AsyncImageProvider(channel.GetOtherSettings()) == dto.AsyncImageProviderFluxPort) ||
+				(relayInfo.RelayMode == relayconstant.RelayModeVideoSubmit && model.IsFluxPortVideoChannel(channel.Type, channel.GetOtherSettings()))) {
 			// Entering FluxPort here would bypass its initial reservation.
 			break
 		}
@@ -915,7 +934,9 @@ func relayTask(c *gin.Context, relayMode int) {
 
 		// A submission timeout can still mean that FluxPort accepted and
 		// charged the task. Never fail it over to another key or channel.
-		if relayInfo.RelayMode == relayconstant.RelayModeTripo3DSubmit || (relayInfo.RelayMode == relayconstant.RelayModeImageSubmit && relayInfo.UpstreamIdempotencyKey != "") {
+		if relayInfo.RelayMode == relayconstant.RelayModeTripo3DSubmit ||
+			(relayInfo.RelayMode == relayconstant.RelayModeImageSubmit && relayInfo.UpstreamIdempotencyKey != "") ||
+			(relayInfo.RelayMode == relayconstant.RelayModeVideoSubmit && model.IsFluxPortVideoChannel(relayInfo.ChannelType, relayInfo.ChannelOtherSettings)) {
 			break
 		}
 		if !shouldRetryTaskRelay(c, channel.Id, taskErr, common.RetryTimes-retryParam.GetRetry()) {
@@ -938,9 +959,9 @@ func relayTask(c *gin.Context, relayMode int) {
 			taskQuota = relayInfo.Billing.GetPreConsumedQuota()
 		}
 		task := model.InitTask(result.Platform, relayInfo)
-		if result.Platform == constant.TaskPlatformTripo3D {
+		if result.Platform.UsesPollSchedule() {
 			now := time.Now()
-			task.NextPollAt = now.Unix() + service.Tripo3DPollDelay(c.Writer.Header().Get("Retry-After"), now)
+			task.NextPollAt = service.NextTaskPollAt(result.Platform, c.Writer.Header().Get("Retry-After"), result.TaskData, now)
 		}
 		task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
 		task.PrivateData.PollingConfig = result.PollingConfig
@@ -987,6 +1008,10 @@ func relayTask(c *gin.Context, relayMode int) {
 			} else {
 				relayInfo.PriceData.Quota = taskQuota
 				service.LogTaskConsumption(c, relayInfo)
+				if task.Platform == constant.TaskPlatformFluxPortVideo {
+					writeFluxPortVideoResponse(c, task)
+					return
+				}
 				if task.Platform == constant.TaskPlatformTripo3D {
 					writeTripo3DResponse(c, task, result.ClientResponse.StatusCode)
 					return
@@ -1014,24 +1039,6 @@ func relayTask(c *gin.Context, relayMode int) {
 					c.Data(result.ClientResponse.StatusCode, "application/json", body)
 				}
 			}
-		} else if relayInfo.TaskSubmissionScope != "" {
-			if insertErr := persistAcceptedTask(task, relayInfo); insertErr != nil {
-				taskErr = service.TaskErrorWrapperLocal(insertErr, "insert_task_failed", http.StatusInternalServerError)
-			} else {
-				if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
-					common.SysError("settle task billing error: " + settleErr.Error())
-				}
-				service.LogTaskConsumption(c, relayInfo)
-			}
-		} else if result.DeferredResponse != nil {
-			if insertErr := persistAcceptedTask(task, relayInfo); insertErr != nil {
-				taskErr = service.TaskErrorWrapperLocal(insertErr, "insert_task_failed", http.StatusInternalServerError)
-			} else {
-				if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
-					common.SysError("settle task billing error: " + settleErr.Error())
-				}
-				service.LogTaskConsumption(c, relayInfo)
-			}
 		} else {
 			if settleErr := service.SettleBilling(c, relayInfo, result.Quota); settleErr != nil {
 				common.SysError("settle task billing error: " + settleErr.Error())
@@ -1042,18 +1049,21 @@ func relayTask(c *gin.Context, relayMode int) {
 			}
 		}
 	}
-	if taskErr == nil && result != nil && result.DeferredResponse != nil {
-		for name, values := range result.DeferredResponse.Header {
-			for _, value := range values {
-				c.Header(name, value)
-			}
-		}
-		c.Data(result.DeferredResponse.StatusCode, "application/json", result.DeferredResponse.Body)
-	}
-
 	if taskErr != nil {
 		respondTaskError(c, taskErr)
 	}
+}
+
+func writeFluxPortVideoResponse(c *gin.Context, task *model.Task) {
+	body, err := fluxport.VideoResponse(task)
+	if err != nil {
+		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to read FluxPort video task")
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Location", "/v1/videos/"+task.TaskID)
+	c.Header("Retry-After", fluxport.VideoRetryAfter(task))
+	c.Data(http.StatusAccepted, "application/json", body)
 }
 
 func persistAcceptedTask(task *model.Task, relayInfo *relaycommon.RelayInfo) error {

@@ -16,19 +16,21 @@ func SetVideoRouter(router *gin.Engine) {
 		videoProxyRouter.HEAD("/videos/:task_id/content", controller.VideoProxy)
 	}
 
+	videoQueries := router.Group("/v1", middleware.RouteTag("relay"), middleware.VideoTaskQueryAuth, middleware.Distribute())
+	videoQueries.GET("/videos/:task_id", controller.RelayTaskFetch)
+	videoQueries.GET("/video/generations/:task_id", controller.RelayTaskFetch)
+
 	videoV1Router := router.Group("/v1")
 	videoV1Router.Use(middleware.RouteTag("relay"))
 	videoV1Router.Use(middleware.TokenAuth(), middleware.Distribute())
 	{
 		videoV1Router.POST("/video/generations", controller.RelayTask)
-		videoV1Router.GET("/video/generations/:task_id", controller.RelayTaskFetch)
 		videoV1Router.POST("/videos/:video_id/remix", controller.RelayTask)
 	}
 	// openai compatible API video routes
 	// docs: https://platform.openai.com/docs/api-reference/videos/create
 	{
 		videoV1Router.POST("/videos", controller.RelayTask)
-		videoV1Router.GET("/videos/:task_id", controller.RelayTaskFetch)
 	}
 
 	klingV1Router := router.Group("/kling/v1")

@@ -2,7 +2,6 @@ package sora
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,10 +9,8 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -61,140 +58,21 @@ type responseTask struct {
 	Error              json.RawMessage `json:"error,omitempty"`
 }
 
-var vintedImageIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
-
-type vintedVideoRequest struct {
-	Prompt          string       `json:"prompt"`
-	Model           string       `json:"model,omitempty"`
-	Duration        *int         `json:"duration,omitempty"`
-	Seconds         *json.Number `json:"seconds,omitempty"`
-	Ratio           *string      `json:"ratio,omitempty"`
-	AspectRatio     *string      `json:"aspect_ratio,omitempty"`
-	Resolution      *string      `json:"resolution,omitempty"`
-	CameraMovement  *string      `json:"camera_movement,omitempty"`
-	ImageIDs        []string     `json:"image_ids,omitempty"`
-	Image           string       `json:"image,omitempty"`
-	Images          []string     `json:"images,omitempty"`
-	ImageRefs       []string     `json:"image_refs,omitempty"`
-	ImageURL        string       `json:"image_url,omitempty"`
-	ImageURLs       []string     `json:"image_urls,omitempty"`
-	ReferenceImages []string     `json:"reference_images,omitempty"`
-	InputMode       *string      `json:"input_mode,omitempty"`
-	Metadata        *struct {
-		Ratio      *string `json:"ratio,omitempty"`
-		Resolution *string `json:"resolution,omitempty"`
-	} `json:"metadata,omitempty"`
-}
-
-type vintedUpstreamRequest struct {
-	ModelID         string         `json:"model_id"`
-	CatalogRevision string         `json:"catalog_revision"`
-	InputMode       string         `json:"input_mode"`
-	Input           map[string]any `json:"input"`
-	Parameters      map[string]any `json:"parameters"`
-}
-
-type vintedAcceptedResponse struct {
-	ID         string `json:"id"`
-	Status     string `json:"status"`
-	Idempotent string `json:"idempotent,omitempty"`
-	Provider   string `json:"provider,omitempty"`
-}
-
-type vintedResponseTask struct {
-	ID          string `json:"id"`
-	Status      string `json:"status"`
-	File        string `json:"file"`
-	DownloadURL string `json:"download_url"`
-	Error       string `json:"error"`
-	HasFile     *bool  `json:"has_file"`
-}
-
 // ============================
 // Adaptor implementation
 // ============================
 
 type TaskAdaptor struct {
 	taskcommon.BaseBilling
-	ChannelType      int
-	apiKey           string
-	baseURL          string
-	isVinted         bool
-	vintedBody       []byte
-	vintedQuote      string
-	vintedResolution string
+	ChannelType int
+	apiKey      string
+	baseURL     string
 }
 
 func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
-	a.vintedBody, a.vintedQuote = nil, ""
-	a.vintedResolution = ""
 	a.ChannelType = info.ChannelType
 	a.baseURL = info.ChannelBaseUrl
 	a.apiKey = info.ApiKey
-	a.isVinted = model.IsVintedVideoChannel(info.ChannelType, info.ChannelBaseUrl, info.ChannelOtherSettings)
-}
-
-func collectVintedReferences(req vintedVideoRequest) ([]string, []string, error) {
-	imageIDs := make([]string, 0, len(req.ImageIDs))
-	seenIDs := make(map[string]struct{}, len(req.ImageIDs))
-	for _, imageID := range req.ImageIDs {
-		imageID = strings.TrimSpace(imageID)
-		if !vintedImageIDPattern.MatchString(imageID) {
-			return nil, nil, fmt.Errorf("image_ids contains an invalid value")
-		}
-		if _, exists := seenIDs[imageID]; exists {
-			continue
-		}
-		seenIDs[imageID] = struct{}{}
-		imageIDs = append(imageIDs, imageID)
-	}
-
-	for _, alias := range [][]string{req.Images, req.ImageRefs, req.ImageURLs, req.ReferenceImages} {
-		for _, imageURL := range alias {
-			if strings.TrimSpace(imageURL) == "" {
-				return nil, nil, fmt.Errorf("image URL lists must not contain empty values")
-			}
-		}
-	}
-	urlAliases := make([]string, 0, 2+len(req.Images)+len(req.ImageRefs)+len(req.ImageURLs))
-	if strings.TrimSpace(req.Image) != "" {
-		urlAliases = append(urlAliases, req.Image)
-	}
-	if strings.TrimSpace(req.ImageURL) != "" {
-		urlAliases = append(urlAliases, req.ImageURL)
-	}
-	urlAliases = append(urlAliases, req.Images...)
-	urlAliases = append(urlAliases, req.ImageRefs...)
-	urlAliases = append(urlAliases, req.ImageURLs...)
-	urlAliases = append(urlAliases, req.ReferenceImages...)
-	imageURLs := make([]string, 0, len(urlAliases))
-	seenURLs := make(map[string]struct{}, len(urlAliases))
-	for _, imageURL := range urlAliases {
-		imageURL = strings.TrimSpace(imageURL)
-		if imageURL == "" {
-			continue
-		}
-		if utf8.RuneCountInString(imageURL) > 2048 {
-			return nil, nil, fmt.Errorf("image URL must not exceed 2048 characters")
-		}
-		if _, exists := seenURLs[imageURL]; exists {
-			continue
-		}
-		seenURLs[imageURL] = struct{}{}
-		imageURLs = append(imageURLs, imageURL)
-	}
-	return imageIDs, imageURLs, nil
-}
-
-func validateVintedRequestShape(req vintedVideoRequest) error {
-	if strings.TrimSpace(req.Prompt) == "" {
-		return fmt.Errorf("prompt is required")
-	}
-	if req.Duration != nil && (*req.Duration < 1 || *req.Duration > relaycommon.MaxTaskDurationSeconds) {
-		return fmt.Errorf("duration must be between 1 and %d seconds", relaycommon.MaxTaskDurationSeconds)
-	}
-	_, _, err := collectVintedReferences(req)
-	return err
 }
 
 func validateRemixRequest(c *gin.Context) *dto.TaskError {
@@ -211,62 +89,10 @@ func validateRemixRequest(c *gin.Context) *dto.TaskError {
 }
 
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) (taskErr *dto.TaskError) {
-	if a.isVinted {
-		if info.Action == constant.TaskActionRemix {
-			return service.TaskErrorWrapperLocal(errors.New("Vinted video protocol does not support remix"), "invalid_request", http.StatusBadRequest)
-		}
-		var req vintedVideoRequest
-		if err := common.UnmarshalBodyReusable(c, &req); err != nil {
-			return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
-		}
-		if err := req.normalizeAliases(); err != nil {
-			return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
-		}
-		if err := validateVintedRequestShape(req); err != nil {
-			return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
-		}
-		if utf8.RuneCountInString(c.GetHeader("Idempotency-Key")) > 200 {
-			return service.TaskErrorWrapperLocal(fmt.Errorf("Idempotency-Key must not exceed 200 characters"), "invalid_request", http.StatusBadRequest)
-		}
-
-		imageIDs, imageURLs, err := collectVintedReferences(req)
-		if err != nil {
-			return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
-		}
-		duration := 5
-		if req.Duration != nil {
-			duration = *req.Duration
-		}
-		info.Action = constant.TaskActionTextGenerate
-		if len(imageIDs)+len(imageURLs) > 0 {
-			info.Action = constant.TaskActionGenerate
-		}
-		c.Set("task_request", relaycommon.TaskSubmitReq{
-			Prompt:   req.Prompt,
-			Model:    req.Model,
-			Images:   imageURLs,
-			Duration: duration,
-		})
-		return nil
-	}
 	if info.Action == constant.TaskActionRemix {
 		return validateRemixRequest(c)
 	}
 	return relaycommon.ValidateMultipartDirect(c, info)
-}
-
-func (a *TaskAdaptor) ValidateMappedTaskRequest(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
-	if !a.isVinted {
-		return nil
-	}
-	if err := a.prepareVintedRequest(c, info); err != nil {
-		var upstreamError *vintedAPIError
-		if errors.As(err, &upstreamError) {
-			return service.TaskErrorWrapperLocal(err, upstreamError.Code, upstreamError.StatusCode)
-		}
-		return service.TaskErrorWrapperLocal(err, "invalid_request", http.StatusBadRequest)
-	}
-	return nil
 }
 
 // EstimateBilling 根据用户请求的 seconds 和 size 计算 OtherRatios。
@@ -286,11 +112,7 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 		seconds = req.Duration
 	}
 	if seconds <= 0 {
-		if a.isVinted {
-			seconds = 5
-		} else {
-			seconds = 4
-		}
+		seconds = 4
 	}
 
 	size := req.Size
@@ -309,9 +131,6 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 }
 
 func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, error) {
-	if a.isVinted {
-		return fmt.Sprintf("%s/v1/videos", strings.TrimRight(a.baseURL, "/")), nil
-	}
 	if info.Action == constant.TaskActionRemix {
 		return fmt.Sprintf("%s/v1/videos/%s/remix", a.baseURL, info.OriginTaskID), nil
 	}
@@ -321,31 +140,6 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 // BuildRequestHeader sets required headers.
 func (a *TaskAdaptor) BuildRequestHeader(c *gin.Context, req *http.Request, info *relaycommon.RelayInfo) error {
 	req.Header.Set("Authorization", "Bearer "+a.apiKey)
-	if a.isVinted {
-		req.Header.Set("Content-Type", "application/json")
-		if a.vintedQuote == "" {
-			return fmt.Errorf("Vinted request has not been quoted")
-		}
-		req.Header.Set("Expected-Quote-Id", a.vintedQuote)
-		idempotencyKey := strings.TrimSpace(info.UpstreamIdempotencyKey)
-		if idempotencyKey == "" {
-			source := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
-			if source == "" {
-				source = strings.TrimSpace(info.RequestId)
-			}
-			if source == "" {
-				source = strings.TrimSpace(info.PublicTaskID)
-			}
-			if source != "" {
-				sum := sha256.Sum256([]byte(fmt.Sprintf("%d\x00%d\x00%s\x00%s", info.UserId, info.TokenId, c.Request.URL.Path, source)))
-				idempotencyKey = fmt.Sprintf("newapi-%x", sum)
-			}
-		}
-		if idempotencyKey != "" {
-			req.Header.Set("Idempotency-Key", idempotencyKey)
-		}
-		return nil
-	}
 	req.Header.Set("Content-Type", c.Request.Header.Get("Content-Type"))
 	return nil
 }
@@ -360,12 +154,6 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 		return nil, errors.Wrap(err, "read_body_bytes_failed")
 	}
 	contentType := c.GetHeader("Content-Type")
-	if a.isVinted {
-		if err := a.prepareVintedRequest(c, info); err != nil {
-			return nil, err
-		}
-		return bytes.NewReader(a.vintedBody), nil
-	}
 
 	if strings.HasPrefix(contentType, "application/json") {
 		var bodyMap map[string]interface{}
@@ -445,27 +233,6 @@ func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *rela
 		return
 	}
 	_ = resp.Body.Close()
-	if a.isVinted {
-		var dResp vintedAcceptedResponse
-		if err := common.Unmarshal(responseBody, &dResp); err != nil {
-			taskErr = service.TaskErrorWrapper(errors.Wrapf(err, "body: %s", responseBody), "unmarshal_response_body_failed", http.StatusInternalServerError)
-			return
-		}
-		if strings.TrimSpace(dResp.ID) == "" {
-			taskErr = service.TaskErrorWrapper(fmt.Errorf("task_id is empty"), "invalid_response", http.StatusInternalServerError)
-			return
-		}
-		upstreamID := dResp.ID
-		dResp.ID = info.PublicTaskID
-		clientBody, err := common.Marshal(dResp)
-		if err != nil {
-			taskErr = service.TaskErrorWrapper(err, "marshal_response_body_failed", http.StatusInternalServerError)
-			return
-		}
-		info.TaskClientResponseStatus = resp.StatusCode
-		info.TaskClientResponseBody = clientBody
-		return upstreamID, responseBody, nil
-	}
 
 	// Parse Sora response
 	var dResp responseTask
@@ -498,9 +265,6 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 	}
 
 	uri := fmt.Sprintf("%s/v1/videos/%s", baseUrl, taskID)
-	if a.isVinted {
-		uri = fmt.Sprintf("%s/v1/videos/%s", strings.TrimRight(baseUrl, "/"), url.PathEscape(taskID))
-	}
 	header := http.Header{}
 	if config, ok := body["polling_config"].(*model.TaskPollingConfig); ok && config != nil && config.URL != "" {
 		uri = config.URL
@@ -532,16 +296,12 @@ func (a *TaskAdaptor) TaskPollingConfig(upstreamTaskID string) (*model.TaskPolli
 	if strings.TrimSpace(upstreamTaskID) == "" {
 		return nil, errors.New("task_id is required")
 	}
-	protocol := relaykitdto.VideoProtocolOpenAI
-	if a.isVinted {
-		protocol = relaykitdto.VideoProtocolVinted
-	}
 	return &model.TaskPollingConfig{
 		URL: fmt.Sprintf("%s/v1/videos/%s", strings.TrimRight(a.baseURL, "/"), url.PathEscape(upstreamTaskID)),
 		Headers: map[string][]string{
 			"Authorization": {"Bearer " + a.apiKey},
 		},
-		VideoProtocol: protocol,
+		VideoProtocol: relaykitdto.VideoProtocolOpenAI,
 	}, nil
 }
 
@@ -554,37 +314,6 @@ func (a *TaskAdaptor) GetChannelName() string {
 }
 
 func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, error) {
-	if a.isVinted {
-		var resTask vintedResponseTask
-		if err := common.Unmarshal(respBody, &resTask); err != nil {
-			return nil, errors.Wrap(err, "unmarshal Vinted task result failed")
-		}
-		taskResult := relaycommon.TaskInfo{Code: 0}
-		switch resTask.Status {
-		case "queued":
-			taskResult.Status = model.TaskStatusQueued
-		case "running":
-			taskResult.Status = model.TaskStatusInProgress
-		case "succeeded":
-			if resTask.HasFile != nil && !*resTask.HasFile {
-				taskResult.Status = model.TaskStatusInProgress
-				break
-			}
-			taskResult.Status = model.TaskStatusSuccess
-			taskResult.RemoteUrl = strings.TrimSpace(resTask.File)
-			if taskResult.RemoteUrl == "" {
-				taskResult.RemoteUrl = strings.TrimSpace(resTask.DownloadURL)
-			}
-		case "failed":
-			taskResult.Status = model.TaskStatusFailure
-			taskResult.Reason = strings.TrimSpace(resTask.Error)
-			if taskResult.Reason == "" {
-				taskResult.Reason = "task failed"
-			}
-		}
-		return &taskResult, nil
-	}
-
 	resTask := responseTask{}
 	if err := common.Unmarshal(respBody, &resTask); err != nil {
 		return nil, errors.Wrap(err, "unmarshal task result failed")
@@ -652,24 +381,14 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(task *model.Task) ([]byte, error) {
 		var availability struct {
 			Status         string `json:"status"`
 			VideoAvailable *bool  `json:"video_available"`
-			HasFile        *bool  `json:"has_file"`
 		}
 		if common.Unmarshal(data, &availability) == nil {
-			pendingStatus := ""
-			if availability.Status == "pending_confirmation" {
-				pendingStatus = "processing"
-			}
-			if availability.Status == "completed" && availability.VideoAvailable != nil && !*availability.VideoAvailable {
-				pendingStatus = "processing"
-			}
-			if a.isVinted && availability.Status == "succeeded" && availability.HasFile != nil && !*availability.HasFile {
-				pendingStatus = "running"
-			}
-			if pendingStatus != "" {
-				data, err = sjson.SetBytes(data, "status", pendingStatus)
-			}
-			if err != nil {
-				return nil, errors.Wrap(err, "set pending video status failed")
+			waitingForVideo := availability.Status == "completed" && availability.VideoAvailable != nil && !*availability.VideoAvailable
+			if availability.Status == "pending_confirmation" || waitingForVideo {
+				data, err = sjson.SetBytes(data, "status", "processing")
+				if err != nil {
+					return nil, errors.Wrap(err, "set pending video status failed")
+				}
 			}
 		}
 	}

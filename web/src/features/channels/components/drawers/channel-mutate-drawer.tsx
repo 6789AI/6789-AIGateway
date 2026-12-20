@@ -169,7 +169,6 @@ import {
   getDefaultAsyncImageProvider,
   supportsAsyncImageConfiguration,
   supportsVideoProtocolConfiguration,
-  type VideoProtocol,
 } from '../../lib'
 import {
   collectInvalidStatusCodeEntries,
@@ -195,6 +194,7 @@ import {
   ChannelEditorLoadingState,
   ChannelModelsSection,
 } from './sections'
+import { VideoProtocolField } from './video-protocol-field'
 
 type ChannelMutateDrawerProps = {
   open: boolean
@@ -349,6 +349,8 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.thinking_to_content ||
     values.pass_through_body_enabled ||
     values.async_image_enabled ||
+    (supportsVideoProtocolConfiguration(values.type) &&
+      values.video_protocol !== 'openai') ||
     values.system_prompt_override ||
     (values.http_protocol && values.http_protocol !== 'auto') ||
     (values.http2_connection_shards != null &&
@@ -786,13 +788,8 @@ export function ChannelMutateDrawer({
     supportsAsyncImageConfiguration(currentType)
   const videoProtocolConfigurationVisible =
     supportsVideoProtocolConfiguration(currentType)
-  const videoProtocolItems = useMemo(
-    () => [
-      { value: 'openai', label: t('OpenAI Compatible') },
-      { value: 'vinted', label: 'Vinted' },
-    ],
-    [t]
-  )
+  const isFluxPortVideo =
+    videoProtocolConfigurationVisible && currentVideoProtocol === 'fluxport'
   const shouldPreviewUnsavedModels =
     !isEditing ||
     (currentType === CHANNEL_TYPE_ADVANCED_CUSTOM && canEditSensitive)
@@ -992,7 +989,8 @@ export function ChannelMutateDrawer({
   )
   const advancedHaveErrors =
     hasAdvancedSettingsErrors(formErrors) || Boolean(formErrors.advanced_custom)
-  const providerRequiresBaseUrl = [3, 8, 36, 45].includes(currentType)
+  const providerRequiresBaseUrl =
+    [3, 8, 36, 45].includes(currentType) || isFluxPortVideo
   const providerRequiresOther = [3, 18, 21, 39, 41, 49].includes(currentType)
   const identityComplete = Boolean(currentName?.trim() && currentType > 0)
   const credentialsComplete = Boolean(
@@ -1045,7 +1043,7 @@ export function ChannelMutateDrawer({
     currentThinkingToContent ||
     currentPassThroughBodyEnabled ||
     currentAsyncImageEnabled ||
-    currentVideoProtocol === 'vinted' ||
+    isFluxPortVideo ||
     currentDisableTaskPollingSleep ||
     currentProxy?.trim() ||
     currentSystemPrompt?.trim() ||
@@ -2833,20 +2831,29 @@ export function ChannelMutateDrawer({
                                 name='base_url'
                                 render={({ field }) => (
                                   <FormItem>
-                                    <FormLabel>{t('Base URL')}</FormLabel>
+                                    <FormLabel>
+                                      {isFluxPortVideo
+                                        ? t('API Base URL *')
+                                        : t('Base URL')}
+                                    </FormLabel>
                                     <FormControl>
                                       <Input
-                                        placeholder={t(
-                                          FIELD_PLACEHOLDERS.BASE_URL
-                                        )}
+                                        aria-required={isFluxPortVideo}
+                                        placeholder={
+                                          isFluxPortVideo
+                                            ? 'https://api.ai-media.vip'
+                                            : t(FIELD_PLACEHOLDERS.BASE_URL)
+                                        }
                                         {...field}
                                       />
                                     </FormControl>
-                                    <FormDescription>
-                                      {t(
-                                        'Custom API base URL. For official channels, New API has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.'
-                                      )}
-                                    </FormDescription>
+                                    {!isFluxPortVideo && (
+                                      <FormDescription>
+                                        {t(
+                                          'Custom API base URL. For official channels, New API has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.'
+                                        )}
+                                      </FormDescription>
+                                    )}
                                     <FormMessage />
                                   </FormItem>
                                 )}
@@ -4240,50 +4247,7 @@ export function ChannelMutateDrawer({
                               )}
 
                               {videoProtocolConfigurationVisible && (
-                                <FormField
-                                  control={form.control}
-                                  name='video_protocol'
-                                  render={({ field }) => (
-                                    <FormItem className='px-4 py-3'>
-                                      <FormLabel>
-                                        {t('Video protocol')}
-                                      </FormLabel>
-                                      <Select
-                                        items={videoProtocolItems}
-                                        value={field.value || 'openai'}
-                                        onValueChange={(value) =>
-                                          field.onChange(value as VideoProtocol)
-                                        }
-                                      >
-                                        <FormControl>
-                                          <SelectTrigger>
-                                            <SelectValue />
-                                          </SelectTrigger>
-                                        </FormControl>
-                                        <SelectContent
-                                          alignItemWithTrigger={false}
-                                        >
-                                          <SelectGroup>
-                                            {videoProtocolItems.map((item) => (
-                                              <SelectItem
-                                                key={item.value}
-                                                value={item.value}
-                                              >
-                                                {item.label}
-                                              </SelectItem>
-                                            ))}
-                                          </SelectGroup>
-                                        </SelectContent>
-                                      </Select>
-                                      <FormDescription>
-                                        {t(
-                                          'Choose the upstream video submission and polling protocol used by this channel'
-                                        )}
-                                      </FormDescription>
-                                      <FormMessage />
-                                    </FormItem>
-                                  )}
-                                />
+                                <VideoProtocolField />
                               )}
 
                               <FormField

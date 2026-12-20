@@ -85,7 +85,6 @@ func TestChannelValidateSettingsValidatesAsyncImageProvider(t *testing.T) {
 
 func TestChannelValidateSettingsValidatesVideoProtocol(t *testing.T) {
 	channel := &Channel{Type: constant.ChannelTypeSora}
-	channel.SetOtherSettings(dto.ChannelOtherSettings{VideoProtocol: dto.VideoProtocolVinted})
 	require.NoError(t, channel.ValidateSettings())
 	channel.SetOtherSettings(dto.ChannelOtherSettings{VideoProtocol: dto.VideoProtocolOpenAI})
 	require.NoError(t, channel.ValidateSettings())
@@ -94,40 +93,6 @@ func TestChannelValidateSettingsValidatesVideoProtocol(t *testing.T) {
 	err := channel.ValidateSettings()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "video_protocol")
-
-	channel.Type = constant.ChannelTypeAnthropic
-	channel.SetOtherSettings(dto.ChannelOtherSettings{VideoProtocol: dto.VideoProtocolVinted})
-	err = channel.ValidateSettings()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "channel type")
-}
-
-func TestIsVintedVideoChannelUsesSettingAndLegacyHostnameFallback(t *testing.T) {
-	assert.True(t, IsVintedVideoChannel(
-		constant.ChannelTypeSora,
-		"https://example.com",
-		dto.ChannelOtherSettings{VideoProtocol: dto.VideoProtocolVinted},
-	))
-	assert.True(t, IsVintedVideoChannel(
-		constant.ChannelTypeOpenAI,
-		"https://api.vinted.cam/base",
-		dto.ChannelOtherSettings{},
-	))
-	assert.False(t, IsVintedVideoChannel(
-		constant.ChannelTypeSora,
-		"https://vinted.cam",
-		dto.ChannelOtherSettings{VideoProtocol: dto.VideoProtocolOpenAI},
-	))
-	assert.False(t, IsVintedVideoChannel(
-		constant.ChannelTypeAnthropic,
-		"https://vinted.cam",
-		dto.ChannelOtherSettings{},
-	))
-	assert.False(t, IsVintedVideoChannel(
-		constant.ChannelTypeSora,
-		"https://not-vinted.example",
-		dto.ChannelOtherSettings{},
-	))
 }
 
 func TestGetKeyByIndexPreservesSingleKeyAndSelectsMultiKey(t *testing.T) {
@@ -200,4 +165,29 @@ func TestAdvancedCustomChannelRequiresModelListRouteOnlyWhenUpdateChecksEnabled(
 			assert.Contains(t, err.Error(), tt.wantErr)
 		})
 	}
+}
+
+func TestFluxPortVideoProtocolRequiresExplicitSelection(t *testing.T) {
+	settings := dto.ChannelOtherSettings{VideoProtocol: dto.VideoProtocolFluxPort}
+	for _, typ := range []int{constant.ChannelTypeOpenAI, constant.ChannelTypeSora} {
+		ch := Channel{Type: typ}
+		ch.SetOtherSettings(settings)
+		for _, baseURL := range []string{"", "https://api.openai.com/v1", "https://name:password@host"} {
+			ch.BaseURL = &baseURL
+			require.ErrorContains(t, ch.ValidateSettings(), "https://api.ai-media.vip")
+		}
+		baseURL := "https://api.ai-media.vip"
+		ch.BaseURL = &baseURL
+		require.NoError(t, ch.ValidateSettings())
+		assert.True(t, IsFluxPortVideoChannel(typ, ch.GetOtherSettings()))
+		for _, protocol := range []string{"", "unknown", dto.VideoProtocolOpenAI} {
+			assert.False(t, IsFluxPortVideoChannel(typ, dto.ChannelOtherSettings{
+				VideoProtocol: protocol, AsyncImageEnabled: true, AsyncImageProvider: dto.AsyncImageProviderFluxPort,
+			}))
+		}
+	}
+	ch := Channel{Type: constant.ChannelTypeMiniMax}
+	ch.SetOtherSettings(settings)
+	require.ErrorContains(t, ch.ValidateSettings(), "channel type")
+	assert.False(t, IsFluxPortVideoChannel(ch.Type, settings))
 }

@@ -40,7 +40,7 @@ func insertPricingEndpointChannel(t *testing.T, channelID int, channelType int, 
 		Status: common.ChannelStatusEnabled,
 		Name:   fmt.Sprintf("channel-%d", channelID),
 	}
-	if settings.AdvancedCustom != nil || settings.AsyncImageProvider != "" {
+	if settings.AdvancedCustom != nil || settings.AsyncImageProvider != "" || settings.VideoProtocol != "" {
 		channel.SetOtherSettings(settings)
 	}
 	require.NoError(t, DB.Create(channel).Error)
@@ -365,4 +365,28 @@ func TestCacheUpdateChannelSyncsAdvancedCustomConfig(t *testing.T) {
 	CacheUpdateChannel(channel)
 
 	assert.Nil(t, channel2advancedCustomConfig[401])
+}
+
+func TestPricingFluxPortVideoEndpointRequiresMappedH3(t *testing.T) {
+	for _, cache := range []bool{true, false} {
+		t.Run(fmt.Sprintf("cache=%t", cache), func(t *testing.T) {
+			resetPricingEndpointTestTables(t)
+			common.MemoryCacheEnabled = cache
+			insertPricingEndpointChannel(t, 215, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{VideoProtocol: dto.VideoProtocolFluxPort})
+			insertPricingEndpointChannel(t, 216, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{VideoProtocol: dto.VideoProtocolOpenAI})
+			for _, id := range []int{215, 216} {
+				require.NoError(t, DB.Model(&Channel{}).Where("id = ?", id).Update("model_mapping", `{"video-alias":"minimax-h3-满血","other-alias":"minimax-h3-满血"}`).Error)
+			}
+			insertPricingEndpointAbility(t, 215, constant.FluxPortH3Model)
+			insertPricingEndpointAbility(t, 215, "video-alias")
+			insertPricingEndpointAbility(t, 215, "gpt-4o")
+			insertPricingEndpointAbility(t, 216, "other-alias")
+			endpoints := pricingEndpointTypesByModel(t)
+			assert.Equal(t, common.EndpointInfo{Path: "/v1/videos", Method: "POST"}, GetSupportedEndpointMap()[string(constant.EndpointTypeOpenAIVideo)])
+			assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAIVideo}, endpoints[constant.FluxPortH3Model])
+			assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAIVideo}, endpoints["video-alias"])
+			assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, endpoints["gpt-4o"])
+			assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, endpoints["other-alias"])
+		})
+	}
 }

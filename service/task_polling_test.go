@@ -47,12 +47,12 @@ func (a *pollingSnapshotAdaptor) FetchTask(_ string, _ string, body map[string]a
 	a.pollingConfig, _ = body["polling_config"].(*model.TaskPollingConfig)
 	return &http.Response{
 		StatusCode: http.StatusOK,
-		Body:       io.NopCloser(bytes.NewBufferString(`{"id":"upstream_snapshot","status":"succeeded"}`)),
+		Body:       io.NopCloser(bytes.NewBufferString(`{"id":"upstream_snapshot","status":"completed"}`)),
 	}, nil
 }
 
 func (a *pollingSnapshotAdaptor) ParseTaskResult([]byte) (*relaycommon.TaskInfo, error) {
-	if a.videoProtocol != dto.VideoProtocolVinted {
+	if a.videoProtocol != dto.VideoProtocolOpenAI {
 		return &relaycommon.TaskInfo{}, nil
 	}
 	return &relaycommon.TaskInfo{Status: model.TaskStatusSuccess}, nil
@@ -302,7 +302,7 @@ func TestUpdateVideoTasksRestoresProtocolFromPollingSnapshot(t *testing.T) {
 		BaseURL: &baseURL,
 	}
 	channel.SetOtherSettings(dto.ChannelOtherSettings{
-		VideoProtocol:           dto.VideoProtocolOpenAI,
+		VideoProtocol:           dto.VideoProtocolFluxPort,
 		DisableTaskPollingSleep: true,
 	})
 	require.NoError(t, model.DB.Create(channel).Error)
@@ -312,7 +312,7 @@ func TestUpdateVideoTasksRestoresProtocolFromPollingSnapshot(t *testing.T) {
 	task.PrivateData.PollingConfig = &model.TaskPollingConfig{
 		URL:           "https://original.example.com/v1/videos/upstream_snapshot",
 		Headers:       map[string][]string{"Authorization": {"Bearer original-key"}},
-		VideoProtocol: dto.VideoProtocolVinted,
+		VideoProtocol: dto.VideoProtocolOpenAI,
 	}
 	require.NoError(t, model.DB.Save(task).Error)
 
@@ -328,7 +328,7 @@ func TestUpdateVideoTasksRestoresProtocolFromPollingSnapshot(t *testing.T) {
 	})
 
 	require.NoError(t, err)
-	assert.Equal(t, dto.VideoProtocolVinted, adaptor.videoProtocol)
+	assert.Equal(t, dto.VideoProtocolOpenAI, adaptor.videoProtocol)
 	require.NotNil(t, adaptor.pollingConfig)
 	assert.Equal(t, "https://original.example.com/v1/videos/upstream_snapshot", adaptor.pollingConfig.URL)
 }
@@ -640,4 +640,24 @@ func TestSweepTimedOutTasksHonorsRefundRolloutBoundary(t *testing.T) {
 	assert.Contains(t, reloadedModern.FailReason, "任务超时")
 	assert.Equal(t, initialQuota+modernTaskQuota, getUserQuota(t, userID))
 	assert.Equal(t, int64(1), countLogs(t))
+}
+
+func TestFluxPortPollDeadline(t *testing.T) {
+	now := time.Date(2026, 12, 11, 1, 2, 3, 0, time.UTC)
+	for _, tc := range []struct {
+		name         string
+		platform     constant.TaskPlatform
+		header, body string
+		seconds      int64
+	}{
+		{"minimum", constant.TaskPlatformFluxPortVideo, "1", `{"poll_after_ms":0}`, 5},
+		{"milliseconds round up", constant.TaskPlatformFluxPortVideo, "8", `{"poll_after_ms":8001}`, 9},
+		{"HTTP date takes precedence", constant.TaskPlatformFluxPortVideo, now.Add(20 * time.Second).Format(http.TimeFormat), `{"poll_after_ms":15000}`, 20},
+		{"avoid duration overflow", constant.TaskPlatformFluxPortVideo, "", `{"poll_after_ms":9223372036854775807}`, 7 * 24 * 60 * 60},
+		{"Tripo3D keeps header rule", constant.TaskPlatformTripo3D, "6", `{"poll_after_ms":15000}`, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, now.Unix()+tc.seconds, NextTaskPollAt(tc.platform, tc.header, []byte(tc.body), now))
+		})
+	}
 }

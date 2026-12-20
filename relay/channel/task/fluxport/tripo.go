@@ -159,15 +159,15 @@ func (a *TripoAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bo
 	// Once a billable submission starts, keep reading the receipt even if
 	// the caller disconnects. The client timeout also bounds body reads.
 	req = req.WithContext(context.WithoutCancel(req.Context()))
-	return sendTripoRequest(req, info.ChannelSetting, 2*time.Minute)
+	return sendFluxPortRequest(req, info.ChannelSetting, 2*time.Minute)
 }
 
 // DoTripoRequest leaves the upload deadline and cancellation with its caller.
 func DoTripoRequest(req *http.Request, settings dto.ChannelSettings) (*http.Response, error) {
-	return sendTripoRequest(req, settings, 0)
+	return sendFluxPortRequest(req, settings, 0)
 }
 
-func sendTripoRequest(req *http.Request, settings dto.ChannelSettings, timeout time.Duration) (*http.Response, error) {
+func sendFluxPortRequest(req *http.Request, settings dto.ChannelSettings, timeout time.Duration) (*http.Response, error) {
 	client, err := service.GetHttpClientWithProxySettings(settings.Proxy, settings)
 	if err != nil {
 		return nil, err
@@ -228,5 +228,5 @@ func (a *TripoAdaptor) FetchTask(_, _ string, body map[string]any, proxy string)
 		return nil, err
 	}
 	req.Header = http.Header(cfg.Headers).Clone()
-	return sendTripoRequest(req, dto.ChannelSettings{Proxy: proxy}, 30*time.Second)
+	return sendFluxPortRequest(req, dto.ChannelSettings{Proxy: proxy}, 30*time.Second)
 }

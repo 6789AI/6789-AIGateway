@@ -125,6 +125,13 @@ type TaskPollingConfig struct {
 	VideoProtocol string              `json:"video_protocol,omitempty"`
 }
 
+// HasUnsupportedVideoProtocol prevents dispatching a stored task through a
+// different protocol after its original adapter has been removed.
+func (t *Task) HasUnsupportedVideoProtocol() bool {
+	cfg := t.PrivateData.PollingConfig
+	return cfg != nil && !IsSupportedVideoProtocol(cfg.VideoProtocol)
+}
+
 const TaskBillingContextVersion = 1
 
 // TaskBillingContext 记录任务提交时的计费参数，以便轮询阶段可以重新计算额度。
@@ -508,12 +515,19 @@ func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
 	return t.UpdateFromSnapshot(taskSnapshot{Status: fromStatus, NextPollAt: t.NextPollAt})
 }
 
-// UpdateFromSnapshot also checks the Tripo3D poll schedule. Claiming a replay
+// ReschedulePoll preserves the previous result on a transient query error.
+// A concurrent poll that already advanced this task always wins.
+func (t *Task) ReschedulePoll(from taskSnapshot) error {
+	return DB.Model(t).Where("status = ? AND next_poll_at = ?", from.Status, from.NextPollAt).
+		UpdateColumn("next_poll_at", t.NextPollAt).Error
+}
+
+// UpdateFromSnapshot also checks provider-specific poll schedules. Claiming a replay
 // changes the receipt without changing status, so a poll that started before
 // the claim must not restore the consumed retry instruction or trigger billing.
 func (t *Task) UpdateFromSnapshot(from taskSnapshot) (bool, error) {
 	query := DB.Model(t).Where("status = ?", from.Status)
-	if t.Platform == constant.TaskPlatformTripo3D {
+	if t.Platform.UsesPollSchedule() {
 		query = query.Where("next_poll_at = ?", from.NextPollAt)
 		// A replay can complete in the same second as its claim. Never reuse
 		// an older deadline, even when the provider shortens Retry-After.

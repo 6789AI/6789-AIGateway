@@ -956,14 +956,40 @@
       "post": {
         "summary": "创建视频 ",
         "deprecated": false,
-        "description": "OpenAI 兼容的视频生成接口。\n\n参考文档: https://platform.openai.com/docs/api-reference/videos/create\n",
+        "description": "OpenAI 兼容的视频生成接口。选择 FluxPort 视频协议时使用 application/json，模型名或映射后的名称须为 minimax-h3-满血，不能使用 multipart。\n\n参考文档: https://platform.openai.com/docs/api-reference/videos/create\n",
         "operationId": "createVideo",
         "tags": [
           "视频生成/Sora兼容格式"
         ],
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "FluxPort 视频可指定请求标识，使用相同令牌和原始请求重试时复用已受理任务。创建结果不明时请先核对原任务。",
+            "schema": { "type": "string", "maxLength": 200 }
+          }
+        ],
         "requestBody": {
           "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  { "$ref": "#/components/schemas/FluxPortH3VideoRequest" },
+                  { "$ref": "#/components/schemas/VideoRequest" }
+                ]
+              },
+              "examples": {
+                "FluxPort H3": {
+                  "value": {
+                    "model": "minimax-h3-满血",
+                    "prompt": "镜头缓缓推向夕阳下的海面",
+                    "seconds": 3,
+                    "resolution": "768p",
+                    "aspect_ratio": "9:16"
+                  }
+                }
+              }
+            },
             "multipart/form-data": {
               "schema": {
                 "type": "object",
@@ -1076,6 +1102,22 @@
             },
             "headers": {}
           },
+          "202": {
+            "description": "FluxPort 视频任务已受理。通过 Location 查询进度。",
+            "headers": {
+              "Location": { "schema": { "type": "string" } },
+              "Idempotency-Key": { "schema": { "type": "string" } },
+              "Retry-After": { "schema": { "type": "integer" } }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/FluxPortVideoTask" }
+              }
+            }
+          },
+          "409": {
+            "description": "幂等标识冲突、仍在提交或上次提交结果不明。请核对原任务，避免重复付费。"
+          },
           "400": {
             "description": "请求参数错误",
             "content": {
@@ -1099,7 +1141,7 @@
       "get": {
         "summary": "获取视频任务状态 ",
         "deprecated": false,
-        "description": "OpenAI 兼容的视频任务状态查询接口。\n\n返回视频任务的详细状态信息。\n",
+        "description": "OpenAI 兼容的视频任务状态查询接口。\n\nFluxPort 视频读取网关的任务快照。仅在 completed 且 video_available 为 true 时下载。\n",
         "operationId": "getVideo",
         "tags": [
           "视频生成/Sora兼容格式"
@@ -1122,38 +1164,43 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "string"
-                    },
-                    "object": {
-                      "type": "string"
-                    },
-                    "model": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "string"
-                    },
-                    "progress": {
-                      "type": "integer"
-                    },
-                    "created_at": {
-                      "type": "integer"
-                    },
-                    "seconds": {
-                      "type": "string"
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/FluxPortVideoTask" },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "object": {
+                          "type": "string"
+                        },
+                        "model": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "progress": {
+                          "type": "integer"
+                        },
+                        "created_at": {
+                          "type": "integer"
+                        },
+                        "seconds": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "object",
+                        "model",
+                        "status",
+                        "progress",
+                        "created_at",
+                        "seconds"
+                      ]
                     }
-                  },
-                  "required": [
-                    "id",
-                    "object",
-                    "model",
-                    "status",
-                    "progress",
-                    "created_at",
-                    "seconds"
                   ]
                 },
                 "example": {
@@ -4852,6 +4899,51 @@
             }
           }
         ]
+      },
+      "FluxPortH3VideoRequest": {
+        "type": "object",
+        "description": "仅限 FluxPort 视频协议。768p 支持 3 到 15 秒或 30 秒，1080p 支持 3 到 15 秒。",
+        "required": ["model", "prompt", "seconds", "resolution", "aspect_ratio"],
+        "additionalProperties": false,
+        "properties": {
+          "model": { "type": "string", "example": "minimax-h3-满血" },
+          "prompt": { "type": "string", "minLength": 1 },
+          "seconds": { "type": "integer" },
+          "resolution": { "type": "string", "enum": ["768p", "1080p"] },
+          "aspect_ratio": { "type": "string", "enum": ["6:9", "9:16", "1:1", "21:9"] },
+          "reference_images": {
+            "type": "array",
+            "description": "按提示词引用顺序提供公网图片直链",
+            "maxItems": 9,
+            "items": { "type": "string", "format": "uri", "pattern": "^https?://" }
+          },
+          "reference_audios": {
+            "type": "array",
+            "description": "公网音频直链，每段最长 15 秒，时长由上游检查",
+            "maxItems": 3,
+            "items": { "type": "string", "format": "uri", "pattern": "^https?://" }
+          }
+        },
+        "oneOf": [
+          { "properties": { "seconds": { "type": "integer", "minimum": 3, "maximum": 15 } } },
+          { "properties": { "seconds": { "type": "integer", "enum": [30] }, "resolution": { "type": "string", "enum": ["768p"] } } }
+        ]
+      },
+      "FluxPortVideoTask": {
+        "type": "object",
+        "required": ["id", "model", "status", "video_available"],
+        "properties": {
+          "id": { "type": "string", "description": "公开任务 ID" },
+          "model": { "type": "string" },
+          "status": { "type": "string", "enum": ["queued", "in_progress", "paused", "pending_confirmation", "completed", "failed", "canceled"] },
+          "poll_after_ms": { "type": "integer", "format": "int64" },
+          "video_available": { "type": "boolean" },
+          "video_expired": { "type": "boolean" },
+          "video_expires_at": { "oneOf": [{ "type": "integer" }, { "type": "string" }] },
+          "asset_state": { "type": "string" },
+          "video_unavailable_reason": { "type": "string" },
+          "error": { "$ref": "#/components/schemas/OpenAIVideoError" }
+        }
       },
       "VideoRequest": {
         "type": "object",

@@ -5310,6 +5310,7 @@
     "Use exact model names such as gpt-4o, or regex rules prefixed with re: such as re:^gemini-.": "Dùng tên model chính xác như gpt-4o, hoặc quy tắc regex có tiền tố re: như re:^gemini-.",
     "Use external tools to extend capabilities": "Sử dụng công cụ ngoài để mở rộng khả năng",
     "Use https://api.ai-media.vip for midjourney-v8.2. For /v1/tripo3d/*, use https://api.uselg.top and a Tripo3D group key.": "Dùng https://api.ai-media.vip cho midjourney-v8.2. Với /v1/tripo3d/*, hãy dùng https://api.uselg.top và khóa của nhóm Tripo3D.",
+    "Use https://api.ai-media.vip with a group key for {{model}}. Set per-second prices for 768p and 1080p and enable “{{setting}}”.": "Dùng https://api.ai-media.vip và khóa nhóm dành cho {{model}}. Đặt đơn giá mỗi giây cho từng độ phân giải 768p và 1080p rồi bật “{{setting}}”.",
     "Use one available reset credit for this channel. The reset request is sent only after confirmation.": "Sử dụng một lượt đặt lại khả dụng cho kênh này. Yêu cầu chỉ được gửi sau khi xác nhận.",
     "Use one available reset credit to refresh the current Codex usage windows.": "Sử dụng một lượt đặt lại khả dụng để làm mới các cửa sổ mức dùng Codex hiện tại.",
     "Use our unified OpenAI-compatible endpoint in your applications": "Sử dụng endpoint thống nhất tương thích OpenAI trong ứng dụng của bạn",

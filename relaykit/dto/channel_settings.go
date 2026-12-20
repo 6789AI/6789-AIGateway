@@ -69,7 +69,7 @@ type ChannelOtherSettings struct {
 	AzureResponsesVersion                 string                `json:"azure_responses_version,omitempty"`
 	AsyncImageEnabled                     bool                  `json:"async_image_enabled,omitempty"`
 	AsyncImageProvider                    string                `json:"async_image_provider,omitempty"` // "ali", "new_api", or "fluxport"
-	VideoProtocol                         string                `json:"video_protocol,omitempty"`       // "openai" or "vinted"
+	VideoProtocol                         string                `json:"video_protocol,omitempty"`       // "openai" or "fluxport"
 	VertexKeyType                         VertexKeyType         `json:"vertex_key_type,omitempty"`      // "json" or "api_key"
 	OpenRouterEnterprise                  *bool                 `json:"openrouter_enterprise,omitempty"`
 	ClaudeBetaQuery                       bool                  `json:"claude_beta_query,omitempty"`          // Claude 渠道是否强制追加 ?beta=true
@@ -95,7 +95,7 @@ const (
 	AsyncImageProviderNewAPI   = "new_api"
 	AsyncImageProviderFluxPort = "fluxport"
 	VideoProtocolOpenAI        = "openai"
-	VideoProtocolVinted        = "vinted"
+	VideoProtocolFluxPort      = "fluxport"
 )
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {

@@ -5310,6 +5310,7 @@
     "Use exact model names such as gpt-4o, or regex rules prefixed with re: such as re:^gemini-.": "可以填寫 gpt-4o 這類精確模型名，也可以填寫 re:^gemini- 這類以 re: 開頭的正則規則。",
     "Use external tools to extend capabilities": "透過外部工具擴展能力",
     "Use https://api.ai-media.vip for midjourney-v8.2. For /v1/tripo3d/*, use https://api.uselg.top and a Tripo3D group key.": "midjourney-v8.2 使用 https://api.ai-media.vip。呼叫 /v1/tripo3d/* 時，請將 API 位址設為 https://api.uselg.top，並使用 Tripo3D 群組的金鑰。",
+    "Use https://api.ai-media.vip with a group key for {{model}}. Set per-second prices for 768p and 1080p and enable “{{setting}}”.": "請使用 https://api.ai-media.vip 和 {{model}} 對應的群組金鑰。分別設定 768p 和 1080p 的每秒單價，並啟用「{{setting}}」。",
     "Use one available reset credit for this channel. The reset request is sent only after confirmation.": "將為目前渠道使用 1 次可用重置次數。只有確認後才會發送重置請求。",
     "Use one available reset credit to refresh the current Codex usage windows.": "使用 1 次可用重置次數，重新整理目前 Codex 用量窗口。",
     "Use our unified OpenAI-compatible endpoint in your applications": "在套用中使用我們兼容 OpenAI 的統一接口",

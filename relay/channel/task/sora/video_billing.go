@@ -11,9 +11,6 @@ import (
 )
 
 func (a *TaskAdaptor) VideoBillingResolution(c *gin.Context, info *relaycommon.RelayInfo) (string, error) {
-	if a.isVinted {
-		return a.vintedResolution, nil
-	}
 	var fields struct {
 		Resolution string `json:"resolution"`
 		Size       string `json:"size"`

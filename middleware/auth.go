@@ -330,6 +330,22 @@ func TaskQueryTokenAuth() func(c *gin.Context) {
 	return tokenAuth(model.ValidateTaskQueryToken)
 }
 
+// VideoTaskQueryAuth lets a FluxPort task owner read the result after the
+// reservation consumed their last unit. Other video protocols retain TokenAuth.
+func VideoTaskQueryAuth(c *gin.Context) {
+	tokenAuth(func(key string) (*model.Token, error) {
+		token, err := model.ValidateTaskQueryToken(key)
+		if err != nil || (token.Status == common.TokenStatusEnabled && (token.UnlimitedQuota || token.RemainQuota > 0)) {
+			return token, err
+		}
+		task, found, err := model.GetByTaskId(token.UserId, c.Param("task_id"))
+		if err == nil && found && task.Platform == constant.TaskPlatformFluxPortVideo && task.PrivateData.TokenId == token.Id {
+			return token, nil
+		}
+		return model.ValidateUserToken(key)
+	})(c)
+}
+
 func tokenAuth(validate func(string) (*model.Token, error)) func(c *gin.Context) {
 	return func(c *gin.Context) {
 		// 先检测是否为ws

@@ -119,12 +119,12 @@ describe('task log columns', () => {
 
   test('shows the channel number without exposing the provider platform', async () => {
     const rendered = await renderColumn(
-      { ...baseTaskLog, platform: 'vinted' },
+      { ...baseTaskLog, platform: 'fluxport_video' },
       'task_id'
     )
 
     assert.match(rendered.container.textContent ?? '', /90 · Text to Video/)
-    assert.doesNotMatch(rendered.container.textContent ?? '', /vinted/i)
+    assert.doesNotMatch(rendered.container.textContent ?? '', /fluxport/i)
 
     await act(async () => rendered.root.unmount())
     rendered.container.remove()

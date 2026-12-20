@@ -20,10 +20,10 @@
 
 以上价格仅为格式示例。配置键使用 `2k`；请求侧大小写不敏感，`1440p` 也匹配 2K。未配置、无法识别的画质继续按原基础价格与原倍率计费。配置接口拒绝负数、空值、非数字及不支持的画质键。
 
-支持读取 OpenAI / Sora（含 Vinted）、Ali、Gemini / Vertex Veo、Vidu、MiniMax Hailuo、DoubaoVideo 适配器实际使用的画质。Ali / Vidu / Hailuo / Doubao 使用转换后的参数，Veo 使用现有有效分辨率解析。Vinted 使用当前目录校验及默认值填充后的 `parameters.resolution`；目录未声明且被忽略的画质不参与定价。不支持该画质的模型仍会按既有上游校验拒绝请求，定价表不会新增模型能力。
+支持读取 OpenAI / Sora（含 FluxPort）、Ali、Gemini / Vertex Veo、Vidu、MiniMax Hailuo、DoubaoVideo 适配器实际使用的画质。Ali / Vidu / Hailuo / Doubao 使用转换后的参数，Veo 使用现有有效分辨率解析。FluxPort 的 `minimax-h3-满血` 使用请求明确指定的 768p 或 1080p，参考图和音频不另计秒数。不支持该画质的模型仍会按既有上游校验拒绝请求，定价表不会新增模型能力。
 
 命中画质单价时，替代内置 `size`、`resolution`、`resolution-*` 倍率，避免重复收费。Doubao 的复合倍率仅保留同画质下的视频输入折扣。最终单价、画质与倍率策略写入任务计费快照；之后改价不会改变在途任务的结算规则。日志包含 `video_resolution` 和 `resolution_price`，失败退款沿用原有扣费会话及任务退款链路。所有额度转换沿用安全额度计算及溢出审计。
 
-普通 Sora remix 没有指定新画质时，继承原任务记录的画质；旧任务缺少画质快照时沿用基础价，不推断为新建任务的默认画质。Vinted 仍不支持 remix。
+普通 Sora remix 没有指定新画质时，继承原任务记录的画质；旧任务缺少画质快照时沿用基础价，不推断为新建任务的默认画质。FluxPort 不支持 remix。
 
 价格同步 API 与模型价格 API 均携带 `video_resolution_prices`；管理端可按模型同步，Token / 表达式模式切换会清理画质附加价格。无需数据库结构迁移。

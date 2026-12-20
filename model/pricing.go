@@ -161,6 +161,7 @@ func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
 type pricingChannelConfig struct {
 	advancedCustom *dto.AdvancedCustomConfig
 	fluxPort       bool
+	fluxPortVideo  bool
 	modelMapping   map[string]string
 }
 
@@ -192,6 +193,9 @@ func (config pricingChannelConfig) tripo3DEndpoint(model string) constant.Endpoi
 }
 
 func getPricingEndpointTypesForAbility(ability AbilityWithChannel, config pricingChannelConfig) []constant.EndpointType {
+	if config.fluxPortVideo && resolveTaskModelMapping(config.modelMapping, ability.Model) == constant.FluxPortH3Model {
+		return []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
+	}
 	var endpoints []constant.EndpointType
 	if endpoint := config.tripo3DEndpoint(ability.Model); endpoint != "" {
 		endpoints = append(endpoints, endpoint)
@@ -246,11 +250,15 @@ func loadPricingChannelConfigs() map[int]pricingChannelConfig {
 		if channel.Type == constant.ChannelTypeAdvancedCustom {
 			config.advancedCustom = settings.AdvancedCustom
 		}
-		if settings.AsyncImageEnabled && AsyncImageProvider(settings) == dto.AsyncImageProviderFluxPort {
-			config.fluxPort = channel.ModelMapping == nil || *channel.ModelMapping == "" ||
-				common.UnmarshalJsonStr(*channel.ModelMapping, &config.modelMapping) == nil
+		config.fluxPort = settings.AsyncImageEnabled && AsyncImageProvider(settings) == dto.AsyncImageProviderFluxPort
+		// Sora already advertises the video endpoint for every model.
+		config.fluxPortVideo = IsFluxPortVideoChannel(channel.Type, settings)
+		if (config.fluxPort || config.fluxPortVideo) && channel.ModelMapping != nil && *channel.ModelMapping != "" {
+			if common.UnmarshalJsonStr(*channel.ModelMapping, &config.modelMapping) != nil {
+				config.fluxPort, config.fluxPortVideo = false, false
+			}
 		}
-		if config.fluxPort || config.advancedCustom != nil {
+		if config.fluxPort || config.fluxPortVideo || config.advancedCustom != nil {
 			configs[channel.ID] = config
 		}
 	}

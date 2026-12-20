@@ -151,6 +151,8 @@ func GetTaskAdaptor(platform constant.TaskPlatform) channel.TaskAdaptor {
 		return &suno.TaskAdaptor{}
 	case constant.TaskPlatformFluxPort:
 		return &fluxport.TaskAdaptor{}
+	case constant.TaskPlatformFluxPortVideo:
+		return &fluxport.VideoAdaptor{}
 	case constant.TaskPlatformTripo3D:
 		return &fluxport.TripoAdaptor{}
 	case constant.TaskPlatformAsyncImageAli:

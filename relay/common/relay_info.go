@@ -838,9 +838,7 @@ type TaskRelayInfo struct {
 	TaskSubmissionLeaseToken   string
 	TaskSubmissionCompleted    bool
 	TaskSubmissionChannelBound bool
-	DiscardUnsentModal         bool
-	TaskClientResponseStatus   int
-	TaskClientResponseBody     []byte
+	DiscardUnsentSubmission    bool
 
 	ConsumeQuota bool
 
