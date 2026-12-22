@@ -566,36 +566,27 @@ func prepareTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (bo
 	channelSettings, _ := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
 	isImage := relayInfo.RelayMode == relayconstant.RelayModeImageSubmit
 	isTripo := relayInfo.RelayMode == relayconstant.RelayModeTripo3DSubmit
-	const fluxVideoScope = "fluxport-video"
 	clientKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
 	channelType := common.GetContextKeyInt(c, constant.ContextKeyChannelType)
 	isFluxVideo := relayInfo.RelayMode == relayconstant.RelayModeVideoSubmit && model.IsFluxPortVideoChannel(channelType, channelSettings)
-	if !isFluxVideo && clientKey != "" && (c.Request.URL.Path == "/v1/videos" || c.Request.URL.Path == "/v1/video/generations") {
-		// The same model can be routed to a different protocol on a later
-		// request. Never let it repeat a previous FluxPort POST.
-		scope := model.TaskSubmissionScopeHash(relayInfo.UserId, relayInfo.TokenId, fluxVideoScope, clientKey)
-		if exists, err := model.HasTaskSubmission(scope); err != nil {
-			return false, service.TaskErrorWrapperLocal(err, "task_idempotency_failed", http.StatusServiceUnavailable)
-		} else if exists {
-			return false, service.TaskErrorWrapperLocal(errors.New("this key is bound to a FluxPort video submission, check the original task"), "idempotency_conflict", http.StatusConflict)
-		}
-	}
+	isOpenAIVideo := relayInfo.RelayMode == relayconstant.RelayModeVideoSubmit && isOpenAIVideoCreation(c, channelType, channelSettings)
+	// Every provider on the two shared creation routes must reserve an
+	// explicit key atomically. A check without a reservation races a retry
+	// routed to another provider. Unkeyed legacy plugins stay unchanged.
+	keyedVideo := relayInfo.RelayMode == relayconstant.RelayModeVideoSubmit && clientKey != "" &&
+		c.Request.Method == http.MethodPost && (c.Request.URL.Path == "/v1/videos" || c.Request.URL.Path == "/v1/video/generations")
+	isVideo := isFluxVideo || isOpenAIVideo || keyedVideo
 	if isImage || isTripo {
 		if !channelSettings.AsyncImageEnabled || model.AsyncImageProvider(channelSettings) != dto.AsyncImageProviderFluxPort {
 			return false, nil
 		}
-	} else if !isFluxVideo {
+	} else if !isVideo {
 		return false, nil
 	}
 
 	scopePath := c.Request.URL.Path
-	if isFluxVideo {
-		// FluxPort video does not document upstream idempotency. Serialize
-		// both video entry points locally and never forward this header.
-		scopePath = fluxVideoScope
-		if clientKey == "" {
-			clientKey = uuid.NewString()
-		}
+	if isVideo && clientKey == "" {
+		clientKey = uuid.NewString()
 	}
 	if isTripo {
 		// A single UUID identifies one operation, including its path. Keep the
@@ -612,7 +603,7 @@ func prepareTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (bo
 	if len([]rune(clientKey)) > 200 {
 		return false, service.TaskErrorWrapperLocal(errors.New("Idempotency-Key must not exceed 200 characters"), "invalid_request", http.StatusBadRequest)
 	}
-	if isFluxVideo {
+	if isOpenAIVideo || isFluxVideo {
 		c.Header("Idempotency-Key", clientKey)
 	}
 	sourceKey := clientKey
@@ -622,7 +613,12 @@ func prepareTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (bo
 			sourceKey = model.GenerateTaskID()
 		}
 	}
-	scopeHash := model.TaskSubmissionScopeHash(relayInfo.UserId, relayInfo.TokenId, scopePath, sourceKey)
+	var scopeHash string
+	if isVideo {
+		scopeHash = model.VideoSubmissionScopeHash(relayInfo.UserId, relayInfo.TokenId, sourceKey)
+	} else {
+		scopeHash = model.TaskSubmissionScopeHash(relayInfo.UserId, relayInfo.TokenId, scopePath, sourceKey)
+	}
 	modal := false
 	// A FluxPort editing window permits one confirmation, even if a client
 	// retries it with a fresh request key. Keep that boundary locally too.
@@ -640,42 +636,26 @@ func prepareTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (bo
 	}
 	if isTripo {
 		relayInfo.UpstreamIdempotencyKey = uuid.NewSHA1(uuid.NameSpaceURL, []byte(scopeHash)).String()
-	} else if !isFluxVideo {
+	} else if !isVideo {
 		relayInfo.UpstreamIdempotencyKey = "newapi-" + scopeHash
 	}
 	if clientKey == "" && !modal {
 		return false, nil
 	}
 
-	storage, err := common.GetBodyStorage(c)
-	if err != nil {
-		status := http.StatusBadRequest
-		if common.IsRequestBodyTooLargeError(err) || errors.Is(err, common.ErrRequestBodyTooLarge) {
-			status = http.StatusRequestEntityTooLarge
-		}
-		return false, service.TaskErrorWrapperLocal(err, "read_request_body_failed", status)
-	}
-	reader, err := storage.NewReader()
-	if err != nil {
-		return false, service.TaskErrorWrapperLocal(err, "read_request_body_failed", http.StatusBadRequest)
-	}
-	requestHasher := sha256.New()
-	_, _ = io.WriteString(requestHasher, c.Request.Method)
-	_, _ = io.WriteString(requestHasher, "\x00"+c.Request.URL.Path+"\x00"+c.GetHeader("Content-Type")+"\x00")
-	_, copyErr := io.Copy(requestHasher, reader)
-	closeErr := reader.Close()
-	if copyErr != nil {
-		return false, service.TaskErrorWrapperLocal(copyErr, "read_request_body_failed", http.StatusBadRequest)
-	}
-	if closeErr != nil {
-		return false, service.TaskErrorWrapperLocal(closeErr, "read_request_body_failed", http.StatusBadRequest)
+	requestHash, hashErr := submissionBodyHash(c, isVideo && !isFluxVideo)
+	if hashErr != nil {
+		return false, hashErr
 	}
 
-	requestHash := fmt.Sprintf("%x", requestHasher.Sum(nil))
 	if relayInfo.PublicTaskID == "" {
 		relayInfo.PublicTaskID = model.GenerateTaskID()
 	}
-	reservation, err := model.ReserveTaskSubmission(scopeHash, requestHash, relayInfo.PublicTaskID, relayInfo.UserId, relayInfo.TokenId)
+	reserve := model.ReserveTaskSubmission
+	if isVideo {
+		reserve = model.ReserveVideoTaskSubmission
+	}
+	reservation, err := reserve(scopeHash, requestHash, relayInfo.PublicTaskID, relayInfo.UserId, relayInfo.TokenId)
 	if err != nil {
 		return false, service.TaskErrorWrapperLocal(err, "task_idempotency_failed", http.StatusInternalServerError)
 	}
@@ -686,6 +666,8 @@ func prepareTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (bo
 	case model.TaskSubmissionInFlight:
 		c.Header("Retry-After", "3")
 		return false, service.TaskErrorWrapperLocal(errors.New("an operation with this Idempotency-Key is still in progress"), "idempotency_in_progress", http.StatusConflict)
+	case model.TaskSubmissionUncertain:
+		return false, service.TaskErrorWrapperLocal(errors.New("previous video submission could not be confirmed, check with the provider before creating a new task"), "idempotency_uncertain", http.StatusConflict)
 	case model.TaskSubmissionReplay:
 		task, exists, getErr := model.GetByTaskId(relayInfo.UserId, reservation.TaskID)
 		if getErr != nil {
@@ -694,11 +676,13 @@ func prepareTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (bo
 		if !exists || task == nil {
 			return false, service.TaskErrorWrapperLocal(errors.New("the idempotent task no longer exists"), "idempotent_task_gone", http.StatusGone)
 		}
-		if isFluxVideo {
-			if task.Platform != constant.TaskPlatformFluxPortVideo || task.PrivateData.TokenId != relayInfo.TokenId {
-				return false, service.TaskErrorWrapperLocal(errors.New("unexpected FluxPort video task"), "idempotency_conflict", http.StatusConflict)
+		if isVideo {
+			// Another request may have committed between authentication and
+			// taking the reservation. Return only its original public receipt.
+			if task.PrivateData.TokenId != relayInfo.TokenId || isFluxVideo != (task.Platform == constant.TaskPlatformFluxPortVideo) {
+				return false, service.TaskErrorWrapperLocal(errors.New("unexpected video task"), "idempotency_conflict", http.StatusConflict)
 			}
-			writeFluxPortVideoResponse(c, task)
+			writeVideoSubmissionReceipt(c, task)
 			return true, nil
 		}
 		if isTripo {
@@ -735,9 +719,9 @@ func prepareTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (bo
 		return false, service.TaskErrorWrapperLocal(errors.New("invalid task idempotency state"), "task_idempotency_failed", http.StatusInternalServerError)
 	}
 
-	// Reclaimed leases may already have reached FluxPort. Only a new
-	// reservation can safely be released after a local validation error.
-	relayInfo.DiscardUnsentSubmission = (modal || isFluxVideo) && reservation.TaskID == relayInfo.PublicTaskID
+	// A video owner has never dispatched a POST. Only a fresh image modal
+	// can be released, as its previous lease might have reached FluxPort.
+	relayInfo.DiscardUnsentSubmission = isVideo || (modal && reservation.TaskID == relayInfo.PublicTaskID)
 	relayInfo.PublicTaskID = reservation.TaskID
 	relayInfo.TaskSubmissionScope = scopeHash
 	relayInfo.TaskSubmissionLeaseToken = reservation.LeaseToken
@@ -746,11 +730,6 @@ func prepareTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo) (bo
 			return false, service.TaskErrorWrapperLocal(errors.New("missing original Tripo3D channel"), "task_idempotency_channel_unavailable", http.StatusServiceUnavailable)
 		}
 		return false, nil
-	}
-	if isFluxVideo {
-		// The previous POST may have succeeded even when its receipt was
-		// lost. A bound reservation must never authorize another POST.
-		return false, service.TaskErrorWrapperLocal(errors.New("previous video submission could not be confirmed, check with the provider before creating a new task"), "idempotency_uncertain", http.StatusConflict)
 	}
 	lockedChannel, err := model.GetChannelById(reservation.ChannelID, true)
 	if err != nil {
@@ -997,11 +976,13 @@ func executeTaskSubmissionWith(
 		}
 		diagnostics.attempt(retryParam.GetRetry()+1, channel, relayInfo.LockedChannel != nil)
 
-		if retryParam.GetRetry() > 0 &&
-			((relayInfo.RelayMode == relayconstant.RelayModeImageSubmit && model.AsyncImageProvider(channel.TaskProtocolSettings()) == dto.AsyncImageProviderFluxPort) ||
-				(relayInfo.RelayMode == relayconstant.RelayModeVideoSubmit && model.IsFluxPortVideoChannel(channel.Type, channel.TaskProtocolSettings()))) {
-			// Entering FluxPort here would bypass its initial reservation.
-			break
+		if retryParam.GetRetry() > 0 {
+			settings := channel.TaskProtocolSettings()
+			if (relayInfo.RelayMode == relayconstant.RelayModeImageSubmit && model.AsyncImageProvider(settings) == dto.AsyncImageProviderFluxPort) ||
+				(relayInfo.RelayMode == relayconstant.RelayModeVideoSubmit && (model.IsFluxPortVideoChannel(channel.Type, settings) || isOpenAIVideoCreation(c, channel.Type, settings))) {
+				// Switching to a protected protocol here would bypass its reservation.
+				break
+			}
 		}
 		service.AppendUsedChannel(c, channel.Id)
 		if relayInfo.TaskSubmissionScope != "" && !relayInfo.TaskSubmissionChannelBound {
@@ -1133,6 +1114,9 @@ func executeTaskSubmissionWith(
 	stage = "insert"
 	task := model.InitTask(result.Platform, relayInfo)
 	task.PrivateData.Execution = service.TaskExecutionSnapshotFromContext(c)
+	if relayInfo.HasVideoSubmissionReservation() && task.Platform != constant.TaskPlatformFluxPortVideo {
+		task.PrivateData.Execution.OpenAIVideoReceipt = common.GetPointer(isOpenAIVideoReceipt(c))
+	}
 	task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
 	task.PrivateData.BillingSource = relayInfo.BillingSource
 	task.PrivateData.SubscriptionId = relayInfo.SubscriptionId
@@ -1297,13 +1281,7 @@ func presentTaskSubmission(c *gin.Context, outcome *taskSubmissionOutcome) {
 		}
 		return
 	}
-	otherRatios := outcome.RelayInfo.PriceData.OtherRatios()
-	if otherRatios == nil {
-		otherRatios = map[string]float64{}
-	}
-	if ratiosJSON, err := common.Marshal(otherRatios); err == nil {
-		c.Header("X-New-Api-Other-Ratios", string(ratiosJSON))
-	}
+	writeTaskRatioHeader(c, outcome.RelayInfo.PriceData.OtherRatios())
 	if pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedRoute); exists {
 		if pinned, ok := pinnedValue.(pluginruntime.PinnedRoute); ok && pinned.Plugin != nil && pinned.Route.Render != "" {
 			view, err := service.BuildTaskPluginView(outcome.Task)
@@ -1330,23 +1308,44 @@ func presentTaskSubmission(c *gin.Context, outcome *taskSubmissionOutcome) {
 			}
 		}
 	}
-	if pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedEndpoint); exists {
-		if pinned, ok := pinnedValue.(pluginruntime.PinnedEndpoint); ok && pinned.Protocol == "openai_video" && pinned.Operation.Name == "create" {
-			diagnostics.present(outcome.Task, "openai_video_create")
-			c.JSON(http.StatusOK, outcome.Task.ToOpenAIVideo())
-			return
-		}
+	writeHostTaskReceipt(c, task, outcome.RelayInfo.OriginModelName, "queued")
+}
+
+func writeTaskRatioHeader(c *gin.Context, ratios map[string]float64) {
+	if ratios == nil {
+		ratios = map[string]float64{}
 	}
-	createdAt := outcome.Task.CreatedAt
+	if ratiosJSON, err := common.Marshal(ratios); err == nil {
+		c.Header("X-New-Api-Other-Ratios", string(ratiosJSON))
+	}
+}
+
+func isOpenAIVideoReceipt(c *gin.Context) bool {
+	pinned, ok := common.GetContextKeyType[pluginruntime.PinnedEndpoint](c, pluginruntime.ContextKeyPinnedEndpoint)
+	return ok && pinned.Protocol == "openai_video" && pinned.Operation.Name == "create"
+}
+
+func writeHostTaskReceipt(c *gin.Context, task *model.Task, modelName, status string) {
+	diagnostics := newTaskPluginSubmitDiagnostics(c)
+	openAIVideo := isOpenAIVideoReceipt(c)
+	if snapshot := task.PrivateData.Execution; snapshot != nil && snapshot.OpenAIVideoReceipt != nil {
+		openAIVideo = *snapshot.OpenAIVideoReceipt
+	}
+	if openAIVideo {
+		diagnostics.present(task, "openai_video_create")
+		c.JSON(http.StatusOK, task.ToOpenAIVideo())
+		return
+	}
+	createdAt := task.CreatedAt
 	if createdAt == 0 {
-		createdAt = outcome.Task.SubmitTime
+		createdAt = task.SubmitTime
 	}
-	diagnostics.present(outcome.Task, "host_fallback")
+	diagnostics.present(task, "host_fallback")
 	c.JSON(http.StatusOK, map[string]any{
-		"id":         outcome.Task.TaskID,
-		"task_id":    outcome.Task.TaskID,
-		"status":     "queued",
-		"model":      outcome.RelayInfo.OriginModelName,
+		"id":         task.TaskID,
+		"task_id":    task.TaskID,
+		"status":     status,
+		"model":      modelName,
 		"created_at": createdAt,
 	})
 }

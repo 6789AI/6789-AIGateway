@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
@@ -541,8 +542,8 @@ func TaskQueryTokenAuth() func(c *gin.Context) {
 	return tokenAuth(model.ValidateTaskQueryToken)
 }
 
-// VideoTaskQueryAuth lets a FluxPort task owner read the result after the
-// reservation consumed their last unit. Other video protocols retain TokenAuth.
+// VideoTaskQueryAuth lets the submitting token read its Sora, HJM or FluxPort
+// result after a reservation consumes the last unit. Never use on paid routes.
 func VideoTaskQueryAuth(c *gin.Context) {
 	tokenAuth(func(key string) (*model.Token, error) {
 		token, err := model.ValidateTaskQueryToken(key)
@@ -550,8 +551,17 @@ func VideoTaskQueryAuth(c *gin.Context) {
 			return token, err
 		}
 		task, found, err := model.GetByTaskId(token.UserId, c.Param("task_id"))
-		if err == nil && found && task.Platform == constant.TaskPlatformFluxPortVideo && task.PrivateData.TokenId == token.Id {
-			return token, nil
+		if err == nil && found && task.PrivateData.TokenId == token.Id {
+			if task.Platform == constant.TaskPlatformFluxPortVideo {
+				return token, nil
+			}
+			execution := task.PrivateData.Execution
+			canReadSpent := execution != nil && execution.TaskPlugin != nil && !task.IsNonVideoTask() &&
+				(execution.TaskPlugin.Key == "sora" || execution.TaskPlugin.Key == constant.TaskPlatformHJMWan)
+			// The content endpoint does not pass through Distribute's model filter.
+			if (canReadSpent || taskcommon.IsLegacySora(task)) && (!token.ModelLimitsEnabled || TokenModelLimitAllows(token.GetModelLimitsMap(), task.Properties.OriginModelName)) {
+				return token, nil
+			}
 		}
 		return model.ValidateUserToken(key)
 	})(c)

@@ -3145,3 +3145,39 @@ func TestSoraPollWaitsForArtifactAndReportsActualDuration(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, result.BillingRatios)
 }
+
+func TestSoraVideoRetryUsesOriginalMediaForEachUpstream(t *testing.T) {
+	source, err := plugins.Source("sora")
+	require.NoError(t, err)
+	plugin, err := pluginruntime.NewRegistry().Register(source, pluginruntime.Options{})
+	require.NoError(t, err)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	const body = `{"model":"public","prompt":"scene","seconds":8,"resolution":"720p","reference_images":["https://example.com/a.jpg"]}`
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	defer common.CleanupBodyStorage(c)
+
+	for _, attempt := range []struct{ model, want string }{
+		{"SD2.5-301010-线路1", `{"model":"SD2.5-301010-线路1","prompt":"scene","seconds":8,"images":["https://example.com/a.jpg"]}`},
+		{"SD2.5-多尺寸-线路3", `{"model":"SD2.5-多尺寸-线路3","prompt":"scene","seconds":8,"resolution":"720p","aspect_ratio":"16:9","reference_images":["https://example.com/a.jpg"]}`},
+		{"seedance2.5-C5", strings.Replace(body, "public", "seedance2.5-C5", 1)},
+	} {
+		info := &relaycommon.RelayInfo{
+			OriginModelName: "public",
+			TaskRelayInfo:   &relaycommon.TaskRelayInfo{},
+			ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelType:       constant.ChannelTypeOpenAI,
+				ChannelBaseUrl:    "https://provider.example.com",
+				UpstreamModelName: attempt.model,
+			},
+		}
+		adaptor := New(plugin)
+		adaptor.Init(info)
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		requestBody, err := adaptor.BuildRequestBody(c, info)
+		require.NoError(t, err)
+		raw, err := io.ReadAll(requestBody)
+		require.NoError(t, err)
+		assert.JSONEq(t, attempt.want, string(raw))
+	}
+}

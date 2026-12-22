@@ -528,7 +528,15 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}
 
 	// 9. 发送请求
-	info.DiscardUnsentSubmission = false
+	if info.HasVideoSubmissionReservation() && !isFluxVideo {
+		// The ordinary video transport will mark the POST as sent after
+		// preparing its URL, headers and signature.
+		if err := c.Request.Context().Err(); err != nil {
+			return nil, service.TaskErrorWrapperLocal(err, "request_cancelled", http.StatusRequestTimeout)
+		}
+	} else {
+		info.DiscardUnsentSubmission = false
+	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		if isFluxVideo {
@@ -543,6 +551,19 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// Any 2xx is a successful submission: task APIs commonly answer 201 Created
 	// or 202 Accepted, and parseSubmitResponse receives the exact status code.
 	if !platform.IsFluxPort() && resp.StatusCode/100 != 2 {
+		// Non-2xx replies bypass the JS parser. HJM may include signed media
+		// URLs, private job IDs or billing details even in validation errors.
+		if platform == constant.TaskPlatformHJMWan {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, jsplugin.MaxRejectedBodyBytes))
+			if common.IsQuotaError(string(body)) {
+				return nil, service.TaskErrorWrapper(errors.New(common.UpstreamQuotaErrorMessage), "insufficient_quota", resp.StatusCode)
+			}
+			message := "Video submission could not be confirmed. Check the original task before resubmitting."
+			if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity {
+				message = "Video request rejected. Check the prompt, parameters and reference media."
+			}
+			return nil, service.TaskErrorWrapper(errors.New(message), "fail_to_fetch_task", resp.StatusCode)
+		}
 		pinned, _ := common.GetContextKeyType[jsplugin.PinnedRoute](c, jsplugin.ContextKeyPinnedRoute)
 		if pinned.Route.Type == jsplugin.RouteTypeSubmit && pinned.Route.UpstreamError == jsplugin.RouteUpstreamErrorStructured {
 			return nil, &dto.TaskError{
@@ -984,6 +1005,16 @@ func TaskModel2Dto(task *model.Task, admin ...bool) *dto.TaskDto {
 		Properties: task.Properties,
 		Username:   task.Username,
 		Data:       task.PublicData(),
+	}
+	if task.RequiresVideoReceiptRedaction() {
+		if isAdmin {
+			result.FailReason = common.PublicErrorText(task.FailReason)
+		} else {
+			receipt := service.PublicVideoReceipt(task)
+			result.Data, _ = common.Marshal(receipt)
+			result.ResultURL, _ = receipt["url"].(string)
+			result.Properties = model.Properties{OriginModelName: task.Properties.OriginModelName}
+		}
 	}
 	if !isAdmin && task.Platform == constant.TaskPlatformFluxPort {
 		// The raw provider receipt contains private task IDs and asset paths.

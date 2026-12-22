@@ -197,9 +197,12 @@ type TaskRequestPlugins struct {
 }
 
 type TaskExecutionSnapshot struct {
-	RequestID   string              `json:"request_id,omitempty"`
-	RequestPath string              `json:"request_path,omitempty"`
-	TaskPlugin  *TaskPluginSnapshot `json:"task_plugin,omitempty"`
+	// Preserve the original response shape across channel changes. Historical
+	// receipts without this field use the endpoint detected on the retry.
+	OpenAIVideoReceipt *bool               `json:"openai_video_receipt,omitempty"`
+	RequestID          string              `json:"request_id,omitempty"`
+	RequestPath        string              `json:"request_path,omitempty"`
+	TaskPlugin         *TaskPluginSnapshot `json:"task_plugin,omitempty"`
 }
 
 // TaskPluginSnapshot contains credential-free identity only. Plugin source,
@@ -337,7 +340,25 @@ func (t *Task) IsUpstreamQuotaFailure() bool {
 	return t.Status == TaskStatusFailure && common.IsQuotaError(t.FailReason, string(t.Data))
 }
 
+// RequiresVideoReceiptRedaction uses the saved plugin identity. Public model
+// aliases alone must never change another provider's response contract.
+func (t *Task) RequiresVideoReceiptRedaction() bool {
+	if t.Platform == constant.TaskPlatformHJMWan {
+		return true
+	}
+	exec := t.PrivateData.Execution
+	return constant.IsSD25VideoModel(t.Properties.UpstreamModelName) && !t.IsNonVideoTask() &&
+		exec != nil && exec.TaskPlugin != nil && exec.TaskPlugin.Key == "sora" &&
+		(exec.RequestPath == "/v1/videos" || exec.RequestPath == "/v1/video/generations")
+}
+
 func (t *Task) PublicFailReason() string {
+	if t.Status == TaskStatusFailure && t.RequiresVideoReceiptRedaction() {
+		return "Video generation failed. Check the prompt and reference media, or contact support with your task ID."
+	}
+	if t.Platform == constant.TaskPlatformHJMWan {
+		return ""
+	}
 	if t.Status == TaskStatusSuccess && t.HasLegacyResultURL() {
 		return t.FailReason
 	}

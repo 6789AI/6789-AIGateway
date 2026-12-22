@@ -48,10 +48,13 @@ func setupFluxVideo(t *testing.T, channelType int, upstream http.HandlerFunc) fl
 		"billing_setting.video_resolution_prices":  `{"video-alias":{"768p":0.08,"1080p":0.11}}`,
 		"billing_setting.task_duration_multiplier": `{"video-alias":true}`,
 		"group_ratio_setting.group_ratio":          `{"default":1}`,
+		// A background metrics writer must not race the fixture restoring Redis.
+		"perf_metrics_setting.enabled": "false",
 	}))
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"video-alias":0.5}`))
 	user := model.User{Username: "video-owner", Quota: 10000, Group: "default", Status: common.UserStatusEnabled}
-	user.SetSetting(dto.UserSetting{BillingPreference: "wallet_only"})
+	// No asynchronous balance notifications may outlive this in-memory DB.
+	user.SetSetting(dto.UserSetting{BillingPreference: "wallet_only", QuotaWarningEnabled: common.GetPointer(false)})
 	require.NoError(t, model.DB.Create(&user).Error)
 	require.NoError(t, model.DB.Create(&model.Token{UserId: user.Id, Name: "video", Key: "videotestkey", RemainQuota: 10000, Status: common.TokenStatusEnabled}).Error)
 	server := httptest.NewServer(upstream)

@@ -16,12 +16,22 @@ const (
 	TaskPlatformMidjourney                    = "mj"
 	TaskPlatformFluxPort                      = "fluxport"
 	TaskPlatformFluxPortVideo                 = "fluxport_video"
+	TaskPlatformHJMWan                        = "hjm_wan"
 	TaskPlatformTripo3D                       = "tripo3d"
 	TaskPlatformAsyncImageAli                 = "async_image_ali"
 	TaskPlatformAsyncImageNewAPI              = "async_image_new_api"
 )
 
-const FluxPortH3Model = "minimax-h3-满血"
+const (
+	FluxPortH3Model   = "minimax-h3-满血"
+	FluxPortSD25Line1 = "SD2.5-301010-线路1"
+	FluxPortSD25Line3 = "SD2.5-多尺寸-线路3"
+)
+
+// IsSD25VideoModel matches the exact upstream names after channel mapping.
+func IsSD25VideoModel(name string) bool {
+	return name == FluxPortSD25Line1 || name == FluxPortSD25Line3
+}
 
 const (
 	TaskActionImageGenerate    = "imageGenerate"

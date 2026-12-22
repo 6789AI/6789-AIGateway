@@ -58,6 +58,9 @@ type TaskAdaptor struct {
 	// hookRequestBody is hookRequestSource as hooks receive it.
 	hookRequestSource map[string]any
 	hookRequestBody   any
+	// Compatible video aliases can carry media outside the basic task DTO.
+	// Keep the mapped request local to this attempt, including its usage hooks.
+	videoRequest map[string]any
 	// requestBodyText is the decoded requestBody as JSON text, which hooks
 	// of a plugin that preserves JSON order receive instead.
 	requestBodyText json.RawMessage
@@ -161,6 +164,11 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	if request, exists := c.Get("task_request"); !exists || refreshed && isBasicTaskRequest(request) {
 		if taskErr := relaycommon.ValidateBasicTaskRequest(c, info, "image_to_video"); taskErr != nil {
 			return taskErr
+		}
+	}
+	if a.plugin.Meta.Key == "sora" && (c.Request.URL.Path == "/v1/videos" || c.Request.URL.Path == "/v1/video/generations") {
+		if err := a.prepareOpenAIVideo(c, info); err != nil {
+			return service.TaskErrorWrapperLocal(err, "invalid_video_request", http.StatusBadRequest)
 		}
 	}
 	if _, err := a.buildSubmit(c, info); err != nil {
@@ -472,7 +480,9 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 	// idle timeout, so the upstream request is bounded by the submission
 	// deadline of the host protocols (TASK_PLUGIN_PROTOCOL_TIMEOUT_SECONDS).
 	var release context.CancelFunc
-	if a.submit != nil && a.submit.ResponseType == "sse" && relaysSubmitEvents(c) {
+	// Once a reserved video POST starts, read and persist its receipt even
+	// if the client disconnects. A retry can then recover the original task.
+	if info.HasVideoSubmissionReservation() || (a.submit != nil && a.submit.ResponseType == "sse" && relaysSubmitEvents(c)) {
 		detached := c.Request.WithContext(context.WithoutCancel(c.Request.Context()))
 		timeout := time.Duration(constant.TaskPluginProtocolTimeoutSeconds) * time.Second
 		if timeout <= 0 {
@@ -1056,7 +1066,9 @@ func (a *TaskAdaptor) ParseTaskResult(task *model.Task, resp *http.Response, bod
 	}
 	// The raw polling response only exists at this boundary. Capture upstream
 	// units here so the host settlement path can consume them from TaskInfo.
-	if a.hasHook(context.Background(), "extractUsageOnComplete") {
+	if a.plugin.Meta.Key == "sora" && task != nil && result.Status == model.TaskStatusSuccess && !validSoraCompletionDuration(task, input) {
+		logger.LogWarn(context.Background(), common.LogText("task %s ignored invalid SD2.5 completion duration, keeping reserved quota", task.TaskID))
+	} else if a.hasHook(context.Background(), "extractUsageOnComplete") {
 		facts, rejected, hookErr := a.callCompletionUsage(context.Background(), ctx, jsonValue(result), input)
 		if hookErr == nil && rejected == nil {
 			upstreamModel, _ := ctx["upstreamModel"].(string)
@@ -1661,7 +1673,9 @@ func (a *TaskAdaptor) submitContext(c *gin.Context, info *relaycommon.RelayInfo)
 				routeRequest = canonical
 			}
 		}
-		if taskRequest, exists := c.Get("task_request"); exists {
+		if a.videoRequest != nil {
+			routeRequest.RequestBody = a.videoRequest
+		} else if taskRequest, exists := c.Get("task_request"); exists {
 			routeRequest.RequestBody = taskRequest
 		}
 		a.requestBodyText = nil

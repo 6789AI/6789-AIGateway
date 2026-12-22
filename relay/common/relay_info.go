@@ -1081,6 +1081,12 @@ type TaskRelayInfo struct {
 	LockedChannel any
 }
 
+// HasVideoSubmissionReservation limits the non-replayable POST policy to
+// video creates with a durable local reservation.
+func (info *RelayInfo) HasVideoSubmissionReservation() bool {
+	return info != nil && info.TaskRelayInfo != nil && info.RelayMode == relayconstant.RelayModeVideoSubmit && info.TaskSubmissionScope != ""
+}
+
 type TaskSubmitReq struct {
 	Prompt         string         `json:"prompt"`
 	Model          string         `json:"model,omitempty"`

@@ -252,7 +252,10 @@ func validateUserToken(key string, allowExhausted bool) (token *Token, err error
 		if !allowExhausted && !token.UnlimitedQuota && token.RemainQuota <= 0 {
 			if !common.RedisEnabled {
 				token.Status = common.TokenStatusExhausted
-				err := token.SelectUpdate()
+				// A concurrent refund or revocation may already have superseded
+				// the zero-balance snapshot used for this request.
+				err := DB.Model(token).Where("status = ? AND remain_quota <= 0 AND unlimited_quota = ?", common.TokenStatusEnabled, false).
+					UpdateColumn("status", common.TokenStatusExhausted).Error
 				if err != nil {
 					common.SysLog(common.LogText("failed to update token status%s", err.Error()))
 				}
@@ -403,7 +406,15 @@ func DecreaseTokenQuota(tokenID int, key string, quota int) error {
 // Token balances, like wallets, must survive cache eviction and restarts.
 // Only usage statistics can wait for the background batch writer.
 func applyTokenQuotaDelta(id int, key string, delta int) error {
-	if err := increaseTokenQuotaTx(DB, id, delta); err != nil {
+	var err error
+	if delta > 0 {
+		err = DB.Transaction(func(tx *gorm.DB) error {
+			return increaseTokenQuotaTx(tx, id, key, delta)
+		})
+	} else {
+		err = increaseTokenQuotaTx(DB, id, key, delta)
+	}
+	if err != nil {
 		return err
 	}
 	if common.RedisEnabled {
@@ -414,14 +425,32 @@ func applyTokenQuotaDelta(id int, key string, delta int) error {
 	return nil
 }
 
-func increaseTokenQuotaTx(tx *gorm.DB, id, quota int) error {
-	return tx.Model(&Token{}).Where("id = ?", id).Updates(
+func increaseTokenQuotaTx(tx *gorm.DB, id int, key string, quota int) error {
+	err := tx.Model(&Token{}).Where("id = ?", id).Updates(
 		map[string]any{
 			"remain_quota":  gorm.Expr("remain_quota + ?", quota),
 			"used_quota":    gorm.Expr("used_quota - ?", quota),
 			"accessed_time": common.GetTimestamp(),
 		},
 	).Error
+	if err != nil || quota <= 0 {
+		return err
+	}
+	// Check the post-credit balance under the same write lock. This also
+	// avoids relying on the order in which a dialect applies SET assignments.
+	restored := tx.Model(&Token{}).Where("id = ? AND status = ? AND remain_quota > 0", id, common.TokenStatusExhausted).
+		Where("(expired_time = -1 OR expired_time >= ?)", common.GetTimestamp()).
+		UpdateColumn("status", common.TokenStatusEnabled)
+	if restored.Error != nil {
+		return restored.Error
+	}
+	if restored.RowsAffected > 0 {
+		// Status is signed cache metadata. Fence stale readers before commit.
+		if cacheErr := invalidateTokenCacheForMutation(key); cacheErr != nil {
+			common.SysLog(common.LogText("failed to invalidate token cache after refund: %s", cacheErr.Error()))
+		}
+	}
+	return nil
 }
 
 // The owning user may have revoked this token while the task ran. Only a
@@ -441,7 +470,7 @@ func adjustTaskTokenQuotaTx(tx *gorm.DB, tokenID, userID, credit int) (string, e
 	if token.Key == "" {
 		return "", errors.New("task token key is missing")
 	}
-	if err := increaseTokenQuotaTx(tx, tokenID, credit); err != nil {
+	if err := increaseTokenQuotaTx(tx, tokenID, token.Key, credit); err != nil {
 		return "", err
 	}
 	return token.Key, nil

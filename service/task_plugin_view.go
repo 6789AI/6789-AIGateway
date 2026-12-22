@@ -1,9 +1,14 @@
 package service
 
 import (
+	"regexp"
+	"strconv"
+
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 )
 
 // BuildTaskPluginView converts a persisted task into the deliberately narrow
@@ -27,6 +32,10 @@ func BuildTaskPluginView(task *model.Task) (dto.TaskView, error) {
 		view.FailReason = common.UpstreamQuotaErrorMessage
 		return view, nil
 	}
+	if task.RequiresVideoReceiptRedaction() {
+		view.Data = PublicVideoReceipt(task)
+		return view, nil
+	}
 	if len(task.Data) > 0 {
 		if err := common.Unmarshal(task.PublicData(), &view.Data); err != nil {
 			return dto.TaskView{}, err
@@ -34,6 +43,84 @@ func BuildTaskPluginView(task *model.Task) (dto.TaskView, error) {
 		view.Data = replacePrivateTaskID(view.Data, task.PrivateData.UpstreamTaskID, task.TaskID)
 	}
 	return view, nil
+}
+
+var sd25VideoSize = regexp.MustCompile(`^[0-9]{1,4}x[0-9]{1,4}$`)
+
+// PublicVideoReceipt builds the public data shared by both query formats.
+// Provider receipts may include private URLs, reference media and account
+// balances. Keep them intact in storage for settlement and diagnostics.
+func PublicVideoReceipt(task *model.Task) map[string]any {
+	host := task.ToOpenAIVideo()
+	data := map[string]any{
+		"id": host.ID, "object": host.Object, "model": host.Model,
+		"status": host.Status, "progress": host.Progress, "created_at": host.CreatedAt,
+	}
+	if task.Status == model.TaskStatusFailure {
+		data["error"] = map[string]string{"code": "video_generation_failed", "message": task.PublicFailReason()}
+		return data
+	}
+	if host.CompletedAt != 0 {
+		data["completed_at"] = host.CompletedAt
+	}
+	available := task.Status == model.TaskStatusSuccess && task.ResultRetrievable()
+	data["video_available"] = available
+	if available {
+		data["url"] = taskcommon.BuildProxyURL(task.TaskID)
+	}
+	// HJM provides authenticated downloads and needs no vendor fields in a
+	// public receipt. The remaining optional fields belong to SD2.5.
+	if task.Platform == constant.TaskPlatformHJMWan {
+		return data
+	}
+	var raw map[string]any
+	if common.Unmarshal(task.Data, &raw) != nil {
+		return data
+	}
+	for name, value := range raw {
+		switch name {
+		case "seconds", "duration", "expires_at", "poll_after_ms":
+			var n int64
+			switch v := value.(type) {
+			case float64:
+				n = int64(v)
+				if float64(n) != v {
+					continue
+				}
+			case string:
+				parsed, err := strconv.ParseInt(v, 10, 64)
+				if err != nil {
+					continue
+				}
+				n = parsed
+			default:
+				continue
+			}
+			if n < 0 || ((name == "seconds" || name == "duration") && (n < 5 || n > 30)) {
+				continue
+			}
+			data[name] = value
+		case "size":
+			if size, ok := value.(string); ok && sd25VideoSize.MatchString(size) {
+				data[name] = size
+			}
+		case "resolution":
+			switch value {
+			case "480p", "720p", "1080p":
+				data[name] = value
+			}
+		case "aspect_ratio", "ratio":
+			switch value {
+			case "16:9", "9:16", "1:1", "21:9", "4:3", "3:4", "adaptive":
+				data[name] = value
+			}
+		case "video_url", "download_url", "file":
+			if available {
+				data[name] = data["url"]
+			}
+		}
+	}
+	return data
 }
 
 // replacePrivateTaskID rewrites exact private IDs only in known task-ID fields.

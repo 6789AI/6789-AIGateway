@@ -43,10 +43,11 @@ type TaskSubmission struct {
 type TaskSubmissionState string
 
 const (
-	TaskSubmissionOwner    TaskSubmissionState = "owner"
-	TaskSubmissionInFlight TaskSubmissionState = "in_flight"
-	TaskSubmissionReplay   TaskSubmissionState = "replay"
-	TaskSubmissionConflict TaskSubmissionState = "conflict"
+	TaskSubmissionOwner     TaskSubmissionState = "owner"
+	TaskSubmissionInFlight  TaskSubmissionState = "in_flight"
+	TaskSubmissionReplay    TaskSubmissionState = "replay"
+	TaskSubmissionConflict  TaskSubmissionState = "conflict"
+	TaskSubmissionUncertain TaskSubmissionState = "uncertain"
 )
 
 type TaskSubmissionReservation struct {
@@ -63,6 +64,31 @@ func TaskSubmissionScopeHash(userID, tokenID int, path, key string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(scope)))
 }
 
+// Preserve H3's original namespace so that a change of video provider never
+// grants a second submission for the same client operation.
+func VideoSubmissionScopeHash(userID, tokenID int, key string) string {
+	return TaskSubmissionScopeHash(userID, tokenID, "fluxport-video", key)
+}
+
+// FindVideoSubmission is read-only. In particular, a receipt lookup must
+// never create a reservation or take over an expired lease.
+func FindVideoSubmission(userID, tokenID int, key string) (*TaskSubmission, error) {
+	if userID <= 0 || tokenID <= 0 || key == "" {
+		return nil, nil
+	}
+	var row TaskSubmission
+	result := DB.Where("scope_hash = ? AND user_id = ? AND token_id = ?",
+		VideoSubmissionScopeHash(userID, tokenID, key), userID, tokenID).Limit(1).Find(&row)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return nil, result.Error
+	}
+	return &row, nil
+}
+
+func (s *TaskSubmission) Completed() bool {
+	return s != nil && s.Status == taskSubmissionCompleted
+}
+
 func HasTaskSubmission(scopeHash string) (bool, error) {
 	var count int64
 	err := DB.Model(&TaskSubmission{}).Where("scope_hash = ?", scopeHash).Count(&count).Error
@@ -72,6 +98,16 @@ func HasTaskSubmission(scopeHash string) (bool, error) {
 // ReserveTaskSubmission creates or claims one durable task submission. Failed
 // and expired reservations retain the same public task ID and channel binding.
 func ReserveTaskSubmission(scopeHash, requestHash, taskID string, userID, tokenID int) (TaskSubmissionReservation, error) {
+	return reserveTaskSubmission(scopeHash, requestHash, taskID, userID, tokenID, false)
+}
+
+// ReserveVideoTaskSubmission never authorizes a second POST once a channel
+// was bound. A lost receipt can still represent a billable video upstream.
+func ReserveVideoTaskSubmission(scopeHash, requestHash, taskID string, userID, tokenID int) (TaskSubmissionReservation, error) {
+	return reserveTaskSubmission(scopeHash, requestHash, taskID, userID, tokenID, true)
+}
+
+func reserveTaskSubmission(scopeHash, requestHash, taskID string, userID, tokenID int, video bool) (TaskSubmissionReservation, error) {
 	scopeHash = strings.TrimSpace(scopeHash)
 	requestHash = strings.TrimSpace(requestHash)
 	taskID = strings.TrimSpace(taskID)
@@ -101,7 +137,9 @@ func ReserveTaskSubmission(scopeHash, requestHash, taskID string, userID, tokenI
 			if result.Error != nil {
 				return result.Error
 			}
-			if result.RowsAffected == 1 {
+			// MySQL clientFoundRows can report one affected row for a no-op
+			// duplicate. Verify the stored lease before granting a video POST.
+			if !video && result.RowsAffected == 1 {
 				reservation = TaskSubmissionReservation{State: TaskSubmissionOwner, TaskID: taskID, LeaseToken: leaseToken}
 				return nil
 			}
@@ -115,7 +153,9 @@ func ReserveTaskSubmission(scopeHash, requestHash, taskID string, userID, tokenI
 				ChannelID:          existing.ChannelID,
 				ChannelKeyIndex:    existing.ChannelKeyIndex,
 				ChannelFingerprint: existing.ChannelFingerprint,
-				LeaseToken:         existing.LeaseToken,
+			}
+			if !video {
+				reservation.LeaseToken = existing.LeaseToken
 			}
 			if existing.UserID != userID || existing.TokenID != tokenID || existing.RequestHash != requestHash {
 				reservation.State = TaskSubmissionConflict
@@ -126,6 +166,11 @@ func ReserveTaskSubmission(scopeHash, requestHash, taskID string, userID, tokenI
 				reservation.State = TaskSubmissionReplay
 				return nil
 			case taskSubmissionPending:
+				if video && existing.ChannelID == 0 && existing.TaskID == taskID && existing.LeaseToken == leaseToken {
+					reservation.State = TaskSubmissionOwner
+					reservation.LeaseToken = leaseToken
+					return nil
+				}
 				if existing.LeaseExpiresAt > now {
 					reservation.State = TaskSubmissionInFlight
 					return nil
@@ -133,6 +178,13 @@ func ReserveTaskSubmission(scopeHash, requestHash, taskID string, userID, tokenI
 			case taskSubmissionFailed:
 			default:
 				return fmt.Errorf("invalid task submission status: %s", existing.Status)
+			}
+
+			if video && existing.ChannelID != 0 {
+				// Keep the original lease intact so a late first receipt can
+				// still commit its task after the lease deadline.
+				reservation.State = TaskSubmissionUncertain
+				return nil
 			}
 
 			if existing.Status == taskSubmissionFailed {

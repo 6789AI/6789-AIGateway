@@ -46,7 +46,7 @@
 
 | ID | 渠道类型 | 文本与协议 | 向量与排序 | 图像与音频 | 实时与任务 | 关键限制 |
 | ---: | --- | --- | --- | --- | --- | --- |
-| 1 | OpenAI | Chat、Comp、Msg、Resp、Compact、Gemini、Mod | Emb、Rank（透传） | ImgG、ImgE、TTS、STT | RT、OpenAI Video、FluxPort Video（配置）、异步图像（配置）、Tripo3D（配置） | `seedream-5.5` 文生图将 `aspect_ratio` 别名映射为 `ratio`；对 `relay.hjm-mb.com` 再将常用比例转换为 `size`（上游决定最终像素）；FluxPort 视频独立支持 minimax-h3-满血，图像协议支持 midjourney-v8.2 和 Tripo3D；官方上游是否实现 Rank 由上游决定。历史 Sora 任务按原单快照轮询和下载。 |
+| 1 | OpenAI | Chat、Comp、Msg、Resp、Compact、Gemini、Mod | Emb、Rank（透传） | ImgG、ImgE、TTS、STT | RT、OpenAI Video、FluxPort Video（配置）、异步图像（配置）、Tripo3D（配置） | `seedream-5.5` 文生图将 `aspect_ratio` 别名映射为 `ratio`；对 `relay.hjm-mb.com` 再将常用比例转换为 `size`（上游决定最终像素）；OpenAI 视频创建支持本地幂等和按键找回，兼容 SD2.5 线路 1 和多尺寸线路 3 的参考素材。FluxPort 视频独立支持 minimax-h3-满血，图像协议支持 midjourney-v8.2 和 Tripo3D；官方上游是否实现 Rank 由上游决定。历史 Sora 任务按原单快照轮询和下载。 |
 | 2 | MjProxy | - | - | - | Midjourney | 仅使用 `/mj` 专用任务路由。提交和用户查单隐藏上游额度错误。 |
 | 3 | Azure | Chat、Comp、Msg、Resp、Compact、Gemini、Mod | Emb、Rank（透传） | ImgG、ImgE、TTS、STT（条件） | RT、异步图像（配置） | 使用 Azure deployment 和 API version URL；无视频任务适配器 |
 | 4 | Ollama | Chat、Comp、Msg | Emb | - | - | 分别映射到 `/api/chat`、`/api/generate`、`/api/embed` |
@@ -56,46 +56,46 @@
 | 14 | Anthropic | Chat、Msg | - | - | - | Chat 转换为 Anthropic Messages；无 Responses、Embedding 和任务端点 |
 | 15 | Baidu | Chat | Emb | - | - | 旧千帆适配器 |
 | 16 | Zhipu | Chat | - | - | - | 旧 `/api/paas/v3/model-api` 适配器 |
-| 17 | Ali | Chat、Comp、Msg（条件）、Resp | Emb、Rank | ImgG、ImgE | Ali Video、异步图像（配置） | Anthropic Messages 仅配置匹配模型；不支持 Compact 和 Audio |
+| 17 | Ali | Chat、Comp、Msg（条件）、Resp | Emb、Rank | ImgG、ImgE | Ali Video、异步图像（配置） | Anthropic Messages 仅配置匹配模型；不支持 Compact 和 Audio。统一视频创建入口传入幂等键时支持按键找回。 |
 | 18 | Xunfei | Chat | - | - | - | 使用讯飞专用 WebSocket 请求链 |
 | 19 | 360 | OpenAI 兼容端点（透传，含 Compact） | 透传 | 透传 | RT（透传）、异步图像（配置） | 实际能力由上游决定；无视频任务 |
 | 20 | OpenRouter | OpenAI 兼容端点（透传，不含 Compact） | 透传 | 透传 | RT（透传）、异步图像（配置） | `APITypeOpenRouter` 不在 Compact 白名单；无视频任务 |
 | 22 | FastGPT | OpenAI 兼容端点（透传，含 Compact） | 透传 | 透传 | RT（透传）、异步图像（配置） | 实际能力由上游决定；无视频任务 |
 | 23 | Tencent | Chat | - | - | - | 腾讯混元签名请求链 |
-| 24 | Gemini | Chat、Msg、Resp、Gemini | Emb | ImgG（Gemini 图片模型、旧版 Imagen）、ImgE（正式 Nano Banana 型号） | Gemini/Veo Video、异步图像（配置） | Gemini 图片模型通过 `generateContent` 返回图片，按型号校验参数。Nano Banana 3 的 ImgE 会检查可解析底图与硬蒙版的尺寸。无 Compact、Audio 和 Rank。Veo 提交和计费使用同一组时长与画质参数。终态查单读取本地结果。 |
+| 24 | Gemini | Chat、Msg、Resp、Gemini | Emb | ImgG（Gemini 图片模型、旧版 Imagen）、ImgE（正式 Nano Banana 型号） | Gemini/Veo Video、异步图像（配置） | Gemini 图片模型通过 `generateContent` 返回图片，按型号校验参数。Nano Banana 3 的 ImgE 会检查可解析底图与硬蒙版的尺寸。无 Compact、Audio 和 Rank。Veo 提交和计费使用同一组时长与画质参数。终态查单读取本地结果。统一视频创建入口传入幂等键时支持按键找回。 |
 | 25 | Moonshot | Chat、Comp、Msg | Emb、Rank | - | - | Responses 和 Audio 未实现 |
 | 26 | Zhipu V4 | Chat、Msg | Emb | ImgG | 异步图像（配置） | 无 Responses、Audio 和 Rank |
 | 27 | Perplexity | Chat、Msg、Resp | - | - | - | 无 Compact 及其他媒体端点 |
 | 31 | LingYiWanWu | OpenAI 兼容端点（透传，含 Compact） | 透传 | 透传 | RT（透传）、异步图像（配置） | 实际能力由上游决定；无视频任务 |
 | 33 | AWS | Chat、Msg | - | - | - | Bedrock Claude/Nova 转换；无 Responses、Embedding 和任务端点 |
 | 34 | Cohere | Chat | Rank | - | - | 无 Embedding、Responses 和媒体端点 |
-| 35 | MiniMax | Chat、Msg | - | ImgG、TTS | MiniMax/Hailuo Video、异步图像（配置） | Embedding 有请求函数但 URL 构造不支持，因此不计为支持 |
+| 35 | MiniMax | Chat、Msg | - | ImgG、TTS | MiniMax/Hailuo Video、异步图像（配置） | Embedding 有请求函数但 URL 构造不支持，因此不计为支持。统一视频创建入口传入幂等键时支持按键找回。 |
 | 36 | SunoAPI | - | - | - | Suno | 仅使用 `/suno` 专用任务路由。批量查单按原渠道和凭据隔离。 |
 | 37 | Dify | Chat | - | - | - | 默认映射到 Dify chat-messages |
 | 38 | Jina | - | Emb、Rank | - | - | 仅向量和重排 |
 | 39 | Cloudflare | Chat、Resp | Emb | STT | - | Audio 仅转录/翻译；无 Img、TTS；Comp/Rank 响应链不完整 |
 | 40 | SiliconFlow | Chat、Comp、Msg | Emb、Rank | ImgG、ImgE、TTS、STT | RT（透传）、异步图像（配置） | Responses 未实现；实时能力由上游兼容性决定 |
-| 41 | Vertex AI | Chat、Msg、Gemini | - | ImgG（Gemini 图片模型、旧版 Imagen）、ImgE（正式 Nano Banana 型号） | Vertex/Veo Video、异步图像（配置） | 按模型选择可用区域，符合条件的图片模型支持 Cloud Storage 输出。Nano Banana 3 的 ImgE 会检查可解析底图与硬蒙版的尺寸。无 Responses、Embedding 和 Audio。Veo 提交和计费使用同一组时长与画质参数。终态查单读取本地结果。 |
+| 41 | Vertex AI | Chat、Msg、Gemini | - | ImgG（Gemini 图片模型、旧版 Imagen）、ImgE（正式 Nano Banana 型号） | Vertex/Veo Video、异步图像（配置） | 按模型选择可用区域，符合条件的图片模型支持 Cloud Storage 输出。Nano Banana 3 的 ImgE 会检查可解析底图与硬蒙版的尺寸。无 Responses、Embedding 和 Audio。Veo 提交和计费使用同一组时长与画质参数。终态查单读取本地结果。统一视频创建入口传入幂等键时支持按键找回。 |
 | 42 | Mistral | Chat | - | - | - | Embedding、Responses、Messages 和媒体转换未实现 |
 | 43 | DeepSeek | Chat、Comp、Msg、Resp | - | - | - | Comp 用于 FIM；无 Compact、Embedding 和媒体端点 |
 | 44 | MokaAI | - | Emb | - | - | 其他端点未实现 |
-| 45 | VolcEngine | Chat、Msg、Resp | Emb | ImgG、TTS | Doubao Video、异步图像（配置） | ImgE 转换未完成；Rank 请求转换为空，不计为支持 |
+| 45 | VolcEngine | Chat、Msg、Resp | Emb | ImgG、TTS | Doubao Video、异步图像（配置） | ImgE 转换未完成；Rank 请求转换为空，不计为支持。统一视频创建入口传入幂等键时支持按键找回。 |
 | 46 | Baidu V2 | Chat | - | - | - | URL 构造器虽列出 Emb/Img/Rank，但默认转换器未实现 |
 | 47 | Xinference | OpenAI 兼容端点（透传，不含 Compact） | 透传 | 透传 | RT（透传）、异步图像（配置） | `APITypeXinference` 不在 Compact 白名单；无视频任务 |
 | 48 | xAI | Chat、Resp | - | ImgG、ImgE | 异步图像（配置） | 无 Compact、Messages、Embedding、Audio 和 Video |
 | 49 | Coze | Chat | - | - | - | 使用 Coze chat 创建和轮询流程 |
-| 50 | Kling | - | - | - | Kling Video | 支持通用视频路由及 `/kling/v1` 专用路由 |
-| 51 | Jimeng | - | - | ImgG | Jimeng Video、异步图像（配置） | 同步适配器面向图像；视频另走任务适配器和 `/jimeng/` 路由 |
-| 52 | Vidu | - | - | - | Vidu Video | 支持文生、图生、首尾帧和参考图任务模式 |
+| 50 | Kling | - | - | - | Kling Video | 支持通用视频路由及 `/kling/v1` 专用路由。统一视频创建入口传入幂等键时支持按键找回。 |
+| 51 | Jimeng | - | - | ImgG | Jimeng Video、异步图像（配置） | 同步适配器面向图像；视频另走任务适配器和 `/jimeng/` 路由。统一视频创建入口传入幂等键时支持按键找回。 |
+| 52 | Vidu | - | - | - | Vidu Video | 支持文生、图生、首尾帧和参考图任务模式。统一视频创建入口传入幂等键时支持按键找回。 |
 | 53 | Submodel | Chat | - | - | - | 代码明确拒绝其他转换器 |
-| 54 | DoubaoVideo | - | - | - | Doubao Video | 仅视频任务 |
-| 55 | Sora | - | - | - | OpenAI Video、FluxPort Video（配置） | OpenAI 协议支持 remix。FluxPort 视频仅支持 minimax-h3-满血，不支持 remix。历史单的查询和下载保留提交时的地址与认证。 |
+| 54 | DoubaoVideo | - | - | - | Doubao Video | 仅视频任务。统一视频创建入口传入幂等键时支持按键找回。 |
+| 55 | Sora | - | - | - | OpenAI Video、FluxPort Video（配置） | OpenAI 协议支持创建幂等、按键找回、remix 和 SD2.5 线路 1 和多尺寸线路 3 的参考素材。FluxPort 视频仅支持 minimax-h3-满血，不支持 remix。历史单的查询和下载保留提交时的地址与认证。 |
 | 56 | Replicate | - | - | ImgG、ImgE | 异步图像（配置） | 其他转换器明确未实现 |
 | 57 | ChatGPT Subscription (Codex) | Resp、Compact、Alpha | - | - | - | 明确拒绝 Chat、Msg、Gemini、Embedding、Image、Audio 和 Rank |
 | 58 | Advanced Custom | 按 route/converter 配置 | 按配置 | 按配置 | RT（按配置）、异步图像（配置） | 可覆盖已注册同步路由和 Alpha；无视频 TaskAdaptor |
 | 59 | Sub2API | Chat、Comp、Msg、Resp、Compact、Gemini、Mod、Alpha | Emb | ImgG、ImgE | 异步图像（配置） | 继承 New API 适配器；Audio、Rank、RT 和 Video 不支持 |
-| 60 | New API | Chat、Comp、Msg、Resp、Compact、Gemini、Mod、Alpha | Emb | ImgG、ImgE | 异步图像（配置）、任务扩展（条件） | 无 RT。插件须声明支持 new_api 上游并显式绑定 |
-| 61 | Task Plugin | 由插件声明。部分支持 Resp | 由插件声明 | ImgG、ImgE（条件） | 统一视频、异步图片、Tripo3D、原生任务路由（按插件） | 仅已启用的绑定、协议、模型及配置生效。下表列出本站插件。内置 Google 与 Vertex 的 Veo 参数规则见下文。 |
+| 60 | New API | Chat、Comp、Msg、Resp、Compact、Gemini、Mod、Alpha | Emb | ImgG、ImgE | 异步图像（配置）、任务扩展（条件） | 无 RT。插件须声明支持 new_api 上游并显式绑定。绑定 `sora` 或已上传的 `hjm_wan` 时视频创建支持本地幂等和按键找回。 |
+| 61 | Task Plugin | 由插件声明。部分支持 Resp | 由插件声明 | ImgG、ImgE（条件） | 统一视频、异步图片、Tripo3D、原生任务路由（按插件） | 仅已启用的绑定、协议、模型及配置生效。下表列出本站插件，包括可选上传的 `hjm_wan`。内置 Google 与 Vertex 的 Veo 参数规则见下文。统一视频创建入口传入幂等键时支持按键找回。 |
 | 62 | vLLM | Chat、Comp、Resp、Msg（透传） | Emb（透传） | - | - | 内置 Advanced Custom 预设。模型目录与透传能力取决于上游 |
 | 63 | SGLang | Chat、Comp、Resp、Msg（透传） | Emb（透传）、Rank（转换） | - | - | 内置 Advanced Custom 预设。排序转换至 /v1/rerank |
 
@@ -148,10 +148,12 @@ Gemini 和 Vertex AI 渠道中的正式 Nano Banana 型号支持 OpenAI `/v1/ima
 
 查询已有任务时，如果网关过载保护返回 HTTP 503，响应头 `Retry-After` 给出建议等待的秒数。OpenAI 格式的 `error.code` 为 `system_cpu_overloaded`、`system_memory_overloaded` 或 `system_disk_overloaded`。此时网关尚未执行本次查询，原任务仍由后台处理。请保留任务 ID，等待后重试原 GET 请求，持续过载时增加重试间隔并限制次数。不要重新提交生成请求。管理员可用响应头 `X-Oneapi-Request-Id` 在访问日志中核对触发资源及阈值。
 
-rc.53 的任务插件由 `plugins/tasks/<key>/plugin.js` 注册。选择 61 号渠道时，保存 `setting.task_plugin_key`，配置该插件的上游地址、认证和模型。已有渠道沿用原来的开关和协议。名称相同的普通同步请求仍需经过渠道匹配。后台轮询必须启用，插件及对应模型必须处于可用状态。
+rc.53 的内置任务插件由 `plugins/tasks/<key>/plugin.js` 注册。`plugins/custom/` 下的插件需在后台上传并启用。选择 61 号渠道时，保存 `setting.task_plugin_key`，配置该插件的上游地址、认证和模型。已有渠道沿用原来的开关和协议。名称相同的普通同步请求仍需经过渠道匹配。后台轮询必须启用，插件及对应模型必须处于可用状态。
 
 | 61 号渠道绑定 | 客户端使用方式 | 旧任务兼容 |
 | --- | --- | --- |
+| `sora` | `POST /v1/videos` 和 `POST /v1/video/generations` 支持本地幂等 | 与类型 1、55 的普通 OpenAI 视频创建协议一致 |
+| [`hjm_wan`](../plugins/custom/hjm_wan/README.md) | 显式绑定 61 号渠道或 60 号任务扩展。仅用 `POST /v1/videos` 提交 JSON，支持文本、图片和音频参考、首帧与首尾帧。`wan4.0` 按请求秒数，`wan4.0-clip` 按条，均可分画质定价 | 旧任务保留原插件版本记录。保留旧版本和渠道以继续查单和下载。同名模型不自动绑定，其他 WAN 渠道沿用原配置 |
 | `fluxport_video` | `POST /v1/videos` 提交 `minimax-h3-满血`，支持模型别名。仅 JSON，202 后按任务号查单 | 类型 1、55 显式启用 FluxPort 时使用相同实现。普通 MiniMax 视频归 `hailuo`，Sora 归 `sora` |
 | `alibaba` | 包括 `wanx-v1` 的受支持 Ali 异步模型可显式请求 202，普通同步图片请求按 `openai_image` 处理 | 沿用 `async_image_ali` 及历史 17 号图片任务。同步模型排除项由 `qwen.sync_image_models` 控制 |
 | `async_image_new_api` | 显式异步图片请求。按渠道填写真实上游模型或映射，保留扩展参数 | 沿用原平台、提交地址和认证快照 |
@@ -165,12 +167,13 @@ rc.53 的任务插件由 `plugins/tasks/<key>/plugin.js` 注册。选择 61 号�
 
 | 客户端入口 | 支持的渠道类型 | 说明 |
 | --- | --- | --- |
-| `POST /v1/videos` | OpenAI、Sora、Gemini、Vertex AI、Ali、Kling、Jimeng、Vidu、VolcEngine、DoubaoVideo、MiniMax、支持 openai_video 的任务插件 | 统一视频创建入口。OpenAI / Sora 显式选择 FluxPort 时接收 H3 JSON 并返回 202。Google 和 Vertex 的 Veo 使用下述时长和画质优先级。 |
-| `GET /v1/videos/:task_id` | 上述视频任务渠道 | 查询本系统任务。FluxPort 视频由后台轮询，客户端读取本地快照。旧版 Sora 的待确认或视频未就绪状态显示为 `processing`。 |
+| `POST /v1/videos` | OpenAI、Sora、Gemini、Vertex AI、Ali、Kling、Jimeng、Vidu、VolcEngine、DoubaoVideo、MiniMax、支持 openai_video 的任务插件 | 统一视频创建入口。各渠道共享客户端提供的 `Idempotency-Key`。OpenAI / Sora 默认协议按映射后的模型名适配 SD2.5 线路 1 和多尺寸线路 3 的参考素材。显式选择 FluxPort 时接收 H3 JSON 并返回 202。哈吉米 WAN 4.0 通过已绑定的 `hjm_wan` 插件创建，每次一条。Google 和 Vertex 的 Veo 使用下述时长和画质优先级。 |
+| `GET /v1/video/submissions/lookup` | 上述视频任务渠道 | 使用原令牌和 `Idempotency-Key` 找回本地任务号，无需重新发送提示词和素材，不触发创建、轮询或扣费。 |
+| `GET /v1/videos/:task_id` | 上述视频任务渠道 | 查询本系统任务。Sora、哈吉米 WAN 和 FluxPort 视频可用已耗尽额度的原令牌查单。FluxPort 视频由后台轮询，客户端读取本地快照。旧版 Sora 的待确认或视频未就绪状态显示为 `processing`。 |
 | `POST /v1/videos/:video_id/remix` | OpenAI、Sora | 只有 OpenAI 协议的 Sora/OpenAI 任务适配器实现真正的 remix 上游路径；FluxPort 配置拒绝 remix |
-| `GET /v1/videos/:task_id/content`、`HEAD /v1/videos/:task_id/content` | 已完成且具有可代理内容的视频任务 | 插件视频按鉴权规则访问，历史视频渠道的公开链接及 H3 以不可猜测的任务号访问。图片、音频和 3D 任务不能通过视频链接下载。FluxPort 通过原任务的地址和密钥下载，支持断点续传，未就绪返回 409，过期返回 410。视频代理支持 `Range` / `If-Range`，并转发 `206` / `416` 状态；视频响应不透传会阻止浏览器直接播放的上游 CSP。旧版 Sora 的本站代理链接指向原任务的上游内容接口。 |
+| `GET /v1/videos/:task_id/content`、`HEAD /v1/videos/:task_id/content` | 已完成且具有可代理内容的视频任务 | Sora 和哈吉米 WAN 任务可用已耗尽额度的原令牌下载。插件视频按鉴权规则访问，历史视频渠道的公开链接及 H3 以不可猜测的任务号访问。图片、音频和 3D 任务不能通过视频链接下载。FluxPort 通过原任务的地址和密钥下载，支持断点续传，未就绪返回 409，过期返回 410。视频代理支持 `Range` / `If-Range`，并转发 `206` / `416` 状态；视频响应不透传会阻止浏览器直接播放的上游 CSP。旧版 Sora 的本站代理链接指向原任务的上游内容接口。 |
 | `GET /v1/tasks/:key/artifacts/video/content` | 有可读取视频产物的任务 | 校验所有权或授权链接。旧版 Sora 的代理下载使用与视频接口一致的原单绑定 |
-| `POST /v1/video/generations`、`GET /v1/video/generations/:task_id` | 与统一视频任务渠道相同 | 旧版兼容入口。FluxPort 仍使用 H3 JSON 创建，旧版查询返回通用任务结构。Veo 沿用统一视频入口的计量规则。Gemini 和 Vertex 的视频任务进入成功或失败状态后直接返回本地结果。 |
+| `POST /v1/video/generations`、`GET /v1/video/generations/:task_id` | 与统一视频任务渠道相同，哈吉米 WAN 仅支持 GET | 旧版兼容入口。按键找回、创建幂等规则、SD2.5 线路 1 和多尺寸线路 3 的参考素材与统一入口一致。FluxPort 仍使用 H3 JSON 创建，旧版查询返回通用任务结构。Veo 沿用统一视频入口的计量规则。Gemini 和 Vertex 的视频任务进入成功或失败状态后直接返回本地结果。 |
 | `/kling/v1/videos/text2video`、`/kling/v1/videos/image2video` 及查询路由 | Kling | Kling 官方格式兼容入口 |
 | `POST /jimeng/` | Jimeng | 即梦官方格式入口 |
 | `POST /v1/images/generations`，请求 `async=true` 或 Header `Prefer: respond-async` | 已配置异步图片协议的渠道或上表对应的 61 号插件渠道 | 按渠道选择 Ali、New API 或 FluxPort 提交协议；协议与上游不匹配时直接报错，不降级同步 |
@@ -275,6 +278,35 @@ Idempotency-Key: 0e13221c-c3ad-47c1-839e-e7c934ba8dd6
 OpenAI 和 Sora 渠道的视频协议只支持 OpenAI 和 FluxPort。未填写时默认使用 OpenAI，网关不会按上游域名切换协议。显式配置不支持的协议时，网关会拒绝视频提交，管理员需重新选择协议并核对地址。已保存的任务若记录了不支持的视频协议，网关将跳过上游轮询，查单、下载及 remix 返回 HTTP 410。
 
 普通 OpenAI/Sora 视频渠道按兼容协议转发请求，上游实现仍需自行验证。创建和查询响应中的 `seconds` 可为 JSON 数字或字符串，`error` 可为字符串或包含 `message` 的对象；轮询收到 `pending_confirmation` 时继续等待并对客户端暂报 `processing`，收到明确的 `failed/cancelled` 时记录失败原因并结束任务。若上游明确返回 `status:"completed"` 且 `video_available:false`，任务继续轮询，对客户端暂报 `processing`，直到文件可下载。没有 `video_available` 字段的上游仍按 `completed` 判定成功。
+
+#### 普通视频创建的重复提交保护
+
+适用于 `POST /v1/videos` 和 `POST /v1/video/generations`。客户端在首次提交前生成并保存一个 `Idempotency-Key`（最多 200 个字符）。键只用于网关本地判重。不同令牌的键彼此独立。生成新视频时请换新键。
+
+- 同一用户、同一令牌、同一键在这两个入口共享一次提交机会，覆盖普通 OpenAI、Sora、FluxPort H3 以及海螺等视频插件。无键时普通 OpenAI、Sora、哈吉米 WAN 和 H3 会生成并回传一个新键，其他插件保留原行为。两次无键请求可以分别生成和计费。各插件专用路由和 remix 不在此范围内。
+- 已入库的同键重试返回原公开任务号和当前状态，已失败或已退款的任务也不会重新生成。普通视频返回 HTTP 200，H3 沿用 202。重试须保持入口、Content-Type 和 JSON 原始请求体一致，普通视频还要保持查询字符串一致。multipart 可更换自动生成的 boundary，字段顺序、各部分的头和内容须一致。更改请求或将原渠道协议从普通视频改为 H3（或反向）会返回 409。
+- 首单仍在提交时返回 409（`idempotency_in_progress`）。网关发出创建请求后不自动重发或切换渠道。普通视频在客户端断开后仍会在超时范围内接收回执并保存原单。只有确定尚未发出请求时（如本地校验失败），才能修正后复用原键。
+- 若响应丢失，用原令牌和原 `Idempotency-Key` 请求 `GET /v1/video/submissions/lookup`。返回 200 时按 `id` 继续查单。404 表示当前令牌下未找到该键，409 表示已登记但尚无可用回执，410 表示原任务已不可用。这些状态均不能证明上游未受理。请保留请求编号核实，避免换键重发。
+- 令牌在预扣后用完额度仍可找回原单，不能新建任务。若原渠道停用，已保存的回执仍可找回。已禁用、撤销、过期或无权访问原模型的令牌不能通过该接口找回任务。退款后仅在令牌因额度耗尽而暂停、未过期且余额已为正时恢复可用。
+
+#### SD2.5 参考素材
+
+使用 OpenAI 或 Sora 渠道的默认 OpenAI 视频协议，通过 `POST /v1/videos` 或 `POST /v1/video/generations` 提交 JSON。客户端继续使用本站公开模型名，网关根据渠道映射后的完整模型名选择流港分组 104 的字段格式。两条线路都要求非空 `prompt` 和 5–30 秒的整数时长 `seconds`，兼容整数形式的字符串。每次生成一条视频，允许传 `n: 1`，转发时省略。
+
+| 映射后的上游模型 | 参考素材字段 | 画质和比例 | 采用上游计费方式时的本站配置 |
+| --- | --- | --- | --- |
+| [`SD2.5-301010-线路1`](https://uselg.top/docs?model=SD2.5-301010-%E7%BA%BF%E8%B7%AF1&group_id=104&offer_id=media_3ed6f7f091e2b842616883cea4d1a744) | `images`、`videos`、`audios`，公网 HTTPS 直链 | 固定 720p，转发时省略 `resolution`。支持 21:9、16:9、4:3、1:1、3:4、9:16 | 按条定价，关闭「固定视频价格按时长计费」 |
+| [`SD2.5-多尺寸-线路3`](https://uselg.top/docs?model=SD2.5-%E5%A4%9A%E5%B0%BA%E5%AF%B8-%E7%BA%BF%E8%B7%AF3&group_id=104&offer_id=media_7a0e01abc5971403c41edba034d74665) | `reference_images`、`reference_videos`、`reference_audios`，公网 HTTP(S) 直链。首尾帧分别用 `start_frame`、`end_frame` 两个单独的地址 | 480p、720p、1080p，默认 720p。文档列出 16:9、9:16、1:1，默认 16:9 | 在公开模型下配置画质档单价，开启「固定视频价格按时长计费」 |
+
+- 定价按公开模型的现有设置执行，接入线路 1 时请核对按条开关，接入线路 3 时请核对画质单价与按秒开关。两条线路结算时，`seconds` 或 `duration` 必须为 5–30 秒的整数或整数字符串，不能超过申请时长，两者同时出现须一致。无效值不会用于追加扣费或退款。按秒计费的合法较短结果正常退差。
+- 两条线路的普通用户查单回执仅包含公开任务信息。下载使用网关内容地址，避免回传上游素材地址、凭据、额度及内部任务号。
+- 两条线路均接受表中两套参考数组名。图片也可用 `image_urls` 数组，或单个 `image`、`input_reference` 地址。同类素材只填一个字段，未使用的字段请省略。最多 30 张参考图、10 段视频和 10 段音频，按原顺序保留重复位置。普通参考图不会自动作为首尾帧使用。
+- 多尺寸线路 3 兼容 `duration`、`ratio` 和常用像素尺寸 `size`。例如 `1920x1080` 转成 `resolution: "1080p"` 和 `aspect_ratio: "16:9"`。提交与计费使用同一组参数。字段冲突、素材超限或无法识别的尺寸在预扣前返回 400。
+- 画布还提供 4:3、3:4、21:9 和 `adaptive`。线路 3 会原样转发这些比例，由上游决定是否支持。
+- 其他走 OpenAI 兼容视频通用校验的模型保留 `reference_images`、`reference_videos`、`reference_audios`、`image_urls`、`videos`、`audios`、`aspect_ratio` 和 `ratio` 的原字段名。实际支持情况取决于上游。
+- Sora 插件的普通创建请求仅允许单条输出，`n` 可省略或为 1。`seconds` 和 `duration` 同时提供时须为相同的有效整数时长。原生 Sora 的 JSON 和 multipart 请求均在预扣前校验，冲突时返回 400。
+
+#### 统一视频计价
 
 统一视频任务的按次定价可配置 480p、720p、768p、1080p、2K 单价；OpenAI/Sora（含 FluxPort）、Ali、Gemini/Vertex、Vidu、Hailuo、DoubaoVideo 按有效上游画质匹配，未配置档位保留原计费。命中画质价格后不重复应用内置分辨率倍率，计费与结算策略见 [按次视频画质定价](video-resolution-pricing.md)。
 

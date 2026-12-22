@@ -634,8 +634,17 @@ func DoTaskApiRequest(a TaskRequestBuilder, c *gin.Context, info *common.RelayIn
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
+	if info.HasVideoSubmissionReservation() {
+		// Even wildcard header overrides must not turn a locally protected
+		// video POST into a replayable request in net/http.
+		req.Header.Del("Idempotency-Key")
+		req.Header.Del("X-Idempotency-Key")
+	}
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
+	}
+	if info.HasVideoSubmissionReservation() {
+		info.DiscardUnsentSubmission = false
 	}
 	resp, err := doRequest(c, req, info)
 	if err != nil {

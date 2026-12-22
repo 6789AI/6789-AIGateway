@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -118,4 +119,89 @@ func TestTaskSubmissionExpiredLeaseRejectsStaleOwner(t *testing.T) {
 		scopeHash,
 		reclaimed.LeaseToken,
 	))
+}
+
+func TestVideoSubmissionExpiredBoundLeaseAcceptsOnlyOriginalReceipt(t *testing.T) {
+	db := setupTaskSubmissionTestDB(t)
+	// Simulate MySQL clientFoundRows on the SQLite fixture. The same public
+	// ID on a duplicate insert must not confer ownership of the original lease.
+	require.NoError(t, db.Callback().Create().After("gorm:create").Register("test:client_found_rows", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*TaskSubmission); ok && tx.RowsAffected == 0 {
+			tx.RowsAffected = 1
+		}
+	}))
+	scope := TaskSubmissionScopeHash(10, 20, "video", "late")
+	body := strings.Repeat("a", 64)
+	first, err := ReserveVideoTaskSubmission(scope, body, "original", 10, 20)
+	require.NoError(t, err)
+	require.Equal(t, TaskSubmissionOwner, first.State)
+	require.NotEmpty(t, first.LeaseToken)
+	_, err = BindTaskSubmissionChannel(scope, first.TaskID, first.LeaseToken, 89, 0, "")
+	require.NoError(t, err)
+
+	duplicate, err := ReserveVideoTaskSubmission(scope, body, first.TaskID, 10, 20)
+	require.NoError(t, err)
+	assert.Equal(t, TaskSubmissionInFlight, duplicate.State)
+	assert.Empty(t, duplicate.LeaseToken)
+	require.NoError(t, db.Model(&TaskSubmission{}).Where("scope_hash = ?", scope).Update("lease_expires_at", 0).Error)
+	expired, err := ReserveVideoTaskSubmission(scope, body, "next", 10, 20)
+	require.NoError(t, err)
+	assert.Equal(t, TaskSubmissionUncertain, expired.State)
+	assert.Equal(t, first.TaskID, expired.TaskID)
+	assert.Empty(t, expired.LeaseToken)
+
+	task := &Task{TaskID: first.TaskID, UserId: 10, Status: TaskStatusSubmitted}
+	require.NoError(t, InsertTaskWithSubmission(task, scope, first.LeaseToken))
+	replay, err := ReserveVideoTaskSubmission(scope, body, "retry", 10, 20)
+	require.NoError(t, err)
+	assert.Equal(t, TaskSubmissionReplay, replay.State)
+	assert.Equal(t, first.TaskID, replay.TaskID)
+}
+
+func TestVideoSubmissionBoundFailureRemainsUncertain(t *testing.T) {
+	setupTaskSubmissionTestDB(t)
+	scope := TaskSubmissionScopeHash(10, 20, "video", "lost-receipt")
+	body := strings.Repeat("b", 64)
+	first, err := ReserveVideoTaskSubmission(scope, body, "original", 10, 20)
+	require.NoError(t, err)
+	_, err = BindTaskSubmissionChannel(scope, first.TaskID, first.LeaseToken, 89, 2, "")
+	require.NoError(t, err)
+	require.NoError(t, FailTaskSubmission(scope, first.TaskID, first.LeaseToken))
+	for _, id := range []string{"retry", "retry-again"} {
+		retry, err := ReserveVideoTaskSubmission(scope, body, id, 10, 20)
+		require.NoError(t, err)
+		assert.Equal(t, TaskSubmissionUncertain, retry.State)
+		assert.Equal(t, first.TaskID, retry.TaskID)
+		assert.Equal(t, 89, retry.ChannelID)
+		assert.Empty(t, retry.LeaseToken)
+	}
+	conflict, err := ReserveVideoTaskSubmission(scope, strings.Repeat("c", 64), "different", 10, 20)
+	require.NoError(t, err)
+	assert.Equal(t, TaskSubmissionConflict, conflict.State)
+}
+
+func TestVideoSubmissionCanReclaimUnboundLease(t *testing.T) {
+	db := setupTaskSubmissionTestDB(t)
+	for _, state := range []string{"failed", "expired"} {
+		t.Run(state, func(t *testing.T) {
+			scope := TaskSubmissionScopeHash(10, 20, "video", state)
+			body := strings.Repeat("a", 64)
+			first, err := ReserveVideoTaskSubmission(scope, body, "original-"+state, 10, 20)
+			require.NoError(t, err)
+			if state == "failed" {
+				require.NoError(t, FailTaskSubmission(scope, first.TaskID, first.LeaseToken))
+			} else {
+				require.NoError(t, db.Model(&TaskSubmission{}).Where("scope_hash = ?", scope).Update("lease_expires_at", 0).Error)
+			}
+			retry, err := ReserveVideoTaskSubmission(scope, body, "next", 10, 20)
+			require.NoError(t, err)
+			require.Equal(t, TaskSubmissionOwner, retry.State)
+			assert.Equal(t, first.TaskID, retry.TaskID)
+			assert.NotEqual(t, first.LeaseToken, retry.LeaseToken)
+			_, err = BindTaskSubmissionChannel(scope, first.TaskID, first.LeaseToken, 1, 0, "")
+			require.Error(t, err)
+			_, err = BindTaskSubmissionChannel(scope, retry.TaskID, retry.LeaseToken, 2, 0, "")
+			require.NoError(t, err)
+		})
+	}
 }

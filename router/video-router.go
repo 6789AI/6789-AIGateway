@@ -10,11 +10,12 @@ import (
 func SetVideoRouter(router *gin.Engine) {
 	videoSharedRouter := router.Group("/v1")
 	videoSharedRouter.Use(middleware.RouteTag("relay"))
-	videoSharedRouter.Use(middleware.TokenAuth())
+	videoSharedRouter.Use(middleware.VideoSubmissionAuth)
 	videoSharedRouter.Use(middleware.SystemPerformanceCheck())
 	videoSharedRouter.POST(
 		"/video/generations",
 		middleware.PinTaskPluginEndpoint(),
+		controller.ReplayVideoSubmission,
 		middleware.TaskPluginEndpointOnly(middleware.ModelRequestRateLimit()),
 		middleware.PrepareTaskPluginEndpoint(),
 		middleware.Distribute(),
@@ -22,6 +23,8 @@ func SetVideoRouter(router *gin.Engine) {
 			controller.RelayTaskPluginEndpoint(c, controller.RelayTask)
 		},
 	)
+
+	router.GET("/v1/video/submissions/lookup", middleware.RouteTag("relay"), middleware.TaskQueryTokenAuth(), controller.LookupVideoSubmission)
 
 	videoQueries := router.Group("/v1", middleware.RouteTag("relay"), middleware.VideoTaskQueryAuth, middleware.Distribute())
 

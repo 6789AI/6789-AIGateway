@@ -82,3 +82,28 @@ func TestTaskQuotaDetailsAreAdminOnly(t *testing.T) {
 	assert.Equal(t, task.FailReason, public.FailReason)
 	assert.Equal(t, task.Data, public.Data)
 }
+
+func TestHJMVideoTaskHistoryProtectsProviderReceipt(t *testing.T) {
+	task := &model.Task{
+		TaskID: "public-job", Platform: constant.TaskPlatformHJMWan, Status: model.TaskStatusSuccess,
+		Properties:  model.Properties{OriginModelName: "public-alias", UpstreamModelName: "wan4.0", Input: "private-input"},
+		PrivateData: model.TaskPrivateData{UpstreamTaskID: "private-job", ResultURL: "https://private-link/file"},
+		Data:        []byte(`{"id":"private-job","url":"https://private-link/file","charged_amount":78}`),
+	}
+	public := TaskModel2Dto(task)
+	raw, err := common.Marshal(public)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "private-")
+	assert.NotContains(t, string(raw), "charged_amount")
+	assert.NotContains(t, string(raw), "wan4.0")
+	assert.Contains(t, string(public.Data), "public-alias")
+	assert.Contains(t, public.ResultURL, "/v1/videos/public-job/content")
+	admin := TaskModel2Dto(task, true)
+	assert.Equal(t, task.Data, admin.Data)
+	assert.Equal(t, task.PrivateData.ResultURL, admin.ResultURL)
+
+	// An unrelated plugin can use the same model name and its own receipt.
+	task.Platform = "other_video"
+	task.Data = []byte(`{"provider_field":"example"}`)
+	assert.Equal(t, task.Data, TaskModel2Dto(task).Data)
+}

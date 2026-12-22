@@ -80,10 +80,12 @@ func TestPrepareFluxPortImageSubmissionIsolatesUsersAndBlocksConcurrentDuplicate
 	assert.NotEqual(t, info1.UpstreamIdempotencyKey, otherInfo.UpstreamIdempotencyKey)
 }
 
-func TestPrepareOpenAIVideoSkipsFluxPortReservation(t *testing.T) {
+func TestPrepareOpenAIVideoReservesLocallyAndRejectsProtocolChange(t *testing.T) {
 	setupTaskIdempotencyControllerDB(t)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(`{"model":"video-alias","prompt":"sky","seconds":8}`))
+	t.Cleanup(func() { common.CleanupBodyStorage(c) })
+	c.Request.Header.Set("Content-Type", "application/json")
 	c.Request.Header.Set("Idempotency-Key", "ordinary-video")
 	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeSora)
 	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, relaykitdto.ChannelOtherSettings{VideoProtocol: relaykitdto.VideoProtocolOpenAI})
@@ -91,8 +93,18 @@ func TestPrepareOpenAIVideoSkipsFluxPortReservation(t *testing.T) {
 	handled, taskErr := prepareTaskSubmission(c, info)
 	require.Nil(t, taskErr)
 	assert.False(t, handled)
-	assert.Empty(t, info.TaskSubmissionScope)
+	assert.NotEmpty(t, info.TaskSubmissionScope)
 	assert.Empty(t, info.UpstreamIdempotencyKey)
+
+	// A simultaneous request routed to H3 must not acquire a second lease,
+	// even before the ordinary submission has bound a channel.
+	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, relaykitdto.ChannelOtherSettings{VideoProtocol: relaykitdto.VideoProtocolFluxPort})
+	retry := &relaycommon.RelayInfo{UserId: 10, TokenId: 20, RelayMode: relayconstant.RelayModeVideoSubmit, TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	_, taskErr = prepareTaskSubmission(c, retry)
+	require.NotNil(t, taskErr)
+	assert.Equal(t, http.StatusConflict, taskErr.StatusCode)
+	assert.Equal(t, "idempotency_conflict", taskErr.Code)
+	assert.Empty(t, retry.TaskSubmissionScope)
 }
 
 func TestPrepareFluxPortImageSubmissionRestoresBoundChannelMetadataAndKey(t *testing.T) {
