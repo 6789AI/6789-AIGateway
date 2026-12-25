@@ -43,34 +43,41 @@ func postHJMPluginCommand(t *testing.T, f fluxVideoFixture, path string, payload
 	return result.Get("data")
 }
 
-func setupHJMVideo(t *testing.T, channelType int, upstream http.HandlerFunc) fluxVideoFixture {
+func setupUploadedHJMVideo(t *testing.T, channelType int, upstream http.HandlerFunc, pluginKey, models, mapping string) fluxVideoFixture {
 	t.Helper()
 	allowLegacySoraTestUpstream(t)
 	f := setupFluxVideo(t, channelType, upstream)
+	SetTaskRouter(f.engine)
 	require.NoError(t, model.DB.AutoMigrate(&model.TaskPlugin{}, &model.Option{}, &model.SystemTask{}))
 	f.engine.POST("/api/plugin/task", controller.UploadTaskPlugin)
 	f.engine.POST("/api/plugin/task/:key/activate", controller.ActivateTaskPlugin)
 	previous := slices.Collect(maps.Values(jsplugin.DefaultRegistry.OverridePlugins()))
 	t.Cleanup(func() { assert.NoError(t, jsplugin.DefaultRegistry.ReplaceOverrides(previous)) })
-	source, err := os.ReadFile("../plugins/custom/hjm_wan/plugin.js")
+	source, err := os.ReadFile("../plugins/custom/" + pluginKey + "/plugin.js")
 	require.NoError(t, err)
 	installed := postHJMPluginCommand(t, f, "", map[string]string{"source": string(source)})
 	require.True(t, installed.Get("plugin.active").Bool())
 
 	var ch model.Channel
 	require.NoError(t, model.DB.First(&ch, f.channelID).Error)
-	ch.Models = "wan4.0,wan4.0-clip,wan-alias"
-	ch.ModelMapping = common.GetPointer(`{"wan-alias":"wan4.0"}`)
+	ch.Models = models
+	ch.ModelMapping = common.GetPointer(mapping)
 	ch.SetOtherSettings(dto.ChannelOtherSettings{DisableTaskPollingSleep: true})
 	if channelType == constant.ChannelTypeNewAPI {
 		ch.BaseURL = common.GetPointer(ch.GetBaseURL() + "/v1/")
-		ch.SetSetting(dto.ChannelSettings{TaskExtendPluginKeys: []string{"hjm_wan"}})
+		ch.SetSetting(dto.ChannelSettings{TaskExtendPluginKeys: []string{pluginKey}})
 	} else {
-		ch.SetSetting(dto.ChannelSettings{TaskPluginKey: "hjm_wan"})
+		ch.SetSetting(dto.ChannelSettings{TaskPluginKey: pluginKey})
 	}
 	require.NoError(t, model.DB.Save(&ch).Error)
 	require.NoError(t, ch.UpdateAbilities(nil))
 	model.InitChannelCache()
+	return f
+}
+
+func setupHJMVideo(t *testing.T, channelType int, upstream http.HandlerFunc) fluxVideoFixture {
+	t.Helper()
+	f := setupUploadedHJMVideo(t, channelType, upstream, "hjm_wan", "wan4.0,wan4.0-clip,wan-alias", `{"wan-alias":"wan4.0"}`)
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"wan4.0":0.5,"wan4.0-clip":0.5,"wan-alias":0.5}`))
 	// Leave the duration switch at its default, including for the per-clip
 	// model. Its billable quantity is one clip, never the requested seconds.
@@ -199,7 +206,7 @@ func TestHJMVideoHotUpdateWithOutstandingTask(t *testing.T) {
 		case "GET /v1/videos/private-job-2/content":
 			downloads.Add(1)
 			w.Header().Set("Content-Type", "video/mp4")
-			fmt.Fprint(w, "video-bytes")
+			fmt.Fprint(w, hjmTestMP4)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -270,7 +277,7 @@ func TestHJMVideoHotUpdateWithOutstandingTask(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, anonymous.Code)
 	assert.Zero(t, downloads.Load())
 	content := f.request(t, "/v1/videos/"+secondID+"/content", "", "", http.StatusOK)
-	assert.Equal(t, "video-bytes", content.Body.String())
+	assert.Equal(t, hjmTestMP4, content.Body.String())
 	assert.EqualValues(t, 1, downloads.Load())
 	assert.EqualValues(t, 2, posts.Load())
 	var user model.User

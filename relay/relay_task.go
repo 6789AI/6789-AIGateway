@@ -28,6 +28,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
 	relaykitdto "github.com/QuantumNous/new-api/relaykit/dto"
+	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -135,7 +136,7 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	if err != nil {
 		return service.TaskErrorWrapper(err, "get_origin_task_failed", http.StatusInternalServerError, common.UpstreamAddresses(c)...)
 	}
-	if !exist || originTask.Platform.IsFluxPort() {
+	if !exist || originTask.Platform.IsFluxPort() || (info.Action == constant.TaskActionRemix && originTask.IsHJMVideo()) {
 		return service.TaskErrorWrapperLocal(errors.New("task_origin_not_exist"), "task_not_exist", http.StatusBadRequest)
 	}
 
@@ -266,12 +267,30 @@ func ApplyOriginTaskAffinity(c *gin.Context, info *relaycommon.RelayInfo) *dto.T
 	return ApplyChannelPin(c, info)
 }
 
+// A rejected HJM request can contain signed media, private job IDs or billing
+// data. A parser error can also include the plugin source location. Use only
+// host-defined codes for both the response and the error sent to report hooks.
+// Operators can correlate the HTTP status and upstream request ID in the log.
+func hjmVideoSubmissionError(status int, code string, uncertain bool) *dto.TaskError {
+	message := "Video submission could not be confirmed. Check the original task before resubmitting."
+	switch {
+	case code == "insufficient_quota":
+		message = common.UpstreamQuotaErrorMessage
+	case status == http.StatusBadRequest || status == http.StatusUnprocessableEntity:
+		message = "Video request rejected. Check the prompt, parameters and reference media."
+	}
+	return &dto.TaskError{
+		Code: code, StatusCode: status, NoRetry: uncertain,
+		Message: message, Error: fmt.Errorf("video submission failed (%s)", code),
+	}
+}
+
 // RelayTaskSubmit 完成 task 提交的全部流程（每次尝试调用一次）：
 // 刷新渠道元数据 → 确定 platform/adaptor → 验证请求 →
 // 估算计费(EstimateBilling) → 计算价格 → 预扣费（重试时补足差额）→
 // 构建/发送/解析上游请求 → 提交后计费调整(AdjustBillingOnSubmit)。
 // 共享控制器编排负责未落库退款、最终额度预留、落库和结算。
-func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitResult, *dto.TaskError) {
+func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskSubmitResult, submitErr *dto.TaskError) {
 	info.InitChannelMeta(c)
 
 	// The attempt's late request plugins see the client body before it is
@@ -319,6 +338,32 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		platform = GetTaskPlatform(c)
 	}
 	platform, adaptor := getTaskAdaptorForRequest(c, platform)
+	if platform.IsHJMVideo() {
+		// Configuration and metering errors can include the plugin key, a
+		// mapped model or hook output. Keep the code and retry policy but
+		// don't pass that detail to the caller or the submission report.
+		defer func() {
+			if submitErr == nil {
+				return
+			}
+			var message string
+			switch submitErr.Code {
+			case "invalid_api_platform", "task_plugin_disabled", "model_mapping_failed", "build_request_failed":
+				message = "Video service unavailable. Contact support with your request ID."
+			case "model_price_error":
+				message = "Pricing is unavailable for this video model. Contact support with your request ID."
+			case "plugin_usage_invalid", "invalid_video_resolution":
+				message = "Check the requested video duration and resolution."
+			case "build_task_polling_config_failed":
+				message = "Video submission could not be confirmed. Check the original task before resubmitting."
+				submitErr.NoRetry = true
+			default:
+				return
+			}
+			submitErr.Message, submitErr.Error = message, errors.New(message)
+			submitErr.Data, submitErr.Upstream = nil, nil
+		}()
+	}
 	if adaptor == nil {
 		code, message := TaskPlatformUnavailableError(platform)
 		return nil, service.TaskErrorWrapperLocal(errors.New(message), code, http.StatusBadRequest)
@@ -542,27 +587,32 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		if isFluxVideo {
 			return nil, service.TaskErrorWrapper(errors.New("FluxPort video submission could not be confirmed. Contact support with your request ID before resubmitting."), "video_submission_uncertain", http.StatusBadGateway)
 		}
+		if platform.IsHJMVideo() {
+			// The transport wraps failures from Client.Do with this code. A
+			// local URL or header setup failure has not sent a POST yet.
+			apiErr, ok := errors.AsType[*relaytypes.NewAPIError](err)
+			return nil, hjmVideoSubmissionError(http.StatusInternalServerError, "do_request_failed", ok && apiErr.GetErrorCode() == relaytypes.ErrorCodeDoRequestFailed)
+		}
 		return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError, common.UpstreamAddresses(c)...)
 	}
 	if resp == nil {
+		if platform.IsHJMVideo() {
+			return nil, hjmVideoSubmissionError(http.StatusBadGateway, "fail_to_fetch_task", true)
+		}
 		return nil, service.TaskErrorWrapperLocal(errors.New("upstream returned an empty response"), "fail_to_fetch_task", http.StatusBadGateway)
 	}
 	defer resp.Body.Close()
 	// Any 2xx is a successful submission: task APIs commonly answer 201 Created
 	// or 202 Accepted, and parseSubmitResponse receives the exact status code.
 	if !platform.IsFluxPort() && resp.StatusCode/100 != 2 {
-		// Non-2xx replies bypass the JS parser. HJM may include signed media
-		// URLs, private job IDs or billing details even in validation errors.
-		if platform == constant.TaskPlatformHJMWan {
+		// Non-2xx replies bypass the JS parser. Read a bounded prefix for
+		// quota classification only. A gateway failure can hide an accepted job.
+		if platform.IsHJMVideo() {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, jsplugin.MaxRejectedBodyBytes))
 			if common.IsQuotaError(string(body)) {
-				return nil, service.TaskErrorWrapper(errors.New(common.UpstreamQuotaErrorMessage), "insufficient_quota", resp.StatusCode)
+				return nil, hjmVideoSubmissionError(resp.StatusCode, "insufficient_quota", resp.StatusCode >= http.StatusInternalServerError)
 			}
-			message := "Video submission could not be confirmed. Check the original task before resubmitting."
-			if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity {
-				message = "Video request rejected. Check the prompt, parameters and reference media."
-			}
-			return nil, service.TaskErrorWrapper(errors.New(message), "fail_to_fetch_task", resp.StatusCode)
+			return nil, hjmVideoSubmissionError(resp.StatusCode, "fail_to_fetch_task", resp.StatusCode >= http.StatusInternalServerError)
 		}
 		pinned, _ := common.GetContextKeyType[jsplugin.PinnedRoute](c, jsplugin.ContextKeyPinnedRoute)
 		if pinned.Route.Type == jsplugin.RouteTypeSubmit && pinned.Route.UpstreamError == jsplugin.RouteUpstreamErrorStructured {
@@ -580,9 +630,17 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// task barrier and billing settlement.
 	parsed, taskErr := adaptor.ParseResponse(c, resp, info)
 	if taskErr != nil {
+		if platform.IsHJMVideo() {
+			failure := hjmVideoSubmissionError(taskErr.StatusCode, taskErr.Code, true)
+			failure.LocalError = taskErr.LocalError
+			return nil, failure
+		}
 		return nil, taskErr
 	}
 	if parsed == nil {
+		if platform.IsHJMVideo() {
+			return nil, hjmVideoSubmissionError(http.StatusBadGateway, "plugin_submit_response_invalid", true)
+		}
 		return nil, service.TaskErrorWrapperLocal(errors.New("task adaptor returned an empty response"), "plugin_submit_response_invalid", http.StatusBadGateway)
 	}
 
@@ -798,6 +856,8 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		if retry := fluxport.VideoRetryAfter(originTask); retry != "" {
 			c.Header("Retry-After", retry)
 		}
+	} else if originTask.IsHJMVideo() {
+		c.Header("Cache-Control", "private, no-store")
 	} else if realtimeResp := tryRealtimeFetch(c.Request.Context(), originTask, isOpenAIVideoAPI); len(realtimeResp) > 0 {
 		respBody = realtimeResp
 		return
@@ -805,12 +865,16 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 
 	// OpenAI Video API 格式: 走各 adaptor 的 ConvertToOpenAIVideo
 	if isOpenAIVideoAPI {
-		adaptor := GetTaskAdaptor(originTask.Platform)
+		platform := originTask.VideoPlatform()
+		adaptor := GetTaskAdaptor(platform)
+		converter, ok := adaptor.(channel.OpenAIVideoConverter)
+		if platform.IsHJMVideo() && !ok {
+			return nil, service.TaskErrorWrapperLocal(errors.New("Video query temporarily unavailable"), "video_unavailable", http.StatusServiceUnavailable)
+		}
 		if adaptor == nil {
 			taskResp = service.TaskErrorWrapperLocal(fmt.Errorf("invalid channel id: %d", originTask.ChannelId), "invalid_channel_id", http.StatusBadRequest)
 			return
 		}
-		converter, ok := adaptor.(channel.OpenAIVideoConverter)
 		if !ok {
 			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("not_implemented:%s", originTask.Platform), "not_implemented", http.StatusNotImplemented)
 		}
@@ -829,6 +893,9 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 			respBody, err = converter.ConvertToOpenAIVideo(originTask)
 		}
 		if err != nil {
+			if platform.IsHJMVideo() {
+				return nil, service.TaskErrorWrapperLocal(errors.New("Failed to read video task"), "convert_to_openai_video_failed", http.StatusInternalServerError)
+			}
 			return nil, service.TaskErrorWrapper(err, "convert_to_openai_video_failed", http.StatusInternalServerError)
 		}
 		return respBody, nil
@@ -1009,7 +1076,12 @@ func TaskModel2Dto(task *model.Task, admin ...bool) *dto.TaskDto {
 	if task.RequiresVideoReceiptRedaction() {
 		if isAdmin {
 			result.FailReason = common.PublicErrorText(task.FailReason)
+			result.Data = task.DiagnosticData()
 		} else {
+			if task.IsHJMVideo() {
+				result.Platform = ""
+				result.Progress = task.PublicProgress()
+			}
 			receipt := service.PublicVideoReceipt(task)
 			result.Data, _ = common.Marshal(receipt)
 			result.ResultURL, _ = receipt["url"].(string)

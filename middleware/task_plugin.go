@@ -904,6 +904,7 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 		var resolvedBodyText json.RawMessage
 		var failures []string
 		rejectedPlugins := make(map[string][]string)
+		showCandidateKeys := len(candidates) > 1
 		for _, candidate := range candidates {
 			candidateContext := protocolContext
 			candidateContext.Protocol = candidate.Protocol
@@ -936,6 +937,12 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			if detail != "" {
 				logger.LogWarn(c, common.LogText("task_plugin subsystem=endpoint event=prepare_rejected generation=%d plugin=%q stage=parse_request reason=%s err=%q elapsed_ms=%d",
 					pinned.Generation.Number, candidate.Plugin.Meta.Key, reason, detail, time.Since(hookStarted).Milliseconds()))
+				// HJM validation can refer to a private mapped model. Keep only
+				// field hints and don't prefix errors with the plugin key.
+				if constant.TaskPlatform(candidate.Plugin.Meta.Key).IsHJMVideo() {
+					showCandidateKeys = false
+					detail = taskjsplugin.HJMVideoRequestHint(callErr)
+				}
 				if _, seen := rejectedPlugins[detail]; !seen {
 					failures = append(failures, detail)
 				}
@@ -950,7 +957,7 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			}
 		}
 		if len(accepted) == 0 {
-			if len(candidates) > 1 {
+			if showCandidateKeys {
 				for index, detail := range failures {
 					failures[index] = strings.Join(rejectedPlugins[detail], ", ") + ": " + detail
 				}

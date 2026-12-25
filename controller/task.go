@@ -39,6 +39,7 @@ var (
 )
 
 func GetTask(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	task, exists, err := model.GetByTaskId(c.GetInt("id"), c.Param("key"))
 	if err != nil {
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to query task")
@@ -62,7 +63,7 @@ func GetTask(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"task_id":     task.TaskID,
 		"status":      task.Status,
-		"progress":    task.Progress,
+		"progress":    task.PublicProgress(),
 		"fail_reason": failReason,
 		"created_at":  createdAt,
 		"finished_at": task.FinishTime,
@@ -172,7 +173,7 @@ func projectTaskArtifacts(task *model.Task) ([]relaychannel.TaskArtifact, error)
 	if task == nil || task.Status != model.TaskStatusSuccess || !taskHasPluginExecution(task) || !task.ResultRetrievable() {
 		return []relaychannel.TaskArtifact{}, nil
 	}
-	adaptor := relay.GetTaskAdaptor(task.Platform)
+	adaptor := relay.GetTaskAdaptor(task.VideoPlatform())
 	if adaptor == nil {
 		return nil, errTaskArtifactPluginUnavailable
 	}
@@ -224,7 +225,7 @@ func initTaskArtifactAdaptor(task *model.Task) (relaychannel.TaskAdaptor, error)
 	if err != nil {
 		return nil, fmt.Errorf("%w: channel unavailable", errTaskArtifactPluginUnavailable)
 	}
-	adaptor := relay.GetTaskAdaptor(task.Platform)
+	adaptor := relay.GetTaskAdaptor(task.VideoPlatform())
 	if adaptor == nil {
 		return nil, errTaskArtifactPluginUnavailable
 	}
@@ -420,6 +421,7 @@ func taskArtifactClientHeaders(headers http.Header) map[string]string {
 */
 
 func GetAllTask(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	pageInfo := common.GetPageQuery(c)
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
@@ -431,6 +433,7 @@ func GetAllTask(c *gin.Context) {
 }
 
 func GetUserTask(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	pageInfo := common.GetPageQuery(c)
 	userID := c.GetInt("id")
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)

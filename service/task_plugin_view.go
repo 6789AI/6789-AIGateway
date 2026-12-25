@@ -5,7 +5,6 @@ import (
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
@@ -22,11 +21,14 @@ func BuildTaskPluginView(task *model.Task) (dto.TaskView, error) {
 		TaskID:     task.TaskID,
 		Platform:   string(task.Platform),
 		Status:     string(task.Status),
-		Progress:   task.Progress,
+		Progress:   task.PublicProgress(),
 		FailReason: task.PublicFailReason(),
 		CreatedAt:  createdAt,
 		UpdatedAt:  task.UpdatedAt,
 		FinishedAt: task.FinishTime,
+	}
+	if task.IsHJMVideo() {
+		view.Platform = ""
 	}
 	if task.IsUpstreamQuotaFailure() {
 		view.FailReason = common.UpstreamQuotaErrorMessage
@@ -68,9 +70,22 @@ func PublicVideoReceipt(task *model.Task) map[string]any {
 	if available {
 		data["url"] = taskcommon.BuildProxyURL(task.TaskID)
 	}
-	// HJM provides authenticated downloads and needs no vendor fields in a
-	// public receipt. The remaining optional fields belong to SD2.5.
-	if task.Platform == constant.TaskPlatformHJMWan {
+	// The HJM presenters need only the reconciliation signal. Never pass the
+	// original metadata object through, even when the task is still pending.
+	if task.IsHJMVideo() {
+		if task.Status == model.TaskStatusInProgress {
+			var flags struct {
+				Status   string `json:"status"`
+				Metadata struct {
+					ReconciliationRequired bool `json:"reconciliation_required"`
+				} `json:"metadata"`
+			}
+			_ = common.Unmarshal(task.Data, &flags)
+			if flags.Metadata.ReconciliationRequired || flags.Status == "unknown" ||
+				flags.Status == "accepted_unconfirmed" || flags.Status == "pending_confirmation" {
+				data["metadata"] = map[string]bool{"reconciliation_required": true}
+			}
+		}
 		return data
 	}
 	var raw map[string]any

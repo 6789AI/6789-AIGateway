@@ -200,7 +200,9 @@ func VideoProxy(c *gin.Context) {
 		}
 	}
 	if descriptor == nil {
-		if isTaskMediaFallbackLoop(resultURL, task.TaskID) {
+		// HJM content is only available through the plugin's authenticated
+		// request. Never fall back to a provider URL in an old receipt.
+		if task.IsHJMVideo() || isTaskMediaFallbackLoop(resultURL, task.TaskID) {
 			writeTaskMediaProxyError(c, &taskMediaProxyError{
 				status: http.StatusGone, code: "artifact_gone",
 				message: "Artifact content is no longer available",
@@ -226,6 +228,12 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		}
 	}
 	rawURL := strings.TrimSpace(descriptor.URL)
+	if task.IsHJMVideo() && (descriptor.Credentialless || len(descriptor.ContentPath) != 0 || strings.HasPrefix(rawURL, "data:")) {
+		return &taskMediaProxyError{
+			status: http.StatusBadGateway, code: "artifact_request_rejected",
+			message: "Invalid video content request", err: errTaskMediaRequestRejected,
+		}
+	}
 	if rawURL == "" {
 		return &taskMediaProxyError{
 			status: http.StatusGone, code: "artifact_gone",
@@ -365,6 +373,12 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 	if len(descriptor.ContentPath) == 0 {
 		clientHeaders = taskArtifactClientHeaders(c.Request.Header)
 	}
+	if task.IsHJMVideo() && strings.Contains(clientHeaders["Range"], ",") {
+		// Multipart byte ranges can carry provider headers in the body.
+		// Ignore the range and serve the full representation instead.
+		delete(clientHeaders, "Range")
+		req.Header.Del("Range")
+	}
 	for name, value := range clientHeaders {
 		req.Header.Set(name, value)
 	}
@@ -399,6 +413,11 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 	}
 	defer resp.Body.Close()
 
+	if task.IsHJMVideo() {
+		if err := prepareHJMVideoDownload(c.Request.Method, clientHeaders["Range"], resp); err != nil {
+			return err
+		}
+	}
 	if task.Platform == constant.TaskPlatformFluxPortVideo && !prepareFluxPortVideoDownload(c, resp) {
 		return nil
 	}
@@ -413,7 +432,8 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		setTaskMediaResponseSecurityHeaders(c.Writer.Header())
 		c.Status(resp.StatusCode)
 		c.Writer.WriteHeaderNow()
-		if c.Request.Method == http.MethodHead || resp.StatusCode == http.StatusNotModified {
+		if c.Request.Method == http.MethodHead || resp.StatusCode == http.StatusNotModified ||
+			(task.IsHJMVideo() && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable) {
 			return nil
 		}
 		if _, err := io.Copy(c.Writer, resp.Body); err != nil {

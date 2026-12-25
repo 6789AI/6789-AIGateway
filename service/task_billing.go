@@ -215,9 +215,15 @@ func appendTaskLogInfo(task *model.Task, other *model.LogOther) {
 		// persisted, so no artifact can be retrieved for this task.
 		other.SetPublic("result_discarded", true)
 	}
-	if task.PrivateData.Execution != nil {
-		AppendTaskPluginAuditInfo(other, task.PrivateData.Execution.TaskPlugin)
+	var snapshot *model.TaskPluginSnapshot
+	if exec := task.PrivateData.Execution; exec != nil {
+		snapshot = exec.TaskPlugin
 	}
+	if task.IsHJMVideo() && (snapshot == nil || snapshot.Key == "") {
+		// Retain the visibility rule on refunds of tasks predating snapshots.
+		snapshot = &model.TaskPluginSnapshot{Key: string(task.VideoPlatform())}
+	}
+	AppendTaskPluginAuditInfo(other, snapshot)
 	if task.PrivateData.UpstreamTaskID == "" && task.PrivateData.NodeName == "" {
 		return
 	}

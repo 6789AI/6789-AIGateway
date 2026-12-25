@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -115,8 +116,6 @@ func assignDisplayLogIds(logs []*Log, startIdx int) {
 
 func formatUserLogs(logs []*Log, startIdx int) {
 	for i := range logs {
-		logs[i].ChannelName = ""
-		logs[i].UpstreamRequestId = ""
 		logs[i].formatForViewer(logOtherVisibilityUser)
 	}
 	assignDisplayLogIds(logs, startIdx)
@@ -140,7 +139,14 @@ func FormatRootLogs(logs []*Log) {
 
 func (log *Log) formatForViewer(visibility logOtherVisibility) {
 	if visibility == logOtherVisibilityUser {
+		// The owner list, token lookup and streaming export share this boundary.
+		log.ChannelName = ""
+		log.UpstreamRequestId = ""
 		otherMap, _ := common.StrToMap(log.Other)
+		if isHJMVideoLog(otherMap) {
+			log.formatPublicVideoLog(otherMap)
+			return
+		}
 		switch log.Type {
 		case LogTypeError:
 			// 在用户查询时处理，兼容未记录标记的历史渠道错误，管理员仍可排查原文。
@@ -178,6 +184,85 @@ func (log *Log) formatForViewer(visibility logOtherVisibility) {
 		log.Content = common.PublicErrorText(log.Content)
 	}
 	log.Other = common.PublicErrorFieldsJSON(formatLogOtherJSON(log.Other, visibility))
+}
+
+func isHJMVideoLog(other map[string]any) bool {
+	for _, scope := range []string{logOtherAdminInfoKey, logOtherRootInfoKey} {
+		info, _ := other[scope].(map[string]any)
+		plugin, _ := info["task_plugin"].(map[string]any)
+		key, _ := plugin["key"].(string)
+		if constant.TaskPlatform(key).IsHJMVideo() {
+			return true
+		}
+	}
+	return false
+}
+
+// Project historical logs on read. Keep the gateway's own pricing facts and
+// identifiers, including large integer balances, without exposing mappings,
+// provider diagnostics or copies of errors in localized content_parts.
+func (log *Log) formatPublicVideoLog(other map[string]any) {
+	var fields map[string]json.RawMessage
+	if err := common.UnmarshalJsonStr(log.Other, &fields); err != nil || fields == nil {
+		fields = make(map[string]json.RawMessage)
+	}
+	for key := range fields {
+		switch key {
+		case "task_id", "is_task", "task_sync", "status_code", "result_discarded",
+			"model_price", "model_ratio", "group_ratio", "user_group_ratio", "resolution_price",
+			"video_resolution", "seconds", "clips", "billing_source", "billing_preference",
+			"billing_mode", "expr_b64", "matched_tier", "promotion_free_usage",
+			"pre_consumed_quota", "actual_quota", "wallet_quota_deducted", "subscription_id",
+			"subscription_pre_consumed", "subscription_post_delta", "subscription_plan_id",
+			"subscription_plan_title", "subscription_total", "subscription_used",
+			"subscription_remain", "subscription_consumed":
+		case "request_path":
+			// The direct task entry includes the internal plugin key.
+			if other[key] != "/v1/videos" && other[key] != "/v1/video/generations" {
+				delete(fields, key)
+			}
+		case "usage_facts":
+			facts, _ := other[key].(map[string]any)
+			public := make(map[string]any)
+			for _, name := range []string{"seconds", "clips"} {
+				if value, ok := facts[name].(float64); ok {
+					public[name] = value
+				}
+			}
+			switch facts["resolution"] {
+			case "480p", "720p", "1080p":
+				public["resolution"] = facts["resolution"]
+			}
+			fields[key], _ = common.Marshal(public)
+		case logOtherContentPartsKey:
+			if log.Type != LogTypeConsume {
+				delete(fields, key)
+			}
+		default:
+			delete(fields, key)
+		}
+	}
+	switch log.Type {
+	case LogTypeError:
+		admin, _ := other[logOtherAdminInfoKey].(map[string]any)
+		code, _ := other["error_code"].(string)
+		if admin["upstream_quota_error"] == true || common.IsQuotaError(code, log.Content) {
+			log.Content = common.UpstreamQuotaErrorMessage
+		} else {
+			log.Content = "Video request failed. Contact support with your request ID."
+		}
+	case LogTypeRefund:
+		log.Content = "Video task refunded."
+		if reason, ok := other["reason"].(string); ok {
+			message := log.Content
+			if common.IsQuotaError(reason) {
+				message = common.UpstreamQuotaErrorMessage
+			}
+			fields["reason"], _ = common.Marshal(message)
+		}
+	}
+	data, _ := common.Marshal(fields)
+	log.Other = common.PublicErrorFieldsJSON(string(data))
 }
 
 func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
@@ -705,7 +790,6 @@ func StreamUserLogs(ctx context.Context, userId int, filter LogFilter, fn func(*
 	return streamLogs(tx, "logs.id desc", func(log *Log) error {
 		count++
 		log.Id = count
-		log.ChannelName = ""
 		log.formatForViewer(logOtherVisibilityUser)
 		return fn(log)
 	})

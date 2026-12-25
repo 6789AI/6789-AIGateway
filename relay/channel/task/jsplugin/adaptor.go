@@ -84,6 +84,54 @@ type TaskAdaptor struct {
 func New(plugin *pluginruntime.LoadedPlugin) *TaskAdaptor { return &TaskAdaptor{plugin: plugin} }
 func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo)   { a.info = info }
 
+// HJMVideoRequestHint is shared by protocol decoding, request rewrites and
+// direct /v1/tasks submissions. Never echo a JS exception: the hook can see
+// a mapped model and, when building a request, the channel credentials.
+func HJMVideoRequestHint(err error) string {
+	const fallback = "Video request rejected. Check the prompt, parameters and reference media."
+	hook, ok := errors.AsType[*pluginruntime.HookError](err)
+	if !ok {
+		return fallback
+	}
+	switch hook.Message {
+	case "n must be 1", "A last frame requires a first frame", "Expected a public HTTPS media URL",
+		"Invalid media hostname", "Invalid media IP address", "Media hostname must be public", "Media IP address must be public",
+		"references must be an array of at most 30 items", "Supply 1 to 60 references or omit the field",
+		"Each reference needs type, role 'reference' and source", "Reference type must be image, video or audio",
+		"Expected an image with role first_frame and a source URL", "Expected an image with role last_frame and a source URL",
+		"Use only one of first_frame_image and first_frame", "Use only one of last_frame_image and last_frame",
+		"Use only one of images and reference_images", "Use only one of videos and reference_videos", "Use only one of audios and reference_audios",
+		"Invalid image list, maximum 50", "Invalid audio list, maximum 10",
+		"prompt must contain 1 to 7000 characters", "prompt must contain 1 to 20000 characters",
+		"seconds must be an integer from 2 to 45", "seconds must be an integer from 3 to 45",
+		"seconds must be an integer from 4 to 45", "seconds must be an integer from 4 to 30",
+		"Video references require an explicit duration of 6 to 30 seconds",
+		"resolution must be 480p, 720p or 1080p",
+		"Use one frame format: references, images, or first_frame and last_frame",
+		"Supply one or two frames, or omit the list for text only",
+		"Do not combine frame inputs with reference images or audio",
+		"Do not mix references with images or audios", "Do not mix references with separate media lists",
+		"Supply media URL arrays with at most 30 items in total", "At most 10 videos and 10 audio files are allowed",
+		"At most 50 images and 10 audio files are allowed", "Only image and audio references are supported":
+		return hook.Message
+	}
+	switch {
+	case strings.HasPrefix(hook.Message, "Unsupported resolution"):
+		return "Unsupported resolution for this video model."
+	case strings.HasPrefix(hook.Message, "Unsupported aspect_ratio"), hook.Message == "Unsupported C19 aspect_ratio":
+		return "Unsupported aspect_ratio for this video model."
+	case strings.HasPrefix(hook.Message, "Unsupported ") && strings.Contains(hook.Message, " field:"):
+		return "Unsupported video request field."
+	case strings.HasSuffix(hook.Message, "audio needs at least one image"):
+		return "This video model needs at least one image with audio."
+	case strings.HasSuffix(hook.Message, "requires a first frame"):
+		return "This video model requires a first frame."
+	case strings.Contains(hook.Message, "JSON"), strings.Contains(hook.Message, "application/json"):
+		return "Use a JSON request with public HTTPS media URLs."
+	}
+	return fallback
+}
+
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
 	c.Set(pluginruntime.ContextKeyEffectiveImageRequest, nil)
 	if pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedEndpoint); exists {
@@ -108,6 +156,9 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 					resolved, resolvedOK, requestBodyText := decoded.Result, decoded.Result != nil, decoded.RequestBodyText
 					resolvedModel, modelOK := resolved["model"].(string)
 					if callErr != nil || !resolvedOK || !modelOK || resolvedModel != pinned.Model {
+						if constant.TaskPlatform(a.plugin.Meta.Key).IsHJMVideo() {
+							return service.TaskErrorWrapperLocal(errors.New(HJMVideoRequestHint(callErr)), "plugin_request_invalid", http.StatusBadRequest)
+						}
 						return service.TaskErrorWrapperLocal(fmt.Errorf("final task plugin decoder rejected the pinned model"), "plugin_request_invalid", http.StatusBadRequest)
 					}
 					if _, forbidden := resolved["renderer"]; forbidden {
@@ -172,6 +223,9 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		}
 	}
 	if _, err := a.buildSubmit(c, info); err != nil {
+		if constant.TaskPlatform(a.plugin.Meta.Key).IsHJMVideo() {
+			return service.TaskErrorWrapperLocal(errors.New(HJMVideoRequestHint(err)), "plugin_request_invalid", http.StatusBadRequest)
+		}
 		// utils.fetch failures in the build hook name the host fetched: the
 		// channel base URL or one of the plugin's allowed hosts, which an
 		// installed plugin may point at private hosts.

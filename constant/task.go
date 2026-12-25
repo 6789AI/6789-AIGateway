@@ -6,6 +6,11 @@ func (p TaskPlatform) IsFluxPort() bool {
 	return p == TaskPlatformFluxPort || p == TaskPlatformTripo3D || p == TaskPlatformFluxPortVideo
 }
 
+// IsHJMVideo matches the saved plugin key, never a model alias or channel URL.
+func (p TaskPlatform) IsHJMVideo() bool {
+	return p == TaskPlatformHJMWan || p == TaskPlatformHJMC19 || p == TaskPlatformHJMKling
+}
+
 // UsesPollSchedule identifies providers with per-task polling deadlines.
 func (p TaskPlatform) UsesPollSchedule() bool {
 	return p == TaskPlatformTripo3D || p == TaskPlatformFluxPortVideo
@@ -17,6 +22,8 @@ const (
 	TaskPlatformFluxPort                      = "fluxport"
 	TaskPlatformFluxPortVideo                 = "fluxport_video"
 	TaskPlatformHJMWan                        = "hjm_wan"
+	TaskPlatformHJMC19                        = "hjm_c19"
+	TaskPlatformHJMKling                      = "hjm_kling"
 	TaskPlatformTripo3D                       = "tripo3d"
 	TaskPlatformAsyncImageAli                 = "async_image_ali"
 	TaskPlatformAsyncImageNewAPI              = "async_image_new_api"
