@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
 // TaskAliasTarget is one mapping-derived alias after cross-channel aggregation.
@@ -114,7 +116,7 @@ func buildTaskAliasView(generation *jsplugin.RoutingGeneration) *taskAliasView {
 	}
 
 	var channels []Channel
-	err := DB.Select("id", "type", "models", "model_mapping").
+	err := DB.Select("id", "type", "models", "model_mapping", "setting").
 		Where("status = ?", common.ChannelStatusEnabled).
 		Find(&channels).Error
 	if err != nil {
@@ -133,6 +135,13 @@ func buildTaskAliasView(generation *jsplugin.RoutingGeneration) *taskAliasView {
 		if err := common.UnmarshalJsonStr(mappingJSON, &modelMap); err != nil {
 			common.SysError(common.LogText("task alias view: channel %d model_mapping: %s", channel.Id, err.Error()))
 			continue
+		}
+		var boundPlugin string
+		if channel.Type == constant.ChannelTypeTaskPlugin && channel.Setting != nil {
+			var binding dto.ChannelSettings
+			if common.UnmarshalJsonStr(*channel.Setting, &binding) == nil {
+				boundPlugin = binding.TaskPluginKey
+			}
 		}
 		inModels := make(map[string]struct{})
 		for _, modelName := range channel.GetModels() {
@@ -160,6 +169,14 @@ func buildTaskAliasView(generation *jsplugin.RoutingGeneration) *taskAliasView {
 			plugin, ok := generation.GetByModel(declared)
 			if !ok {
 				continue
+			}
+			// An ordinary channel can map to the same upstream model. Installing
+			// a standalone Prompt Hubs plugin must not reclassify its aliases.
+			switch plugin.Meta.Key {
+			case constant.TaskPlatformPromptHubsImage, constant.TaskPlatformPromptHubsVideo:
+				if boundPlugin != plugin.Meta.Key {
+					continue
+				}
 			}
 			fold := jsplugin.ASCIIFold(alias)
 			draft := drafts[fold]

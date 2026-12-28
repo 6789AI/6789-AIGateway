@@ -126,6 +126,9 @@ func TestPromptHubsAliasPriceRequiresUnambiguousChannelBinding(t *testing.T) {
 		rows[p.ModelName] = p
 	}
 	assert.Equal(t, promptHubsS25TestExpr, rows["s25-alias"].BillingExpr)
+	assert.NotEmpty(t, rows["s25-alias"].BillingUsageSchema)
+	assert.Empty(t, rows["ordinary"].BillingUsageSchema)
+	assert.Empty(t, rows["ordinary"].BillingUsageExamples)
 	for name, price := range map[string]float64{"ordinary": 0.4, "shared": 0.5, "ambiguous": 0.6} {
 		assert.Equal(t, price, rows[name].ModelPrice, name)
 		assert.Empty(t, rows[name].BillingExpr, name)
