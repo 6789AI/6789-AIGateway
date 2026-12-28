@@ -165,7 +165,7 @@ func channelServesImageTask(ch *Channel, path, modelName string) bool {
 		return ChannelSupportsAsyncImage(ch, modelName)
 	case constant.IsTripo3DPath(path):
 		return ChannelSupportsTripo3D(ch, path, modelName)
-	case path == "/v1/images/generations" && ch.GetSetting().TaskPluginKey == constant.TaskPlatformFluxPort:
+	case path == "/v1/images/generations" && (ch.GetSetting().TaskPluginKey == constant.TaskPlatformFluxPort || ch.GetSetting().TaskPluginKey == constant.TaskPlatformPromptHubsImage):
 		// The native Midjourney operation has no asynchronous flag.
 		return ChannelSupportsAsyncImage(ch, modelName)
 	}

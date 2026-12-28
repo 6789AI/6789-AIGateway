@@ -20,6 +20,7 @@ For commercial licensing, please contact support@quantumnous.com
  * Type definitions for usage logs
  */
 import type { RequestRuleTrace } from '@/features/pricing/lib/billing-expr'
+import type { BillingUsageFacts } from '@/features/pricing/types'
 import type { PolicyEvent } from '@/features/system-settings/request-policies/api'
 import type { LocalizedTextValue } from '@/lib/localized-text'
 
@@ -312,7 +313,7 @@ export interface LogOtherData {
   expr_b64?: string
   matched_tier?: string
   request_rules?: RequestRuleTrace[]
-  usage_facts?: Record<string, string | number>
+  usage_facts?: BillingUsageFacts
   reasoning_effort?: string
   image?: boolean
   image_ratio?: number

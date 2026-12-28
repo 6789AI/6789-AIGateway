@@ -200,9 +200,9 @@ func VideoProxy(c *gin.Context) {
 		}
 	}
 	if descriptor == nil {
-		// HJM content is only available through the plugin's authenticated
-		// request. Never fall back to a provider URL in an old receipt.
-		if task.IsHJMVideo() || isTaskMediaFallbackLoop(resultURL, task.TaskID) {
+		// Protected content requires a plugin request. Never fall back to
+		// a provider URL in an old receipt.
+		if task.ProtectsVideoProvider() || isTaskMediaFallbackLoop(resultURL, task.TaskID) {
 			writeTaskMediaProxyError(c, &taskMediaProxyError{
 				status: http.StatusGone, code: "artifact_gone",
 				message: "Artifact content is no longer available",
@@ -228,10 +228,20 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		}
 	}
 	rawURL := strings.TrimSpace(descriptor.URL)
-	if task.IsHJMVideo() && (descriptor.Credentialless || len(descriptor.ContentPath) != 0 || strings.HasPrefix(rawURL, "data:")) {
-		return &taskMediaProxyError{
-			status: http.StatusBadGateway, code: "artifact_request_rejected",
-			message: "Invalid video content request", err: errTaskMediaRequestRejected,
+	promptHubsSeedance := task.IsPromptHubsSeedance()
+	artifactKey := cmp.Or(c.Param("artifact_key"), "video")
+	lastFrame := promptHubsSeedance && artifactKey == "last_frame"
+	external := promptHubsSeedance && descriptor.Credentialless
+	if task.ProtectsVideoProvider() {
+		allowed := !lastFrame && !descriptor.Credentialless
+		if external {
+			allowed = rawURL != "" && rawURL == task.PromptHubsMediaSource(artifactKey)
+		}
+		if !allowed || len(descriptor.ContentPath) != 0 || strings.HasPrefix(rawURL, "data:") {
+			return &taskMediaProxyError{
+				status: http.StatusBadGateway, code: "artifact_request_rejected",
+				message: "Invalid video content request", err: errTaskMediaRequestRejected,
+			}
 		}
 	}
 	if rawURL == "" {
@@ -307,22 +317,18 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		}
 	}
 
-	channel, err := model.CacheGetChannel(task.ChannelId)
+	meta, err := taskMediaChannel(task)
 	if err != nil {
 		return &taskMediaProxyError{
 			status: http.StatusServiceUnavailable, code: "artifact_plugin_unavailable",
 			message: "Artifact channel is unavailable", err: err,
 		}
 	}
-	setting := channel.GetSetting()
+	setting := meta.ChannelSetting
 	proxy := strings.TrimSpace(setting.Proxy)
 	var trustedOrigin *url.URL
 	if task.Platform != constant.TaskPlatformFluxPortVideo && taskHasPluginExecution(task) && !descriptor.Credentialless {
-		baseURL := channel.GetBaseURL()
-		if baseURL == "" {
-			baseURL = constant.GetChannelBaseURL(channel.Type)
-		}
-		channelURL, parseErr := url.Parse(baseURL)
+		channelURL, parseErr := url.Parse(meta.ChannelBaseUrl)
 		if parseErr == nil && channelURL.User == nil && channelURL.Fragment == "" && sameTaskMediaOrigin(channelURL, parsedURL) {
 			// A validated plugin request to the operator-configured channel uses
 			// the same private upstream transport as submission and polling.
@@ -342,7 +348,9 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 	}
 
 	client := service.GetSSRFProtectedHTTPClient()
-	if trustedOrigin != nil || proxy != "" {
+	if external {
+		client = service.PublicMediaHTTPClient()
+	} else if trustedOrigin != nil || proxy != "" {
 		client, err = service.GetHttpClientWithProxySettings(proxy, setting)
 		if err != nil {
 			return &taskMediaProxyError{
@@ -370,10 +378,15 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 	}
 	// Range and validators address the media, not a JSON reply carrying it.
 	clientHeaders := map[string]string{}
-	if len(descriptor.ContentPath) == 0 {
+	if external {
+		// Only byte ranges are needed for seeking on an official CDN.
+		if value := strings.TrimSpace(c.GetHeader("Range")); !lastFrame && value != "" {
+			clientHeaders["Range"] = value
+		}
+	} else if len(descriptor.ContentPath) == 0 {
 		clientHeaders = taskArtifactClientHeaders(c.Request.Header)
 	}
-	if task.IsHJMVideo() && strings.Contains(clientHeaders["Range"], ",") {
+	if task.ProtectsVideoProvider() && strings.Contains(clientHeaders["Range"], ",") {
 		// Multipart byte ranges can carry provider headers in the body.
 		// Ignore the range and serve the full representation instead.
 		delete(clientHeaders, "Range")
@@ -383,7 +396,9 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		req.Header.Set(name, value)
 	}
 
-	if task.Platform == constant.TaskPlatformFluxPortVideo {
+	if promptHubsSeedance {
+		client = promptHubsDownloadClient(client, c, clientHeaders["Range"])
+	} else if task.Platform == constant.TaskPlatformFluxPortVideo {
 		// A signed CDN redirect must pass the fetch policy and receive no credentials.
 		client = fluxPortVideoDownloadClient(taskMediaRedirectClient(client, proxy, c, clientHeaders, true, nil))
 	} else {
@@ -413,8 +428,12 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 	}
 	defer resp.Body.Close()
 
-	if task.IsHJMVideo() {
-		if err := prepareHJMVideoDownload(c.Request.Method, clientHeaders["Range"], resp); err != nil {
+	if lastFrame {
+		if err := preparePromptHubsFrame(c.Request.Method, resp); err != nil {
+			return err
+		}
+	} else if task.ProtectsVideoProvider() {
+		if err := prepareProtectedVideoDownload(c.Request.Method, clientHeaders["Range"], resp); err != nil {
 			return err
 		}
 	}
@@ -433,7 +452,7 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		c.Status(resp.StatusCode)
 		c.Writer.WriteHeaderNow()
 		if c.Request.Method == http.MethodHead || resp.StatusCode == http.StatusNotModified ||
-			(task.IsHJMVideo() && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable) {
+			(task.ProtectsVideoProvider() && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable) {
 			return nil
 		}
 		if _, err := io.Copy(c.Writer, resp.Body); err != nil {

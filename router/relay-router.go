@@ -61,10 +61,12 @@ func SetRelayRouter(router *gin.Engine) {
 		})
 	}
 
+	router.GET("/v1/images/submissions/lookup", middleware.RouteTag("relay"), middleware.SystemPerformanceCheck(),
+		middleware.TaskQueryTokenAuth(), controller.LookupImageSubmission)
 	imageTaskRouter := router.Group("/v1/images/generations")
 	imageTaskRouter.Use(middleware.RouteTag("relay"))
 	imageTaskRouter.Use(middleware.SystemPerformanceCheck())
-	imageTaskRouter.Use(middleware.TokenAuth())
+	imageTaskRouter.Use(middleware.ImageTaskQueryAuth)
 	{
 		imageTaskRouter.GET("/:task_id", controller.RelayImageTaskFetch)
 		imageTaskRouter.GET("/:task_id/assets/:index", controller.FluxPortAsset)

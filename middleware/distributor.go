@@ -151,20 +151,22 @@ func Distribute() func(c *gin.Context) {
 			}
 		}
 		if channel != nil && c.Request.URL.Path == "/v1/images/generations" && c.Request.Method == http.MethodPost {
-			if model.AsyncImageProvider(channel.TaskProtocolSettings()) == dto.AsyncImageProviderFluxPort &&
+			provider := model.AsyncImageProvider(channel.TaskProtocolSettings())
+			if (provider == dto.AsyncImageProviderFluxPort || provider == constant.TaskPlatformPromptHubsImage) &&
 				model.ChannelSupportsAsyncImage(channel, modelRequest.Model) {
-				// FluxPort also accepts its native JSON without an async flag.
+				// Both Midjourney bindings submit background jobs by default.
 				common.SetContextKey(c, constant.ContextKeyAsyncImageRequest, true)
 				common.SetContextKey(c, constant.ContextKeyChannelSelectionPath, relayconstant.AsyncImageGenerationSelectionPath)
 				c.Set("relay_mode", relayconstant.RelayModeImageSubmit)
-			} else if key := strings.TrimSpace(c.GetHeader("Idempotency-Key")); key != "" {
-				// A different protocol cannot safely replay a FluxPort submission.
+			} else if key := strings.TrimSpace(c.GetHeader("Idempotency-Key")); key != "" && !common.GetContextKeyBool(c, constant.ContextKeyAsyncImageRequest) {
+				// Async submits reserve atomically in the task controller. Only a
+				// synchronous fallback needs to check for a previous async order.
 				scope := model.TaskSubmissionScopeHash(c.GetInt("id"), common.GetContextKeyInt(c, constant.ContextKeyTokenId), c.Request.URL.Path, key)
 				if exists, err := model.HasTaskSubmission(scope); err != nil {
 					abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "Cannot check image request identity")
 					return
 				} else if exists {
-					abortWithOpenAiMessage(c, http.StatusConflict, "This request is bound to FluxPort. Query the original image task.")
+					abortWithOpenAiMessage(c, http.StatusConflict, "This key is bound to another image request. Query the original task.")
 					return
 				}
 			}

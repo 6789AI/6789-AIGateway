@@ -126,9 +126,9 @@ func (s *BillingSession) Refund(c *gin.Context) {
 			}
 		}
 	}
-	// Do not release a video submission lease while its wallet and token
-	// credits are still pending. A corrected retry may need that same quota.
-	if s.relayInfo.HasVideoSubmissionReservation() {
+	// Restore wallet and token balances before returning a failed
+	// single-dispatch submission or releasing its unspent lease.
+	if s.relayInfo.HasVideoSubmissionReservation() || s.relayInfo.HasPromptHubsImageReservation() || s.relayInfo.HasLocalImageReservation() {
 		refund()
 		return
 	}

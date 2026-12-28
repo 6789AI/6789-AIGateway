@@ -634,16 +634,25 @@ func DoTaskApiRequest(a TaskRequestBuilder, c *gin.Context, info *common.RelayIn
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
-	if info.HasVideoSubmissionReservation() {
+	localKey := info.HasVideoSubmissionReservation() || info.HasLocalImageReservation()
+	if localKey {
 		// Even wildcard header overrides must not turn a locally protected
-		// video POST into a replayable request in net/http.
+		// POST into a replayable request in net/http.
 		req.Header.Del("Idempotency-Key")
 		req.Header.Del("X-Idempotency-Key")
+	} else if info.HasPromptHubsImageReservation() {
+		// Never pass through a client key or an async preference to Midjourney.
+		req.Header.Del("Prefer")
+		req.Header.Del("X-Idempotency-Key")
+		req.Header.Set("Idempotency-Key", info.UpstreamIdempotencyKey)
+		// Do not let the HTTP transport replay the paid JSON POST on a
+		// reused connection merely because it carries an idempotency key.
+		req.GetBody = nil
 	}
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
-	if info.HasVideoSubmissionReservation() {
+	if localKey || info.HasPromptHubsImageReservation() {
 		info.DiscardUnsentSubmission = false
 	}
 	resp, err := doRequest(c, req, info)

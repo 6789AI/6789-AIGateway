@@ -1048,6 +1048,9 @@ type OriginTaskRef struct {
 	Action         string
 	Status         string
 	Data           []byte
+	// DraftState holds only the validated, non-secret billing facts of a
+	// PromptHubs preview. Never forward the original private plugin state.
+	DraftState map[string]any
 }
 
 type TaskRelayInfo struct {
@@ -1079,6 +1082,21 @@ type TaskRelayInfo struct {
 	// a specific channel (e.g., remix on origin task's channel). Stored as any
 	// to avoid an import cycle with model; callers type-assert to *model.Channel.
 	LockedChannel any
+}
+
+// HasPromptHubsImageReservation limits protected image submissions to the
+// explicitly selected plugin on the image task route, never a model name.
+func (info *RelayInfo) HasPromptHubsImageReservation() bool {
+	return info != nil && info.TaskRelayInfo != nil && info.ChannelMeta != nil &&
+		info.RelayMode == relayconstant.RelayModeImageSubmit && info.TaskSubmissionScope != "" &&
+		info.ChannelType == constant.ChannelTypeTaskPlugin && info.ChannelSetting.TaskPluginKey == constant.TaskPlatformPromptHubsImage
+}
+
+// HasLocalImageReservation identifies keyed Ali and New API async requests.
+// Unlike FluxPort and Prompt Hubs, their key stays entirely on the gateway.
+func (info *RelayInfo) HasLocalImageReservation() bool {
+	return info != nil && info.TaskRelayInfo != nil && info.RelayMode == relayconstant.RelayModeImageSubmit &&
+		info.TaskSubmissionScope != "" && info.UpstreamIdempotencyKey == ""
 }
 
 // HasVideoSubmissionReservation limits the non-replayable POST policy to

@@ -46,7 +46,7 @@
 
 | ID | 渠道类型 | 文本与协议 | 向量与排序 | 图像与音频 | 实时与任务 | 关键限制 |
 | ---: | --- | --- | --- | --- | --- | --- |
-| 1 | OpenAI | Chat、Comp、Msg、Resp、Compact、Gemini、Mod | Emb、Rank（透传） | ImgG、ImgE、TTS、STT | RT、OpenAI Video、FluxPort Video（配置）、异步图像（配置）、Tripo3D（配置） | `seedream-5.5` 文生图将 `aspect_ratio` 别名映射为 `ratio`；对 `relay.hjm-mb.com` 再将常用比例转换为 `size`（上游决定最终像素）；OpenAI 视频创建支持本地幂等和按键找回，兼容 SD2.5 线路 1 和多尺寸线路 3 的参考素材。FluxPort 视频独立支持 minimax-h3-满血，图像协议支持 midjourney-v8.2 和 Tripo3D；官方上游是否实现 Rank 由上游决定。历史 Sora 任务按原单快照轮询和下载。 |
+| 1 | OpenAI | Chat、Comp、Msg、Resp、Compact、Gemini、Mod | Emb、Rank（透传） | ImgG、ImgE、TTS、STT | RT、OpenAI Video、FluxPort Video（配置）、异步图像（配置）、Tripo3D（配置） | `seedream-5.5` 文生图将 `aspect_ratio` 别名映射为 `ratio`；对 `relay.hjm-mb.com` 再将常用比例转换为 `size`（上游决定最终像素）；OpenAI 视频创建支持本地幂等和按键找回，兼容 SD2.5 线路 1 和多尺寸线路 3 的参考素材。FluxPort 视频独立支持 minimax-h3-满血，图像协议支持 midjourney-v8.2 和 Tripo3D。异步图片 New API 协议支持下述同键防重；官方上游是否实现 Rank 由上游决定。历史 Sora 任务按原单快照轮询和下载。 |
 | 2 | MjProxy | - | - | - | Midjourney | 仅使用 `/mj` 专用任务路由。提交和用户查单隐藏上游额度错误。 |
 | 3 | Azure | Chat、Comp、Msg、Resp、Compact、Gemini、Mod | Emb、Rank（透传） | ImgG、ImgE、TTS、STT（条件） | RT、异步图像（配置） | 使用 Azure deployment 和 API version URL；无视频任务适配器 |
 | 4 | Ollama | Chat、Comp、Msg | Emb | - | - | 分别映射到 `/api/chat`、`/api/generate`、`/api/embed` |
@@ -95,7 +95,7 @@
 | 58 | Advanced Custom | 按 route/converter 配置 | 按配置 | 按配置 | RT（按配置）、异步图像（配置） | 可覆盖已注册同步路由和 Alpha；无视频 TaskAdaptor |
 | 59 | Sub2API | Chat、Comp、Msg、Resp、Compact、Gemini、Mod、Alpha | Emb | ImgG、ImgE | 异步图像（配置） | 继承 New API 适配器；Audio、Rank、RT 和 Video 不支持 |
 | 60 | New API | Chat、Comp、Msg、Resp、Compact、Gemini、Mod、Alpha | Emb | ImgG、ImgE | 异步图像（配置）、任务扩展（条件） | 无 RT。插件须声明支持 new_api 上游并显式绑定。绑定 `sora`、已上传的 `hjm_wan`、`hjm_c19` 或 `hjm_kling` 时，视频创建显式传入幂等键可按键找回。哈吉米插件适用下述回执保护。 |
-| 61 | Task Plugin | 由插件声明。部分支持 Resp | 由插件声明 | ImgG、ImgE（条件） | 统一视频、异步图片、Tripo3D、原生任务路由（按插件） | 仅已启用的绑定、协议、模型及配置生效。下表列出本站插件，包括可选上传的 `hjm_wan`、`hjm_c19` 和 `hjm_kling`。这三种插件适用下述回执保护。内置 Google 与 Vertex 的 Veo 参数规则见下文。统一视频创建入口传入幂等键时支持按键找回。 |
+| 61 | Task Plugin | 由插件声明。部分支持 Resp | 由插件声明 | ImgG、ImgE（条件） | 统一视频、异步图片、Tripo3D、原生任务路由（按插件） | 仅已启用的绑定、协议、模型及配置生效。下表列出本站插件，包括可选上传的 `hjm_wan`、`hjm_c19`、`hjm_kling` 和 `prompthubs_video`。这四种视频插件适用下述回执保护。卡藏视频逐单保留原上游连接，Muse 2 的通用任务入口与标准视频入口共享幂等键。独立上传的 `prompthubs_image` 仅承接指定图片渠道的 Midjourney V9 低并发，支持专用图片回执、通用产物列表和鉴权下载。内置 Google 与 Vertex 的 Veo 参数规则见下文。统一视频创建入口传入幂等键时支持按键找回。 |
 | 62 | vLLM | Chat、Comp、Resp、Msg（透传） | Emb（透传） | - | - | 内置 Advanced Custom 预设。模型目录与透传能力取决于上游 |
 | 63 | SGLang | Chat、Comp、Resp、Msg（透传） | Emb（透传）、Rank（转换） | - | - | 内置 Advanced Custom 预设。排序转换至 /v1/rerank |
 
@@ -153,12 +153,14 @@ rc.53 的内置任务插件由 `plugins/tasks/<key>/plugin.js` 注册。`plugins
 | 61 号渠道绑定 | 客户端使用方式 | 旧任务兼容 |
 | --- | --- | --- |
 | `sora` | `POST /v1/videos` 和 `POST /v1/video/generations` 支持本地幂等 | 与类型 1、55 的普通 OpenAI 视频创建协议一致 |
+| [`prompthubs_image`](../plugins/custom/prompthubs_image/README.md) | 卡藏图片 v1.0.1，独立上传并显式绑定，`Midjourney-V9-低并发` 文生图，支持公开别名。只接受 JSON，整组按一次定价 | 同步或异步上游回执均返回本站 202，后台查单沿用原地址和凭据。通用产物按原图顺序列出，可附四宫格。保留插件和原任务供查询与取图 |
+| [`prompthubs_video`](../plugins/custom/prompthubs_video/README.md) | 卡藏视频独立上传，仅显式绑定 61 号渠道。v1.2.0 支持 S-2.0-官转、S-2.0-Fast、S-2.0-Mini、[`muse-video-2-稳定`](https://console.prompt-hubs.com/docs/model/muse-video-2-%E7%A8%B3%E5%AE%9A) 和 [`S-2.5-官转`](https://console.prompt-hubs.com/docs/model/S-2.5-%E5%AE%98%E8%BD%AC)。JSON 文字、混合参考、首尾帧。S-2.0 及 S-2.5 提供尾帧下载，仅 S-2.5 支持编辑、延长和样片升级 | 不接管同名普通渠道。按本站任务号查单和下载。新单使用原连接快照，旧单需核对原提交记录。仅采纳匹配原任务号的轮询回执。保留原插件版本和有效凭据 |
 | [`hjm_kling`](../plugins/custom/hjm_kling/README.md) | 显式绑定 61 号渠道或 60 号任务扩展。哈吉米 [`kling-4.5`](https://relay.hjm-mb.com/docs/video.html#kling45) 支持文字、首帧或首尾帧，按请求秒数计价。[`kling-4.5-clip-xm`](https://relay.hjm-mb.com/docs/video.html#kling45xm) 必须有首帧，按条计价。仅 JSON | 新插件不接管已下架的 `kling-4.5-clip`。保留原任务号、原渠道和凭据。使用标准视频查单和鉴权下载 |
 | [`hjm_c19`](../plugins/custom/hjm_c19/README.md) | 显式绑定 61 号渠道或 60 号任务扩展。以 JSON 提交 `seedance2.5-C19`，支持文本和有序图、视频、音频参考，按申请秒数和画质计费 | 单独上传，保留原插件、渠道及账号。使用标准视频查单和鉴权下载 |
 | [`hjm_wan`](../plugins/custom/hjm_wan/README.md) | 显式绑定 61 号渠道或 60 号任务扩展。仅用 `POST /v1/videos` 提交 JSON，支持文本、图片和音频参考、首帧与首尾帧。`wan4.0` 按请求秒数，`wan4.0-clip` 按条，均可分画质定价 | 旧任务保留原插件版本记录。保留旧版本和渠道以继续查单和下载。同名模型不自动绑定，其他 WAN 渠道沿用原配置 |
 | `fluxport_video` | `POST /v1/videos` 提交 `minimax-h3-满血`，支持模型别名。仅 JSON，202 后按任务号查单 | 类型 1、55 显式启用 FluxPort 时使用相同实现。普通 MiniMax 视频归 `hailuo`，Sora 归 `sora` |
-| `alibaba` | 包括 `wanx-v1` 的受支持 Ali 异步模型可显式请求 202，普通同步图片请求按 `openai_image` 处理 | 沿用 `async_image_ali` 及历史 17 号图片任务。同步模型排除项由 `qwen.sync_image_models` 控制 |
-| `async_image_new_api` | 显式异步图片请求。按渠道填写真实上游模型或映射，保留扩展参数 | 沿用原平台、提交地址和认证快照 |
+| `alibaba` | 包括 `wanx-v1` 的受支持 Ali 异步模型可显式请求 202，普通同步图片请求按 `openai_image` 处理。异步提交支持本地幂等键 | 沿用 `async_image_ali` 及历史 17 号图片任务。同步模型排除项由 `qwen.sync_image_models` 控制 |
+| `async_image_new_api` | 显式异步图片请求。按渠道填写真实上游模型或映射，保留扩展参数。显式幂等键在网关本地防重 | 沿用原平台、提交地址和认证快照 |
 | `fluxport` | `midjourney-v8.2` 异步图片，支持父任务操作及按原图序号下载 | 保留既有 FluxPort 图片任务。一次操作返回多张图仍按一次计费 |
 | `tripo3d` | 下表列出的上传、生成、网格处理及查询路径。免费上传由网关处理 | 已保存的任务 ID、凭据和查询路径继续有效，创建 ID 与作品 ID 分开核验 |
 
@@ -169,18 +171,23 @@ rc.53 的内置任务插件由 `plugins/tasks/<key>/plugin.js` 注册。`plugins
 
 | 客户端入口 | 支持的渠道类型 | 说明 |
 | --- | --- | --- |
-| `POST /v1/videos` | OpenAI、Sora、Gemini、Vertex AI、Ali、Kling、Jimeng、Vidu、VolcEngine、DoubaoVideo、MiniMax、支持 openai_video 的任务插件 | 统一视频创建入口。各渠道共享客户端提供的 `Idempotency-Key`。OpenAI / Sora 默认协议按映射后的模型名适配 SD2.5 线路 1 和多尺寸线路 3 的参考素材。显式选择 FluxPort 时接收 H3 JSON 并返回 202。哈吉米 WAN 4.0 通过已绑定的 `hjm_wan` 插件创建，每次一条。哈吉米 [C19](https://relay.hjm-mb.com/docs/video.html#seedance25-c19) 和可灵 4.5 分别绑定 `hjm_c19`、`hjm_kling`，客户端需提供 `Idempotency-Key` 才能防重。Google 和 Vertex 的 Veo 使用下述时长和画质优先级。 |
+| `POST /v1/videos` | OpenAI、Sora、Gemini、Vertex AI、Ali、Kling、Jimeng、Vidu、VolcEngine、DoubaoVideo、MiniMax、支持 openai_video 的任务插件 | 统一视频创建入口。各渠道共享客户端提供的 `Idempotency-Key`。OpenAI / Sora 默认协议按映射后的模型名适配 SD2.5 线路 1 和多尺寸线路 3 的参考素材。显式选择 FluxPort 时接收 H3 JSON 并返回 202。卡藏 Muse 2 稳定版、S-2.0 三款及 S-2.5 官转通过 `prompthubs_video` 转为 `video.v1`，保留素材顺序、角色及音轨开关。S-2.0 及 S-2.5 需视频提交保护和分档表达式，S-2.5 样片升级也走此入口。哈吉米 WAN 4.0 通过已绑定的 `hjm_wan` 插件创建，每次一条。哈吉米 [C19](https://relay.hjm-mb.com/docs/video.html#seedance25-c19) 和可灵 4.5 分别绑定 `hjm_c19`、`hjm_kling`，客户端需提供 `Idempotency-Key` 才能防重。Google 和 Vertex 的 Veo 使用下述时长和画质优先级。 |
+| `POST /v1/tasks/prompthubs_video` | 61 号渠道绑定卡藏视频的 Muse 2 | 兼容通用任务回执。与标准视频创建共享幂等键，改换入口重试返回 409。S-2.0 和 S-2.5 仍须走 `/v1/videos` |
 | `GET /v1/video/submissions/lookup` | 上述视频任务渠道 | 使用原令牌和 `Idempotency-Key` 找回本地任务号，无需重新发送提示词和素材，不触发创建、轮询或扣费。 |
-| `GET /v1/videos/:task_id` | 上述视频任务渠道 | 查询本系统任务。Sora、哈吉米 WAN 和 FluxPort 视频可用已耗尽额度的原令牌查单。C19 和哈吉米可灵 4.5 查单和下载均需有效且有可用额度的令牌。FluxPort 视频由后台轮询，客户端读取本地快照。旧版 Sora 的待确认或视频未就绪状态显示为 `processing`。 |
+| `GET /v1/videos/:task_id` | 上述视频任务渠道 | 查询本系统任务。卡藏 S-2.0 及 S-2.5 请求尾帧且有可用结果时返回本站 last_frame_url。Sora、哈吉米 WAN、卡藏视频和 FluxPort 视频可用已耗尽额度的原令牌查单。C19 和哈吉米可灵 4.5 查单和下载均需有效且有可用额度的令牌。FluxPort 视频由后台轮询，客户端读取本地快照。旧版 Sora 的待确认或视频未就绪状态显示为 `processing`。 |
 | `POST /v1/videos/:video_id/remix` | OpenAI、Sora | 只有 OpenAI 协议的 Sora/OpenAI 任务适配器实现真正的 remix 上游路径；FluxPort 配置拒绝 remix |
-| `GET /v1/videos/:task_id/content`、`HEAD /v1/videos/:task_id/content` | 已完成且具有可代理内容的视频任务 | Sora 和哈吉米 WAN 任务可用已耗尽额度的原令牌下载。插件视频按鉴权规则访问，历史视频渠道的公开链接及 H3 以不可猜测的任务号访问。图片、音频和 3D 任务不能通过视频链接下载。FluxPort 通过原任务的地址和密钥下载，支持断点续传，未就绪返回 409，过期返回 410。视频代理支持 `Range` / `If-Range`，并转发 `206` / `416` 状态；视频响应不透传会阻止浏览器直接播放的上游 CSP。旧版 Sora 的本站代理链接指向原任务的上游内容接口。 |
+| `GET /v1/videos/:task_id/content`、`HEAD /v1/videos/:task_id/content` | 已完成且具有可代理内容的视频任务 | Sora、哈吉米 WAN 和卡藏视频任务可用已耗尽额度的原令牌下载。插件视频按鉴权规则访问，历史视频渠道的公开链接及 H3 以不可猜测的任务号访问。图片、音频和 3D 任务不能通过视频链接下载。FluxPort 通过原任务的地址和密钥下载，支持断点续传，未就绪返回 409，过期返回 410。视频代理支持 `Range` / `If-Range`，并转发 `206` / `416` 状态；视频响应不透传会阻止浏览器直接播放的上游 CSP。旧版 Sora 的本站代理链接指向原任务的上游内容接口。 |
+| `GET /v1/tasks/:task_id/artifacts/last_frame/content`、`HEAD` | 卡藏 S-2.0 三款及 S-2.5 官转成功任务，提交时开启 `return_last_frame` 且有可用尾帧 | 通过本站令牌或任务产物签名授权，允许已耗尽额度的原令牌。仅代理 JPEG、PNG、WebP，隐藏上游地址 |
 | `GET /v1/tasks/:key/artifacts/video/content` | 有可读取视频产物的任务 | 校验所有权或授权链接。旧版 Sora 的代理下载使用与视频接口一致的原单绑定 |
-| `POST /v1/video/generations`、`GET /v1/video/generations/:task_id` | 与统一视频任务渠道相同，哈吉米 WAN、C19 和可灵 4.5 只使用标准入口创建 | 旧版兼容入口。哈吉米插件的旧版 GET 保留通用结构，用户回执与标准查单共用公开字段。按键找回、创建幂等规则、SD2.5 线路 1 和多尺寸线路 3 的参考素材与统一入口一致。FluxPort 仍使用 H3 JSON 创建，旧版查询返回通用任务结构。Veo 沿用统一视频入口的计量规则。Gemini 和 Vertex 的视频任务进入成功或失败状态后直接返回本地结果。 |
+| `POST /v1/video/generations`、`GET /v1/video/generations/:task_id` | 与统一视频任务渠道相同，哈吉米 WAN、C19、可灵 4.5 和卡藏视频使用标准入口创建 | 旧版兼容入口。哈吉米和卡藏插件的旧版 GET 保留通用结构，用户回执与标准查单共用公开字段。按键找回、创建幂等规则、SD2.5 线路 1 和多尺寸线路 3 的参考素材与统一入口一致。FluxPort 仍使用 H3 JSON 创建，旧版查询返回通用任务结构。Veo 沿用统一视频入口的计量规则。Gemini 和 Vertex 的视频任务进入成功或失败状态后直接返回本地结果。 |
 | `/kling/v1/videos/text2video`、`/kling/v1/videos/image2video` 及查询路由 | Kling | Kling 官方格式兼容入口。哈吉米可灵 4.5 使用 `POST /v1/videos` |
 | `POST /jimeng/` | Jimeng | 即梦官方格式入口 |
-| `POST /v1/images/generations`，请求 `async=true` 或 Header `Prefer: respond-async` | 已配置异步图片协议的渠道或上表对应的 61 号插件渠道 | 按渠道选择 Ali、New API 或 FluxPort 提交协议；协议与上游不匹配时直接报错，不降级同步 |
-| `GET /v1/images/generations/:task_id` | 异步图像任务 | 查询本系统任务；提交时已快照上游轮询 URL 与认证配置 |
-| `GET /v1/images/generations/:task_id/assets/:index` | FluxPort 已完成的图片任务 | 使用当前用户的 New API 令牌下载原图，序号从 0 开始。上游密钥只在服务端使用 |
+| `POST /v1/images/generations`，请求 `async=true` 或 Header `Prefer: respond-async` | 已配置异步图片协议的渠道或上表对应的 61 号插件渠道 | 按绑定选择 Ali、New API、FluxPort 或卡藏图片。卡藏图片也支持省略异步标记。同键跨异步协议重试返回 409，详见下文 |
+| `GET /v1/images/generations/:task_id` | 异步图像任务 | 查询本系统任务。卡藏图片按原令牌校验，回执只含本站任务和下载地址 |
+| `GET /v1/images/submissions/lookup` | 卡藏图片已提交任务 | 原令牌和提交时的 `Idempotency-Key` 可找回本站回执。不会发起生成或扣费 |
+| `GET /v1/tasks/:key/artifacts`、`GET /api/task/:task_id/artifacts` | 已提供产物列表的任务插件 | 卡藏图片 v1.0.1 支持原令牌查询和控制台预览。返回 `image_0` 至 `image_3` 中实际存在的原图，另附可选 `grid`。仅返回本站签名地址 |
+| `GET`、`HEAD /v1/tasks/:key/artifacts/:artifact_key/content` | 具备下载能力的任务插件 | 卡藏图片使用提交时的令牌或单项授权链接。签名预览复核原令牌有效性、IP 和模型权限。余额已用完仍可取回已付费结果 |
+| `GET /v1/images/generations/:task_id/assets/:index` | FluxPort 和卡藏图片已完成的任务 | 原图序号从 0 开始。卡藏图片使用提交时的本站令牌下载，若返回四宫格还可用 `grid` 下载。上游密钥只在服务端使用 |
 | `POST /v1/tripo3d/upload` | 旧渠道选择 FluxPort 异步协议，或 61 号渠道绑定 tripo3d | 上传一个文件，返回临时地址，不创建计费任务 |
 | `POST /v1/tripo3d/generate` | 同上 | Tripo3D 3.1 / 3.0 文字、单图、多视角生成 |
 | `POST /v1/tripo3d/mesh/segment`、`/v1/tripo3d/mesh/decimate`、`/v1/tripo3d/mesh/image2decimate` | 同上 | 拆分 GLB、重拓扑 FBX、图片生成低面模型，分别按对应的模型 ID 计价 |
@@ -189,12 +196,30 @@ rc.53 的内置任务插件由 `plugins/tasks/<key>/plugin.js` 注册。`plugins
 | `/mj/image/:id` | MjProxy、MjProxyPlus | 正常图片流式转发。上游以 HTTP 200 返回文本错误时改为 502，不透传错误正文 |
 | `/suno/submit/:action`、`/suno/fetch` | SunoAPI | Suno 专用任务集合 |
 
-### 哈吉米视频回执保护
+<a id="哈吉米视频回执保护"></a>
 
-- 适用于 60 号任务扩展和 61 号渠道绑定的 `hjm_kling`、`hjm_c19`、`hjm_wan`。按已保存的平台或执行快照识别历史任务，按插件审计标识识别历史日志。普通 OpenAI、Sora 和其他插件不会因模型同名而切换规则。
-- 视频查单、通用任务详情和个人任务历史只展示本站任务号、公开模型、状态、进度等必要信息。保留可下载标志和待核对标志。上游任务号、映射、账号、余额、素材链接和原始错误不返回给用户。用户日志及导出保留本站计费信息，管理员按权限排查原任务。
+### 哈吉米和卡藏视频回执保护
+
+- 卡藏 Muse 2 的通用任务入口和统一视频入口按用户、令牌和 `Idempotency-Key` 共享提交记录。同入口同请求重试返回原任务，改动请求或更换入口返回 409。断线后可用 `GET /v1/video/submissions/lookup` 找回。其他插件的通用任务入口不变。
+- 卡藏视频新单在私有数据中保存提交时的连接。编辑渠道只影响新请求，后台查单和托管下载使用原地址、原凭据及原连接设置。旧单未保存快照时，先核验原提交记录和当前渠道指纹。无法确认时暂停访问，不能用新账号的 404 给旧单退款。样片升级是新请求，仍需原渠道和原账号可用。
+- 卡藏 S-2.0 三款及 S-2.5 走 `POST /v1/videos`。这四款需要标准入口解析素材和样片来源，使用通用任务入口会在扣费前拒绝。仅 S-2.5 已完成的 480p 样片可在提交起 7 天内用本站任务号升级一次。网关校验用户、公开名、原渠道和原账号，跨幂等键、令牌和档位防重。未发出或明确未受理可重新申请，超时或受理不明时先查原单。
+- S-2.0 三款及 S-2.5 的 `callback_url` 由网关通知公网 HTTPS 443，发送本站终态回执，不跟随重定向。托管成片通过鉴权内容接口下载。官转成片直链及尾帧地址仅保存在私有状态，代理下载和跳转均使用不带渠道凭据的公网 HTTPS 连接。
+
+- 适用于 60 号任务扩展和 61 号渠道绑定的 `hjm_kling`、`hjm_c19`、`hjm_wan`，以及 61 号渠道绑定的 `prompthubs_video`。按已保存的平台或执行快照识别历史任务，按插件审计标识识别历史日志。普通 OpenAI、Sora 和其他插件不会因模型同名而切换规则。
+- 视频查单、通用任务详情和个人任务历史只展示本站任务号、公开模型、状态、进度等必要信息。保留可下载标志和待核对标志。上游任务号、映射、账号、余额、素材链接和原始错误不返回给用户。用户日志及导出保留本站计费信息，管理员按权限排查原任务。卡藏视频公开日志的 `usage_facts` 允许展示已记录的 `4k` 分辨率和布尔字段 `has_video`。未记录该字段时不推断其取值。
 - 提交失败返回网关提示。断连、网关错误或受理回执无法解析时，请先核对原单。客户端应始终提供幂等键。
 - 视频和产物下载经网关代理，支持 MP4、WebM、HEAD 与单段 Range。网关不转发上游错误正文、文件名或 ETag。插件无法提供下载请求时不回退到原始回执中的地址。
+
+### 异步图像的重复提交保护
+
+`POST /v1/images/generations` 显式传入 `Idempotency-Key` 后，Ali、New API、卡藏和 FluxPort 常规异步生成按用户和令牌共享提交记录。重试请保持原请求内容、协议及幂等键。相同协议下已入库的任务返回原任务号，改换协议或提交结果尚未确认时返回 409。FluxPort 的 modal 仍按父任务限制确认次数。Ali 和 New API 的幂等键只在网关使用，无键时沿用各自原流程。旧版本没有登记幂等键的历史请求无法补做判重。
+
+### 卡藏 Midjourney V9 低并发
+
+- [模型文档](https://console.prompt-hubs.com/docs/model/Midjourney-V9-%E4%BD%8E%E5%B9%B6%E5%8F%91)与[异步说明](https://console.prompt-hubs.com/docs#image-async)分别给出直接出图和先受理后查询两种回执。使用 61 号渠道上传并绑定 `prompthubs_image`，填写 `https://newapi.prompt-hubs.com`，开启后台轮询，配置公开模型的按次价格。单独上传 JS 需要网关已支持对应能力。
+- 创建使用 `POST /v1/images/generations`。原始 JSON 提示词和比例交给插件校验，`n=1` 代表一组。禁止参考图、流式和未声明的参数。上游请求使用派生幂等键，后台通过 `GET /v1/tasks/{上游任务号}` 轮询。网关不向客户端返回该上游编号。直连通用插件提交入口不支持该型号。
+- 同键同请求复用本站任务，发单状态不明时拒绝二次提交。调用方需在首次发送前保存唯一键，避免无键重试形成两单。原令牌额度耗尽后仍可查单、按键找回和下载已付费作品。明确失败退回预扣。只结算一次整组费用，下载、四宫格和结果张数不增加费用。
+- 完成后按 `data[].url` 顺序下载 1–4 张原图，`grid_image_url` 仅在有四宫格时提供。签名源链接只在任务私有状态中使用。上游仅返回部分原图时按实际数量展示。与流港、MjProxy、普通图片渠道及卡藏视频插件各自独立。
 
 ### FluxPort 异步图片
 
@@ -292,7 +317,7 @@ OpenAI 和 Sora 渠道的视频协议只支持 OpenAI 和 FluxPort。未填写�
 
 适用于 `POST /v1/videos` 和 `POST /v1/video/generations`。客户端在首次提交前生成并保存一个 `Idempotency-Key`（最多 200 个字符）。键只用于网关本地判重。不同令牌的键彼此独立。生成新视频时请换新键。
 
-- 同一用户、同一令牌、同一键在这两个入口共享一次提交机会，覆盖普通 OpenAI、Sora、FluxPort H3 以及海螺等视频插件。无键时普通 OpenAI、Sora、哈吉米 WAN 和 H3 会生成并回传一个新键，其他插件保留原行为。两次无键请求可以分别生成和计费。各插件专用路由和 remix 不在此范围内。
+- 同一用户、同一令牌、同一键在这两个入口共享一次提交机会，覆盖普通 OpenAI、Sora、FluxPort H3 以及海螺等视频插件。无键时普通 OpenAI、Sora、哈吉米 WAN、卡藏视频和 H3 会生成并回传一个新键，其他插件保留原行为。两次无键请求可以分别生成和计费。各插件专用路由和 remix 不在此范围内。
 - 已入库的同键重试返回原公开任务号和当前状态，已失败或已退款的任务也不会重新生成。普通视频返回 HTTP 200，H3 沿用 202。重试须保持入口、Content-Type 和 JSON 原始请求体一致，普通视频还要保持查询字符串一致。multipart 可更换自动生成的 boundary，字段顺序、各部分的头和内容须一致。更改请求或将原渠道协议从普通视频改为 H3（或反向）会返回 409。
 - 首单仍在提交时返回 409（`idempotency_in_progress`）。网关发出创建请求后不自动重发或切换渠道。普通视频在客户端断开后仍会在超时范围内接收回执并保存原单。只有确定尚未发出请求时（如本地校验失败），才能修正后复用原键。
 - 若响应丢失，用原令牌和原 `Idempotency-Key` 请求 `GET /v1/video/submissions/lookup`。返回 200 时按 `id` 继续查单。404 表示当前令牌下未找到该键，409 表示已登记但尚无可用回执，410 表示原任务已不可用。这些状态均不能证明上游未受理。请保留请求编号核实，避免换键重发。
@@ -316,6 +341,14 @@ OpenAI 和 Sora 渠道的视频协议只支持 OpenAI 和 FluxPort。未填写�
 - Sora 插件的普通创建请求仅允许单条输出，`n` 可省略或为 1。`seconds` 和 `duration` 同时提供时须为相同的有效整数时长。原生 Sora 的 JSON 和 multipart 请求均在预扣前校验，冲突时返回 400。
 
 #### 统一视频计价
+
+卡藏视频的公开别名只要在所有启用渠道中均绑定到该插件的同一型号，价格目录就按结算顺序取用量表达式。优先级从高到低为别名插件覆盖、映射目标插件覆盖、别名模型表达式、映射目标模型表达式。混用不同渠道或不同目标时请分开设置公开名，避免一条报价对应多种结算。已受理任务仍按原计费快照结算。
+
+卡藏 Muse 2 稳定版仅支持 720p，每次一条。按公开模型名配置每秒售价并开启时长计费。预扣使用 `duration_seconds`（4–30 秒，默认 10 秒）。成功回执明确给出更短且有效的整数秒数时按短时长结算，缺失、异常或超出预扣时长时保留原价。素材不参与倍率，失败退回预扣。
+
+卡藏 S-2.0-官转、S-2.0-Fast 和 S-2.0-Mini 每次一条，4–15 秒，默认 5 秒、720p。混合参考最多 9 图、3 视频、3 音频，共 15 项。按视频出现顺序逐段提供 `referenceVideoDurations`，单段与合计最多 15 秒。成对的首尾帧与普通参考互斥。不支持编辑、延长和样片。官转采用下述六档。Fast 和 Mini 仅按输出秒数和 480p、720p 两档计费，用量表达式不能引用 `has_video`。参考视频时长不计费。
+
+卡藏 S-2.5 官转每次一条，4–30 秒，默认 5 秒。普通参考支持 30 图、10 视频、10 音频，最多 50 项。首帧可单独使用，尾帧必须与首帧配对，帧与普通参考互斥。视频编辑和延长须有源片。480p 和 720p 各一档，1080p、4k 各分有无参考视频两档。按输出秒数计费，样片和升级分别计价，升级继承样片有效秒数与参考视频标记。必须配置包含 `seconds`、`resolution`、`has_video` 的用量表达式，示例见[插件说明](../plugins/custom/prompthubs_video/README.md)。成功回执的短时长结算规则与 Muse 2 相同。
 
 统一视频任务的按次定价可配置 480p、720p、768p、1080p、2K 单价；OpenAI/Sora（含 FluxPort）、Ali、Gemini/Vertex、Vidu、Hailuo、DoubaoVideo 按有效上游画质匹配，未配置档位保留原计费。命中画质价格后不重复应用内置分辨率倍率，计费与结算策略见 [按次视频画质定价](video-resolution-pricing.md)。
 

@@ -78,8 +78,9 @@ var GetTaskAdaptorFunc func(platform constant.TaskPlatform) TaskPollingAdaptor
 var ReportTaskFunc func(task *model.Task)
 
 // reportFinalTask reports a task once, after its final state is stored and
-// settled. A task no instance may report costs nothing.
+// settled.
 func reportFinalTask(task *model.Task) {
+	NotifyPromptHubsVideo(task)
 	if ReportTaskFunc != nil && task.PrivateData.RequestPlugins != nil {
 		ReportTaskFunc(task)
 	}
@@ -232,6 +233,9 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 	platformTask := make(map[constant.TaskPlatform][]*model.Task)
 	for _, t := range allTasks {
 		platform := t.Platform
+		if t.VideoPlatform() == constant.TaskPlatformPromptHubsVideo {
+			platform = constant.TaskPlatformPromptHubsVideo
+		}
 		if t.Action == constant.TaskActionImageGenerate && platform == constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeAli)) {
 			platform = constant.TaskPlatformAsyncImageAli
 		}
@@ -296,7 +300,7 @@ func DispatchPlatformUpdate(ctx context.Context, platform constant.TaskPlatform,
 		return
 	}
 	adaptor := GetTaskAdaptorFunc(platform)
-	if batchAdaptor, ok := adaptor.(BatchTaskPollingAdaptor); ok && batchAdaptor.FetchMode() == "batch" {
+	if batchAdaptor, ok := adaptor.(BatchTaskPollingAdaptor); ok && batchAdaptor.FetchMode() == "batch" && platform != constant.TaskPlatformPromptHubsVideo {
 		if err := UpdateBatchTasks(ctx, batchAdaptor, taskChannelM, taskM); err != nil {
 			common.SysLog(common.LogText("UpdateBatchTasks fail: %s", err))
 		}
@@ -563,7 +567,11 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 		return nil
 	}
 	cacheGetChannel, err := model.CacheGetChannel(channelId)
-	if err != nil {
+	if err != nil && platform == constant.TaskPlatformPromptHubsVideo {
+		// Only the polling pace is channel-wide. A channel cache miss must
+		// not refund an accepted video or override its saved connection.
+		cacheGetChannel = &model.Channel{Id: channelId, Type: constant.ChannelTypeTaskPlugin}
+	} else if err != nil {
 		if platform.UsesPollSchedule() {
 			// A cache miss or temporary database error says nothing about
 			// upstream completion. Retry later with the channel's proxy policy.
@@ -604,7 +612,7 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 		if task == nil || task.ChannelId != channelId {
 			continue
 		}
-		if task.Action != constant.TaskActionImageGenerate && platform != constant.TaskPlatformTripo3D {
+		if platform != constant.TaskPlatformPromptHubsVideo && task.Action != constant.TaskActionImageGenerate && platform != constant.TaskPlatformTripo3D {
 			if cfg := task.PrivateData.PollingConfig; cfg != nil && cfg.VideoProtocol != "" {
 				taskOtherSettings.VideoProtocol = cfg.VideoProtocol
 			}
@@ -613,8 +621,10 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 				continue
 			}
 		}
-		info.ChannelOtherSettings = taskOtherSettings
-		adaptor.Init(info)
+		if platform != constant.TaskPlatformPromptHubsVideo {
+			info.ChannelOtherSettings = taskOtherSettings
+			adaptor.Init(info)
+		}
 		if err := updateVideoSingleTask(ctx, adaptor, cacheGetChannel, taskId, taskM); err != nil {
 			logger.LogError(ctx, common.LogText("Failed to update video task %s: %s", taskId, err.Error()))
 		}
@@ -687,8 +697,22 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	key := ch.Key
 
 	privateData := task.PrivateData
+	if task.Platform == constant.TaskPlatformPromptHubsImage {
+		if privateData.PollingConfig == nil || privateData.PollingConfig.URL == "" || privateData.Key == "" {
+			return errors.New("image task has no saved connection")
+		}
+		baseURL = privateData.PollingConfig.URL
+	}
 	if privateData.Key != "" {
 		key = privateData.Key
+	}
+	if task.VideoPlatform() == constant.TaskPlatformPromptHubsVideo {
+		meta, err := task.PromptHubsVideoConnection()
+		if err != nil {
+			return err
+		}
+		adaptor.Init(&relaycommon.RelayInfo{ChannelMeta: meta})
+		baseURL, key, proxy = meta.ChannelBaseUrl, meta.ApiKey, meta.ChannelSetting.Proxy
 	}
 	snap := task.Snapshot()
 	nextPollAt := snap.NextPollAt
@@ -745,8 +769,13 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	taskResult := &relaycommon.TaskInfo{}
 	// try parse as New API response format
 	var responseItems taskdto.TaskResponse[model.Task]
-	if !task.Platform.IsFluxPort() && common.Unmarshal(responseBody, &responseItems) == nil && responseItems.IsSuccess() {
+	if !task.Platform.IsFluxPort() && task.Platform != constant.TaskPlatformPromptHubsImage && common.Unmarshal(responseBody, &responseItems) == nil && responseItems.IsSuccess() {
 		t := responseItems.Data
+		// A wrapped receipt skips the plugin's native task ID check. Never
+		// settle or refund a PromptHubs video from another order's status.
+		if task.VideoPlatform() == constant.TaskPlatformPromptHubsVideo && (t.TaskID == "" || t.TaskID != task.GetUpstreamTaskID()) {
+			return fmt.Errorf("unverified video receipt for task %s", task.TaskID)
+		}
 		taskResult.TaskID = t.TaskID
 		taskResult.Status = string(t.Status)
 		taskResult.Url = t.GetResultURL()
@@ -796,8 +825,14 @@ func ApplyVideoTaskResult(ctx context.Context, adaptor TaskBillingAdjuster, task
 	}
 	snap := task.Snapshot()
 	task.NextPollAt = nextPollAt
-	MergeTaskBillingRatios(task, taskResult.BillingRatios)
-	task.Data = redactVideoResponseBody(responseBody)
+	if task.Platform == constant.TaskPlatformPromptHubsImage {
+		// The plugin stores originals only in private state. A provider poll
+		// can contain signed URLs, account information and unrelated usage.
+		task.Data = nil
+	} else {
+		MergeTaskBillingRatios(task, taskResult.BillingRatios)
+		task.Data = redactVideoResponseBody(responseBody)
+	}
 	if len(taskResult.PluginState) > 0 {
 		task.PrivateData.PluginState = taskResult.PluginState
 	}

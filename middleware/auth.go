@@ -542,22 +542,82 @@ func TaskQueryTokenAuth() func(c *gin.Context) {
 	return tokenAuth(model.ValidateTaskQueryToken)
 }
 
-// VideoTaskQueryAuth lets the submitting token read its Sora, HJM or FluxPort
-// result after a reservation consumes the last unit. Never use on paid routes.
-func VideoTaskQueryAuth(c *gin.Context) {
+// ImageTaskQueryAuth permits the submitting token to fetch its paid image
+// after its final unit was reserved. Other image protocols keep TokenAuth.
+func ImageTaskQueryAuth(c *gin.Context) {
 	tokenAuth(func(key string) (*model.Token, error) {
 		token, err := model.ValidateTaskQueryToken(key)
 		if err != nil || (token.Status == common.TokenStatusEnabled && (token.UnlimitedQuota || token.RemainQuota > 0)) {
 			return token, err
 		}
-		task, found, err := model.GetByTaskId(token.UserId, c.Param("task_id"))
-		if err == nil && found && task.PrivateData.TokenId == token.Id {
+		taskID := c.Param("task_id")
+		if taskID == "" {
+			taskID = c.Param("key") // generic task artifacts
+		}
+		task, found, err := model.GetByTaskId(token.UserId, taskID)
+		if err == nil && found && task.Platform == constant.TaskPlatformPromptHubsImage &&
+			task.Action == constant.TaskActionImageGenerate && task.PrivateData.TokenId == token.Id &&
+			(!token.ModelLimitsEnabled || TokenModelLimitAllows(token.GetModelLimitsMap(), task.Properties.OriginModelName)) {
+			return token, nil
+		}
+		return model.ValidateUserToken(key)
+	})(c)
+}
+
+// CanReadPromptHubsImage applies the same ownership policy to polling,
+// replaying a receipt and retrieving its individual assets.
+func CanReadPromptHubsImage(c *gin.Context, task *model.Task) bool {
+	if task.Platform != constant.TaskPlatformPromptHubsImage || task.Action != constant.TaskActionImageGenerate ||
+		task.UserId != c.GetInt("id") || task.PrivateData.TokenId <= 0 || task.PrivateData.TokenId != common.GetContextKeyInt(c, constant.ContextKeyTokenId) {
+		return false
+	}
+	if !c.GetBool("token_model_limit_enabled") {
+		return true
+	}
+	limits, _ := c.Get("token_model_limit")
+	models, _ := limits.(map[string]bool)
+	return TokenModelLimitAllows(models, task.Properties.OriginModelName)
+}
+
+// Dashboard previews and signed links have no Bearer token. After checking
+// task ownership or the exact artifact capability, recheck the original
+// token's permissions so a saved link cannot outlive a revocation.
+func PromptHubsImagePreviewAllowed(c *gin.Context, task *model.Task) bool {
+	if task.Platform != constant.TaskPlatformPromptHubsImage || task.Action != constant.TaskActionImageGenerate {
+		return false
+	}
+	token, err := model.GetTokenByIds(task.PrivateData.TokenId, task.UserId)
+	if err != nil || (token.Status != common.TokenStatusEnabled && token.Status != common.TokenStatusExhausted) ||
+		(token.ExpiredTime != -1 && token.ExpiredTime < common.GetTimestamp()) {
+		return false
+	}
+	if ips := token.GetIpLimits(); len(ips) > 0 && !common.IsIpInCIDRList(net.ParseIP(c.ClientIP()), ips) {
+		return false
+	}
+	return !token.ModelLimitsEnabled || TokenModelLimitAllows(token.GetModelLimitsMap(), task.Properties.OriginModelName)
+}
+
+// VideoTaskQueryAuth lets the submitting token read its Sora, HJM WAN, Prompt Hubs or FluxPort
+// result after a reservation consumes the last unit. Never use on paid routes.
+func VideoTaskQueryAuth(c *gin.Context) {
+	videoTaskQueryAuth(c, c.Param("task_id"), false)
+}
+
+func videoTaskQueryAuth(c *gin.Context, taskID string, lastFrame bool) {
+	tokenAuth(func(key string) (*model.Token, error) {
+		token, err := model.ValidateTaskQueryToken(key)
+		if err != nil || (token.Status == common.TokenStatusEnabled && (token.UnlimitedQuota || token.RemainQuota > 0)) {
+			return token, err
+		}
+		task, found, err := model.GetByTaskId(token.UserId, taskID)
+		if err == nil && found && task.PrivateData.TokenId == token.Id && (!lastFrame || task.PromptHubsMediaSource("last_frame") != "") {
 			if task.Platform == constant.TaskPlatformFluxPortVideo {
 				return token, nil
 			}
 			execution := task.PrivateData.Execution
 			canReadSpent := execution != nil && execution.TaskPlugin != nil && !task.IsNonVideoTask() &&
-				(execution.TaskPlugin.Key == "sora" || execution.TaskPlugin.Key == constant.TaskPlatformHJMWan)
+				(execution.TaskPlugin.Key == "sora" || execution.TaskPlugin.Key == constant.TaskPlatformHJMWan ||
+					execution.TaskPlugin.Key == constant.TaskPlatformPromptHubsVideo)
 			// The content endpoint does not pass through Distribute's model filter.
 			if (canReadSpent || taskcommon.IsLegacySora(task)) && (!token.ModelLimitsEnabled || TokenModelLimitAllows(token.GetModelLimitsMap(), task.Properties.OriginModelName)) {
 				return token, nil

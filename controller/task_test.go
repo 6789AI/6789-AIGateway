@@ -74,7 +74,7 @@ func TestGetUserTaskReturnsChannelIDWithoutProviderPlatform(t *testing.T) {
 	assert.ElementsMatch(t, []int{55, 90}, channelIDs)
 }
 
-func TestHJMVideoTaskDetailsAndHistory(t *testing.T) {
+func TestProtectedVideoTaskDetailsAndHistory(t *testing.T) {
 	for _, tc := range []struct {
 		key, progress, publicProgress string
 		platform                      constant.TaskPlatform
@@ -83,6 +83,7 @@ func TestHJMVideoTaskDetailsAndHistory(t *testing.T) {
 		{constant.TaskPlatformHJMKling, "100%", "100%", constant.TaskPlatformHJMKling, model.TaskStatusSuccess},
 		{constant.TaskPlatformHJMC19, "private-progress", "", "61", model.TaskStatusFailure},
 		{constant.TaskPlatformHJMWan, "32%", "32%", constant.TaskPlatformHJMWan, model.TaskStatusInProgress},
+		{constant.TaskPlatformPromptHubsVideo, "private-progress", "", "61", model.TaskStatusSuccess},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			task := setupGenericTaskTest(t)

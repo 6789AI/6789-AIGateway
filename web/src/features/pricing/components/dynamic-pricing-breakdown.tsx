@@ -64,7 +64,11 @@ import {
   taskTierConditions,
   pricingDisplayFallbackKey,
 } from '../lib/task-price-display'
-import type { BillingUsageSchema, BillingUsageUnit } from '../types'
+import type {
+  BillingUsageFacts,
+  BillingUsageSchema,
+  BillingUsageUnit,
+} from '../types'
 
 type DynamicPricingBreakdownProps = {
   modelName?: string
@@ -101,7 +105,7 @@ type DynamicPricingBreakdownProps = {
    * expanded matrix display row when the engine label no longer matches
    * any synthesized combination label.
    */
-  usageFacts?: Record<string, string | number>
+  usageFacts?: BillingUsageFacts
 }
 
 type BreakdownTier = ParsedTier | ParsedTaskTier

@@ -11,13 +11,13 @@ import (
 	"strings"
 )
 
-var hjmContentRange = regexp.MustCompile(`^bytes ([0-9]{1,19})-([0-9]{1,19})/([0-9]{1,19}|\*)$`)
-var hjmUnsatisfiedRange = regexp.MustCompile(`^bytes \*/[0-9]{1,19}$`)
+var videoContentRange = regexp.MustCompile(`^bytes ([0-9]{1,19})-([0-9]{1,19})/([0-9]{1,19}|\*)$`)
+var videoUnsatisfiedRange = regexp.MustCompile(`^bytes \*/[0-9]{1,19}$`)
 
-// Both /videos and /tasks artifact downloads reach this boundary. In
-// particular, a successful HTTP status can still carry a provider error page.
+// HJM and PromptHubs share this boundary on both /videos and /tasks.
+// A successful HTTP status can still carry a provider error page.
 // Replace the upstream headers rather than trusting filenames or opaque ETags.
-func prepareHJMVideoDownload(method, requestedRange string, resp *http.Response) error {
+func prepareProtectedVideoDownload(method, requestedRange string, resp *http.Response) error {
 	raw := resp.Header
 	resp.Header = make(http.Header)
 	switch resp.StatusCode {
@@ -30,7 +30,7 @@ func prepareHJMVideoDownload(method, requestedRange string, resp *http.Response)
 		}
 		return nil
 	case http.StatusRequestedRangeNotSatisfiable:
-		if value := raw.Get("Content-Range"); hjmUnsatisfiedRange.MatchString(value) {
+		if value := raw.Get("Content-Range"); videoUnsatisfiedRange.MatchString(value) {
 			resp.Header.Set("Content-Range", value)
 		}
 		return nil
@@ -54,13 +54,13 @@ func prepareHJMVideoDownload(method, requestedRange string, resp *http.Response)
 	var start int64
 	if resp.StatusCode == http.StatusPartialContent {
 		value := raw.Get("Content-Range")
-		parts := hjmContentRange.FindStringSubmatch(value)
+		parts := videoContentRange.FindStringSubmatch(value)
 		if parts == nil {
 			return invalid
 		}
 		start, err = strconv.ParseInt(parts[1], 10, 64)
 		end, endErr := strconv.ParseInt(parts[2], 10, 64)
-		if err != nil || endErr != nil || start > end || !matchesHJMVideoRange(requestedRange, start, end, parts[3]) {
+		if err != nil || endErr != nil || start > end || !matchesVideoRange(requestedRange, start, end, parts[3]) {
 			return invalid
 		}
 		if resp.ContentLength >= 0 && end-start != resp.ContentLength-1 {
@@ -106,7 +106,7 @@ func prepareHJMVideoDownload(method, requestedRange string, resp *http.Response)
 }
 
 // A partial response can omit the video header only for a matching seek.
-func matchesHJMVideoRange(request string, start, end int64, size string) bool {
+func matchesVideoRange(request string, start, end int64, size string) bool {
 	unit, span, ok := strings.Cut(request, "=")
 	if !ok || !strings.EqualFold(unit, "bytes") || end-start == math.MaxInt64 {
 		return false

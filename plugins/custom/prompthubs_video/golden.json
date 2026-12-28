@@ -1,0 +1,1520 @@
+{
+  "cases": [
+    {
+      "name": "Default text generation uses the same ten seconds as billing",
+      "hook": "protocols",
+      "path": ["openai_video", "decodeRequest"],
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "muse-video-2-稳定",
+          "body": {
+            "kind": "json",
+            "value": {
+              "prompt": "lake"
+            }
+          }
+        }
+      ],
+      "expected": {
+        "kind": "submit",
+        "model": "public",
+        "action": "text_to_video",
+        "requestBody": {
+          "version": "video.v1",
+          "model": "muse-video-2-稳定",
+          "operation": "text_to_video",
+          "prompt": "lake",
+          "duration_seconds": 10,
+          "generate_audio": true,
+          "resolution": "720p",
+          "aspect_ratio": "16:9"
+        }
+      }
+    },
+    {
+      "name": "Input video keeps its aspect ratio and the optional audio switch is false",
+      "hook": "buildSubmitRequest",
+      "args": [
+        {
+          "model": "muse-video-2-稳定",
+          "apiKey": "fixture",
+          "baseUrl": "https://mock.example/v1/videos/",
+          "requestBody": {
+            "prompt": "lake",
+            "seconds": "4",
+            "referenceVideos": ["https://media.example/lake.mp4"],
+            "options": {
+              "generate_audio": false
+            }
+          }
+        }
+      ],
+      "expected": {
+        "url": "https://mock.example/v1/videos",
+        "method": "POST",
+        "headers": {
+          "Authorization": "Bearer fixture",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "version": "video.v1",
+          "model": "muse-video-2-稳定",
+          "operation": "video_to_video",
+          "prompt": "lake",
+          "duration_seconds": 4,
+          "generate_audio": false,
+          "resolution": "720p",
+          "media_inputs": [
+            {
+              "kind": "video",
+              "role": "reference",
+              "url": "https://media.example/lake.mp4"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Reference media do not multiply the price",
+      "hook": "extractUsage",
+      "args": [
+        {
+          "model": "muse-video-2-稳定",
+          "requestBody": {
+            "prompt": "wind",
+            "referenceImages": ["YQ==", "YQ=="],
+            "referenceAudios": ["http://media.example/wind.mp3"]
+          }
+        }
+      ],
+      "expected": {
+        "seconds": 10,
+        "resolution": "720p",
+        "clips": 1
+      }
+    },
+    {
+      "name": "Reject unconfigured siblings",
+      "hook": "extractUsage",
+      "args": [
+        {
+          "model": "muse-video-2",
+          "requestBody": {
+            "prompt": "wind"
+          }
+        }
+      ],
+      "expectedError": "Unsupported video model"
+    },
+    {
+      "name": "Keep only the private task ID, state and compact receipt",
+      "hook": "parseSubmitResponse",
+      "args": [
+        {
+          "requestBody": {
+            "duration_seconds": 30
+          }
+        },
+        {
+          "body": {
+            "task_id": "vid_01",
+            "status": "queued",
+            "balance": 365,
+            "url": "https://private.example/video"
+          }
+        }
+      ],
+      "expected": {
+        "taskId": "vid_01",
+        "state": {
+          "requestedSeconds": 30
+        },
+        "taskData": {
+          "status": "queued"
+        }
+      }
+    },
+    {
+      "name": "Reject conflicting receipt IDs",
+      "hook": "parseSubmitResponse",
+      "args": [
+        {
+          "requestBody": {}
+        },
+        {
+          "body": {
+            "id": "vid_01",
+            "task_id": "vid_02",
+            "status": "completed"
+          }
+        }
+      ],
+      "expectedError": "Invalid video receipt"
+    },
+    {
+      "name": "Immediate failed generation is terminal and anonymous",
+      "hook": "parseSubmitResponse",
+      "args": [
+        {
+          "requestBody": {}
+        },
+        {
+          "body": {
+            "id": "vid_01",
+            "status": "failed",
+            "error": {
+              "message": "private"
+            }
+          }
+        }
+      ],
+      "expected": {
+        "taskId": "vid_01",
+        "state": {
+          "requestedSeconds": 10
+        },
+        "taskData": {
+          "status": "failed"
+        },
+        "immediate": {
+          "status": "FAILURE",
+          "reason": "Video generation failed"
+        }
+      }
+    },
+    {
+      "name": "Immediate shorter clip",
+      "hook": "extractUsageOnSubmit",
+      "args": [
+        {
+          "requestBody": {
+            "duration_seconds": 12
+          }
+        },
+        {
+          "status": "completed",
+          "duration_seconds": 5
+        }
+      ],
+      "expected": {
+        "seconds": 5
+      }
+    },
+    {
+      "name": "Do not use a missing or invalid completion duration or a vendor money amount",
+      "hook": "extractUsageOnComplete",
+      "args": [
+        {
+          "state": {
+            "requestedSeconds": 12
+          }
+        },
+        {
+          "status": "SUCCESS"
+        },
+        {
+          "status": "completed",
+          "duration_seconds": 0,
+          "charged_amount": 32
+        }
+      ],
+      "expected": {}
+    },
+    {
+      "name": "Use private state to bound the final charge",
+      "hook": "extractUsageOnComplete",
+      "args": [
+        {
+          "state": {
+            "requestedSeconds": 12
+          }
+        },
+        {
+          "status": "SUCCESS"
+        },
+        {
+          "status": "completed",
+          "duration_seconds": 8
+        }
+      ],
+      "expected": {
+        "seconds": 8
+      }
+    },
+    {
+      "name": "Poll by ID on the channel only",
+      "hook": "buildQueryRequest",
+      "args": [
+        {
+          "apiKey": "fixture",
+          "baseUrl": "https://mock.example/v1",
+          "taskId": "vid_01"
+        }
+      ],
+      "expected": {
+        "url": "https://mock.example/v1/videos/vid_01",
+        "method": "GET",
+        "headers": {
+          "Authorization": "Bearer fixture"
+        }
+      }
+    },
+    {
+      "name": "ID mismatch cannot settle a different job",
+      "hook": "parseTaskResult",
+      "args": [
+        {
+          "taskId": "vid_01"
+        },
+        {
+          "id": "vid_02",
+          "status": "completed"
+        }
+      ],
+      "expectedError": "Mismatched video task response"
+    },
+    {
+      "name": "Only numeric progress passes through",
+      "hook": "parseTaskResult",
+      "args": [
+        {
+          "taskId": "vid_01"
+        },
+        {
+          "task_id": "vid_01",
+          "status": "in_progress",
+          "progress": 23.5
+        }
+      ],
+      "expected": {
+        "status": "IN_PROGRESS",
+        "progress": "23%"
+      }
+    },
+    {
+      "name": "Never offer an unavailable video for download",
+      "hook": "parseTaskResult",
+      "args": [
+        {
+          "taskId": "vid_01"
+        },
+        {
+          "id": "vid_01",
+          "status": "completed",
+          "video_available": false
+        }
+      ],
+      "expected": {
+        "status": "IN_PROGRESS"
+      }
+    },
+    {
+      "name": "Pending provider details stay private",
+      "hook": "protocols",
+      "path": ["openai_video", "render"],
+      "args": [
+        {},
+        {
+          "status": "IN_PROGRESS",
+          "data": {
+            "metadata": {
+              "reconciliation_required": true,
+              "balance": 900
+            }
+          }
+        }
+      ],
+      "expected": {
+        "video_available": false,
+        "metadata": {
+          "reconciliation_required": true
+        }
+      }
+    },
+    {
+      "name": "Only publish a host artifact for the output",
+      "hook": "listArtifacts",
+      "args": [
+        {
+          "status": "SUCCESS",
+          "data": {
+            "outputs": [
+              {
+                "content_url": "https://private.example/secret"
+              }
+            ]
+          }
+        }
+      ],
+      "expected": [
+        {
+          "key": "video",
+          "type": "video",
+          "mimeType": "video/mp4"
+        }
+      ]
+    },
+    {
+      "name": "Download from the authenticated endpoint, ignoring a signed receipt URL",
+      "hook": "buildContentRequest",
+      "args": [
+        {
+          "baseUrl": "https://mock.example",
+          "artifactKey": "video",
+          "upstreamTaskId": "vid_01",
+          "apiKey": "fixture",
+          "clientRequest": {
+            "method": "GET"
+          },
+          "data": {
+            "video_url": "https://private.example/secret"
+          }
+        }
+      ],
+      "expected": {
+        "url": "https://mock.example/v1/videos/vid_01/content",
+        "method": "GET",
+        "headers": {
+          "Authorization": "Bearer fixture"
+        }
+      }
+    },
+    {
+      "name": "Reject unsafe IDs before download",
+      "hook": "buildContentRequest",
+      "args": [
+        {
+          "baseUrl": "https://mock.example",
+          "artifactKey": "video",
+          "upstreamTaskId": "../other",
+          "apiKey": "fixture",
+          "clientRequest": {
+            "method": "GET"
+          }
+        }
+      ],
+      "expectedError": "Unconfirmed video task ID"
+    },
+    {
+      "name": "S25 default five seconds",
+      "hook": "protocols",
+      "path": ["openai_video", "decodeRequest"],
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.5-官转",
+          "body": {
+            "kind": "json",
+            "value": {
+              "prompt": "lake"
+            }
+          }
+        }
+      ],
+      "expected": {
+        "kind": "submit",
+        "model": "public",
+        "action": "text_to_video",
+        "requestBody": {
+          "version": "video.v1",
+          "model": "S-2.5-官转",
+          "prompt": "lake",
+          "duration_seconds": 5,
+          "resolution": "720p",
+          "operation": "text_to_video",
+          "aspect_ratio": "16:9"
+        }
+      }
+    },
+    {
+      "name": "S25 single first frame",
+      "hook": "buildSubmitRequest",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.5-官转",
+          "promptHubsS25": true,
+          "baseUrl": "https://mock.example/v1",
+          "apiKey": "fixture",
+          "requestBody": {
+            "prompt": "lake",
+            "first_frame": "https://media.example/f.jpg"
+          }
+        }
+      ],
+      "expected": {
+        "url": "https://mock.example/v1/videos",
+        "method": "POST",
+        "headers": {
+          "Authorization": "Bearer fixture",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "version": "video.v1",
+          "model": "S-2.5-官转",
+          "prompt": "lake",
+          "duration_seconds": 5,
+          "resolution": "720p",
+          "operation": "image_to_video",
+          "aspect_ratio": "16:9",
+          "media_inputs": [
+            {
+              "kind": "image",
+              "role": "first_frame",
+              "url": "https://media.example/f.jpg"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "S25 no last frame alone",
+      "hook": "protocols",
+      "path": ["openai_video", "decodeRequest"],
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.5-官转",
+          "body": {
+            "kind": "json",
+            "value": {
+              "prompt": "lake",
+              "last_frame_url": "https://media.example/f.jpg"
+            }
+          }
+        }
+      ],
+      "expectedError": "A last frame requires a first frame"
+    },
+    {
+      "name": "S25 4k edit preserves ordered inputs and zero values without forwarding callback",
+      "hook": "buildSubmitRequest",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.5-官转",
+          "promptHubsS25": true,
+          "baseUrl": "https://mock.example/v1",
+          "apiKey": "fixture",
+          "requestBody": {
+            "prompt": "lake",
+            "resolution": "4k",
+            "omni_reference_task_type": "edit",
+            "seed": 0,
+            "watermark": false,
+            "generate_audio": false,
+            "media_inputs": [
+              {
+                "kind": "video",
+                "role": "reference",
+                "url": "https://media.example/source.mp4?x=%2F&x=y"
+              },
+              {
+                "kind": "image",
+                "role": "reference",
+                "url": "https://media.example/f.jpg"
+              },
+              {
+                "kind": "audio",
+                "role": "audio_reference",
+                "url": "https://media.example/s.wav"
+              }
+            ],
+            "callback_url": "https://notify.example/complete"
+          }
+        }
+      ],
+      "expected": {
+        "url": "https://mock.example/v1/videos",
+        "method": "POST",
+        "headers": {
+          "Authorization": "Bearer fixture",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "version": "video.v1",
+          "model": "S-2.5-官转",
+          "prompt": "lake",
+          "duration_seconds": 5,
+          "resolution": "4k",
+          "omni_reference_task_type": "edit",
+          "seed": 0,
+          "watermark": false,
+          "generate_audio": false,
+          "media_inputs": [
+            {
+              "kind": "video",
+              "role": "reference",
+              "url": "https://media.example/source.mp4?x=%2F&x=y"
+            },
+            {
+              "kind": "image",
+              "role": "reference",
+              "url": "https://media.example/f.jpg"
+            },
+            {
+              "kind": "audio",
+              "role": "audio_reference",
+              "url": "https://media.example/s.wav"
+            }
+          ],
+          "operation": "video_to_video"
+        }
+      }
+    },
+    {
+      "name": "S25 4k with reference video",
+      "hook": "extractUsage",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.5-官转",
+          "promptHubsS25": true,
+          "baseUrl": "https://mock.example/v1",
+          "apiKey": "fixture",
+          "requestBody": {
+            "prompt": "lake",
+            "resolution": "4k",
+            "omni_reference_task_type": "edit",
+            "seed": 0,
+            "watermark": false,
+            "generate_audio": false,
+            "media_inputs": [
+              {
+                "kind": "video",
+                "role": "reference",
+                "url": "https://media.example/source.mp4?x=%2F&x=y"
+              },
+              {
+                "kind": "image",
+                "role": "reference",
+                "url": "https://media.example/f.jpg"
+              },
+              {
+                "kind": "audio",
+                "role": "audio_reference",
+                "url": "https://media.example/s.wav"
+              }
+            ]
+          },
+          "usagePurpose": "facts"
+        }
+      ],
+      "expected": {
+        "seconds": 5,
+        "clips": 1,
+        "resolution": "4k",
+        "has_video": true
+      }
+    },
+    {
+      "name": "S25 4k with no reference video",
+      "hook": "extractUsage",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.5-官转",
+          "promptHubsS25": true,
+          "baseUrl": "https://mock.example/v1",
+          "apiKey": "fixture",
+          "requestBody": {
+            "prompt": "lake",
+            "resolution": "4k"
+          },
+          "usagePurpose": "facts"
+        }
+      ],
+      "expected": {
+        "seconds": 5,
+        "clips": 1,
+        "resolution": "4k",
+        "has_video": false
+      }
+    },
+    {
+      "name": "S25 older host cannot use flat price",
+      "hook": "extractUsage",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.5-官转",
+          "requestBody": {
+            "prompt": "lake",
+            "resolution": "4k",
+            "omni_reference_task_type": "edit",
+            "seed": 0,
+            "watermark": false,
+            "generate_audio": false,
+            "media_inputs": [
+              {
+                "kind": "video",
+                "role": "reference",
+                "url": "https://media.example/source.mp4?x=%2F&x=y"
+              },
+              {
+                "kind": "image",
+                "role": "reference",
+                "url": "https://media.example/f.jpg"
+              },
+              {
+                "kind": "audio",
+                "role": "audio_reference",
+                "url": "https://media.example/s.wav"
+              }
+            ]
+          },
+          "usagePurpose": "billing_ratios"
+        }
+      ],
+      "expectedError": "Protected tiered video billing is required"
+    },
+    {
+      "name": "S25 older host cannot send unprotected requests",
+      "hook": "buildSubmitRequest",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.5-官转",
+          "requestBody": {
+            "prompt": "lake",
+            "resolution": "4k",
+            "omni_reference_task_type": "edit",
+            "seed": 0,
+            "watermark": false,
+            "generate_audio": false,
+            "media_inputs": [
+              {
+                "kind": "video",
+                "role": "reference",
+                "url": "https://media.example/source.mp4?x=%2F&x=y"
+              },
+              {
+                "kind": "image",
+                "role": "reference",
+                "url": "https://media.example/f.jpg"
+              },
+              {
+                "kind": "audio",
+                "role": "audio_reference",
+                "url": "https://media.example/s.wav"
+              }
+            ]
+          }
+        }
+      ],
+      "expectedError": "Protected video delivery is required"
+    },
+    {
+      "name": "S25 extension allows long source and bills output only",
+      "hook": "extractUsage",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.5-官转",
+          "promptHubsS25": true,
+          "baseUrl": "https://mock.example/v1",
+          "apiKey": "fixture",
+          "requestBody": {
+            "prompt": "lake",
+            "resolution": "4k",
+            "omni_reference_task_type": "extend",
+            "seed": 0,
+            "watermark": false,
+            "generate_audio": false,
+            "media_inputs": [
+              {
+                "kind": "video",
+                "role": "reference",
+                "url": "https://media.example/source.mp4?x=%2F&x=y"
+              },
+              {
+                "kind": "image",
+                "role": "reference",
+                "url": "https://media.example/f.jpg"
+              },
+              {
+                "kind": "audio",
+                "role": "audio_reference",
+                "url": "https://media.example/s.wav"
+              }
+            ],
+            "referenceVideoDurations": [65],
+            "seconds": 8
+          }
+        }
+      ],
+      "expected": {
+        "seconds": 8,
+        "clips": 1,
+        "resolution": "4k",
+        "has_video": true
+      }
+    },
+    {
+      "name": "S25 normal reference time bound",
+      "hook": "protocols",
+      "path": ["openai_video", "decodeRequest"],
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.5-官转",
+          "body": {
+            "kind": "json",
+            "value": {
+              "prompt": "test",
+              "media_inputs": [
+                {
+                  "kind": "video",
+                  "role": "reference",
+                  "url": "https://media.example/source.mp4?x=%2F&x=y"
+                },
+                {
+                  "kind": "video",
+                  "role": "reference",
+                  "url": "https://media.example/source.mp4?x=%2F&x=y"
+                }
+              ],
+              "referenceVideoDurations": [16, 15]
+            }
+          }
+        }
+      ],
+      "expectedError": "Reference videos exceed 30 seconds"
+    },
+    {
+      "name": "S25 480p preview",
+      "hook": "extractUsage",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.5-官转",
+          "promptHubsS25": true,
+          "baseUrl": "https://mock.example/v1",
+          "apiKey": "fixture",
+          "requestBody": {
+            "prompt": "lake",
+            "draft": true,
+            "seconds": 7,
+            "media_inputs": [
+              {
+                "kind": "video",
+                "role": "reference",
+                "url": "https://media.example/source.mp4?x=%2F&x=y"
+              }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "seconds": 7,
+        "clips": 1,
+        "resolution": "480p",
+        "has_video": true
+      }
+    },
+    {
+      "name": "S25 upgrade references only the gateway task",
+      "hook": "protocols",
+      "path": ["openai_video", "decodeRequest"],
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.5-官转",
+          "body": {
+            "kind": "json",
+            "value": {
+              "model": "S-2.5-官转",
+              "draft_task_id": "task_preview",
+              "resolution": "1080p"
+            }
+          }
+        }
+      ],
+      "expected": {
+        "kind": "submit",
+        "model": "public",
+        "action": "draft_upgrade",
+        "originTaskIds": ["task_preview"],
+        "requestBody": {
+          "model": "S-2.5-官转",
+          "draft_task_id": "task_preview",
+          "resolution": "1080p"
+        }
+      }
+    },
+    {
+      "name": "S25 inherit preview meter",
+      "hook": "extractUsage",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.5-官转",
+          "promptHubsS25": true,
+          "baseUrl": "https://mock.example/v1",
+          "apiKey": "fixture",
+          "action": "draft_upgrade",
+          "originTasks": [
+            {
+              "taskId": "task_preview",
+              "upstreamTaskId": "private_id",
+              "status": "SUCCESS",
+              "state": {
+                "draft": true,
+                "resolution": "480p",
+                "requestedSeconds": 7,
+                "hasVideo": true
+              }
+            }
+          ],
+          "requestBody": {
+            "model": "S-2.5-官转",
+            "draft_task_id": "task_preview",
+            "resolution": "1080p"
+          }
+        }
+      ],
+      "expected": {
+        "seconds": 7,
+        "clips": 1,
+        "resolution": "1080p",
+        "has_video": true
+      }
+    },
+    {
+      "name": "S25 only substitute the validated original on submission",
+      "hook": "buildSubmitRequest",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.5-官转",
+          "promptHubsS25": true,
+          "baseUrl": "https://mock.example/v1",
+          "apiKey": "fixture",
+          "action": "draft_upgrade",
+          "originTasks": [
+            {
+              "taskId": "task_preview",
+              "upstreamTaskId": "private_id",
+              "status": "SUCCESS",
+              "state": {
+                "draft": true,
+                "resolution": "480p",
+                "requestedSeconds": 7,
+                "hasVideo": true
+              }
+            }
+          ],
+          "requestBody": {
+            "model": "S-2.5-官转",
+            "draft_task_id": "task_preview",
+            "resolution": "1080p"
+          }
+        }
+      ],
+      "expected": {
+        "url": "https://mock.example/v1/videos",
+        "method": "POST",
+        "headers": {
+          "Authorization": "Bearer fixture",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "model": "S-2.5-官转",
+          "draft_task_id": "private_id",
+          "resolution": "1080p"
+        }
+      }
+    },
+    {
+      "name": "S25 missing preview binding",
+      "hook": "buildSubmitRequest",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.5-官转",
+          "promptHubsS25": true,
+          "baseUrl": "https://mock.example/v1",
+          "apiKey": "fixture",
+          "action": "draft_upgrade",
+          "originTasks": [],
+          "requestBody": {
+            "model": "S-2.5-官转",
+            "draft_task_id": "task_preview",
+            "resolution": "1080p"
+          }
+        }
+      ],
+      "expectedError": "A completed draft owned by this account is required"
+    },
+    {
+      "name": "S25 public last frame only",
+      "hook": "protocols",
+      "path": ["openai_video", "render"],
+      "args": [
+        {},
+        {
+          "task_id": "task_output",
+          "status": "SUCCESS",
+          "data": {
+            "last_frame_url": "https://private.example/secret"
+          }
+        }
+      ],
+      "expected": {
+        "video_available": true
+      }
+    },
+    {
+      "name": "S25 shorter generation adjusts only seconds",
+      "hook": "extractUsageOnComplete",
+      "args": [
+        {
+          "state": {
+            "requestedSeconds": 7
+          }
+        },
+        {
+          "status": "SUCCESS"
+        },
+        {
+          "status": "completed",
+          "duration_seconds": 6,
+          "charged_amount": 999
+        }
+      ],
+      "expected": {
+        "seconds": 6
+      }
+    },
+    {
+      "name": "S20 default time and output tier",
+      "hook": "protocols",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.0-官转",
+          "body": {
+            "kind": "json",
+            "value": {
+              "prompt": "lake"
+            }
+          }
+        }
+      ],
+      "path": ["openai_video", "decodeRequest"],
+      "expected": {
+        "kind": "submit",
+        "model": "public",
+        "action": "text_to_video",
+        "requestBody": {
+          "version": "video.v1",
+          "operation": "text_to_video",
+          "prompt": "lake",
+          "duration_seconds": 5,
+          "resolution": "720p",
+          "aspect_ratio": "16:9",
+          "model": "S-2.0-官转"
+        }
+      }
+    },
+    {
+      "name": "S20 4k mixed references preserve repeated positions and suppress callback",
+      "hook": "buildSubmitRequest",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.0-官转",
+          "requestBody": {
+            "prompt": "lake",
+            "resolution": "4k",
+            "media_inputs": [
+              {
+                "kind": "video",
+                "role": "reference",
+                "url": "https://media.example/m.mp4?v=1&v=%2B"
+              },
+              {
+                "kind": "audio",
+                "role": "audio_reference",
+                "url": "https://media.example/b.wav"
+              },
+              {
+                "kind": "image",
+                "role": "reference",
+                "url": "https://media.example/i.png"
+              },
+              {
+                "kind": "video",
+                "role": "reference",
+                "url": "https://media.example/m.mp4?v=1&v=%2B"
+              }
+            ],
+            "referenceVideoDurations": [6.75, 8.25],
+            "generate_audio": false,
+            "seed": 0,
+            "callback_url": "https://notify.example/status"
+          },
+          "promptHubsS20": true,
+          "baseUrl": "https://mock.example/v1",
+          "apiKey": "fixture"
+        }
+      ],
+      "expected": {
+        "url": "https://mock.example/v1/videos",
+        "method": "POST",
+        "headers": {
+          "Authorization": "Bearer fixture",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "prompt": "lake",
+          "resolution": "4k",
+          "media_inputs": [
+            {
+              "kind": "video",
+              "role": "reference",
+              "url": "https://media.example/m.mp4?v=1&v=%2B"
+            },
+            {
+              "kind": "audio",
+              "role": "audio_reference",
+              "url": "https://media.example/b.wav"
+            },
+            {
+              "kind": "image",
+              "role": "reference",
+              "url": "https://media.example/i.png"
+            },
+            {
+              "kind": "video",
+              "role": "reference",
+              "url": "https://media.example/m.mp4?v=1&v=%2B"
+            }
+          ],
+          "referenceVideoDurations": [6.75, 8.25],
+          "generate_audio": false,
+          "seed": 0,
+          "version": "video.v1",
+          "operation": "video_to_video",
+          "model": "S-2.0-官转",
+          "duration_seconds": 5
+        }
+      }
+    },
+    {
+      "name": "S20 4k reference price uses output seconds",
+      "hook": "extractUsage",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.0-官转",
+          "requestBody": {
+            "prompt": "lake",
+            "resolution": "4k",
+            "media_inputs": [
+              {
+                "kind": "video",
+                "role": "reference",
+                "url": "https://media.example/m.mp4?v=1&v=%2B"
+              },
+              {
+                "kind": "audio",
+                "role": "audio_reference",
+                "url": "https://media.example/b.wav"
+              },
+              {
+                "kind": "image",
+                "role": "reference",
+                "url": "https://media.example/i.png"
+              },
+              {
+                "kind": "video",
+                "role": "reference",
+                "url": "https://media.example/m.mp4?v=1&v=%2B"
+              }
+            ],
+            "referenceVideoDurations": [6.75, 8.25],
+            "generate_audio": false,
+            "seed": 0
+          },
+          "promptHubsS20": true,
+          "usagePurpose": "facts"
+        }
+      ],
+      "expected": {
+        "seconds": 5,
+        "clips": 1,
+        "resolution": "4k",
+        "has_video": true
+      }
+    },
+    {
+      "name": "S20 1080p images use the lower tier",
+      "hook": "extractUsage",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.0-官转",
+          "requestBody": {
+            "prompt": "lake",
+            "images": ["https://media.example/i.png"],
+            "resolution": "1080p"
+          },
+          "promptHubsS20": true
+        }
+      ],
+      "expected": {
+        "seconds": 5,
+        "clips": 1,
+        "resolution": "1080p",
+        "has_video": false
+      }
+    },
+    {
+      "name": "S20 S-2.0-Fast uses output resolution and duration only",
+      "hook": "extractUsage",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.0-Fast",
+          "requestBody": {
+            "prompt": "lake",
+            "seconds": "4",
+            "resolution": "480p",
+            "videos": ["https://media.example/m.mp4?v=1&v=%2B"],
+            "referenceVideoDurations": [15]
+          },
+          "promptHubsS20": true,
+          "usagePurpose": "facts"
+        }
+      ],
+      "expected": {
+        "seconds": 4,
+        "resolution": "480p",
+        "clips": 1
+      }
+    },
+    {
+      "name": "S20 S-2.0-Fast refuses high resolutions",
+      "hook": "protocols",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.0-Fast",
+          "body": {
+            "kind": "json",
+            "value": {
+              "prompt": "lake",
+              "resolution": "1080p"
+            }
+          }
+        }
+      ],
+      "path": ["openai_video", "decodeRequest"],
+      "expectedError": "Unsupported resolution"
+    },
+    {
+      "name": "S20 S-2.0-Mini uses output resolution and duration only",
+      "hook": "extractUsage",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.0-Mini",
+          "requestBody": {
+            "prompt": "lake",
+            "seconds": "4",
+            "resolution": "480p",
+            "videos": ["https://media.example/m.mp4?v=1&v=%2B"],
+            "referenceVideoDurations": [15]
+          },
+          "promptHubsS20": true,
+          "usagePurpose": "facts"
+        }
+      ],
+      "expected": {
+        "seconds": 4,
+        "resolution": "480p",
+        "clips": 1
+      }
+    },
+    {
+      "name": "S20 S-2.0-Mini refuses high resolutions",
+      "hook": "protocols",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.0-Mini",
+          "body": {
+            "kind": "json",
+            "value": {
+              "prompt": "lake",
+              "resolution": "1080p"
+            }
+          }
+        }
+      ],
+      "path": ["openai_video", "decodeRequest"],
+      "expectedError": "Unsupported resolution"
+    },
+    {
+      "name": "S20 Fast accepts public HTTP(S) frame pairs",
+      "hook": "buildSubmitRequest",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.0-Fast",
+          "requestBody": {
+            "prompt": "lake",
+            "first_frame": "http://media.example/start.png",
+            "last_frame_url": "https://media.example/end.png",
+            "options": {
+              "watermark": false,
+              "return_last_frame": true
+            }
+          },
+          "promptHubsS20": true,
+          "baseUrl": "https://mock.example/v1",
+          "apiKey": "fixture"
+        }
+      ],
+      "expected": {
+        "url": "https://mock.example/v1/videos",
+        "method": "POST",
+        "headers": {
+          "Authorization": "Bearer fixture",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "version": "video.v1",
+          "operation": "image_to_video",
+          "prompt": "lake",
+          "duration_seconds": 5,
+          "resolution": "720p",
+          "aspect_ratio": "16:9",
+          "model": "S-2.0-Fast",
+          "watermark": false,
+          "return_last_frame": true,
+          "media_inputs": [
+            {
+              "kind": "image",
+              "role": "first_frame",
+              "url": "http://media.example/start.png"
+            },
+            {
+              "kind": "image",
+              "role": "last_frame",
+              "url": "https://media.example/end.png"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "S20 Mini normalizes legacy media and retains timing",
+      "hook": "buildSubmitRequest",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.0-Mini",
+          "requestBody": {
+            "prompt": "lake",
+            "seconds": "15",
+            "referenceVideos": ["https://media.example/m.mp4?v=1&v=%2B"],
+            "referenceAudios": ["https://media.example/b.wav"],
+            "options": {
+              "referenceVideoDurations": [4.5],
+              "seed": 0
+            }
+          },
+          "promptHubsS20": true,
+          "baseUrl": "https://mock.example/v1",
+          "apiKey": "fixture"
+        }
+      ],
+      "expected": {
+        "url": "https://mock.example/v1/videos",
+        "method": "POST",
+        "headers": {
+          "Authorization": "Bearer fixture",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "version": "video.v1",
+          "operation": "video_to_video",
+          "prompt": "lake",
+          "duration_seconds": 15,
+          "resolution": "720p",
+          "model": "S-2.0-Mini",
+          "media_inputs": [
+            {
+              "kind": "video",
+              "role": "reference",
+              "url": "https://media.example/m.mp4?v=1&v=%2B"
+            },
+            {
+              "kind": "audio",
+              "role": "audio_reference",
+              "url": "https://media.example/b.wav"
+            }
+          ],
+          "seed": 0,
+          "referenceVideoDurations": [4.5]
+        }
+      }
+    },
+    {
+      "name": "S20 one duration is required per reference video",
+      "hook": "protocols",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.0-官转",
+          "body": {
+            "kind": "json",
+            "value": {
+              "prompt": "lake",
+              "media_inputs": [
+                {
+                  "kind": "video",
+                  "role": "reference",
+                  "url": "https://media.example/m.mp4?v=1&v=%2B"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "path": ["openai_video", "decodeRequest"],
+      "expectedError": "Provide one referenceVideoDurations value per video"
+    },
+    {
+      "name": "S20 reject reference time above 15 seconds",
+      "hook": "protocols",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.0-Fast",
+          "body": {
+            "kind": "json",
+            "value": {
+              "prompt": "lake",
+              "media_inputs": [
+                {
+                  "kind": "video",
+                  "role": "reference",
+                  "url": "https://media.example/m.mp4?v=1&v=%2B"
+                },
+                {
+                  "kind": "video",
+                  "role": "reference",
+                  "url": "https://media.example/m.mp4?v=1&v=%2B"
+                }
+              ],
+              "referenceVideoDurations": [8, 7.1]
+            }
+          }
+        }
+      ],
+      "path": ["openai_video", "decodeRequest"],
+      "expectedError": "Reference videos exceed 15 seconds"
+    },
+    {
+      "name": "S20 draft is not a Mini option",
+      "hook": "protocols",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.0-Mini",
+          "body": {
+            "kind": "json",
+            "value": {
+              "prompt": "lake",
+              "options": {
+                "draft": false
+              }
+            }
+          }
+        }
+      ],
+      "path": ["openai_video", "decodeRequest"],
+      "expectedError": "Unsupported video field: draft"
+    },
+    {
+      "name": "S20 no editing on the standard model",
+      "hook": "protocols",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.0-官转",
+          "body": {
+            "kind": "json",
+            "value": {
+              "prompt": "lake",
+              "omni_reference_task_type": "edit"
+            }
+          }
+        }
+      ],
+      "path": ["openai_video", "decodeRequest"],
+      "expectedError": "Unsupported video field: omni_reference_task_type"
+    },
+    {
+      "name": "S20 v1.1 host cannot use the new tiers",
+      "hook": "extractUsage",
+      "args": [
+        {
+          "model": "S-2.0-官转",
+          "promptHubsS25": true,
+          "usagePurpose": "facts",
+          "requestBody": {
+            "prompt": "lake"
+          }
+        }
+      ],
+      "expectedError": "Protected tiered video billing is required"
+    },
+    {
+      "name": "S20 private delivery details stay out of the receipt",
+      "hook": "parseSubmitResponse",
+      "args": [
+        {
+          "model": "public",
+          "upstreamModel": "S-2.0-Mini",
+          "requestBody": {
+            "prompt": "lake",
+            "return_last_frame": true
+          },
+          "promptHubsS20": true
+        },
+        {
+          "body": {
+            "id": "private-job",
+            "status": "completed",
+            "video_url": "https://cdn.example/v",
+            "last_frame_url": "https://cdn.example/f",
+            "charged_amount": 8
+          }
+        }
+      ],
+      "expected": {
+        "taskId": "private-job",
+        "state": {
+          "requestedSeconds": 5,
+          "resolution": "720p",
+          "hasVideo": false,
+          "returnLastFrame": true,
+          "videoUrl": "https://cdn.example/v",
+          "lastFrameUrl": "https://cdn.example/f"
+        },
+        "taskData": {
+          "status": "completed"
+        },
+        "immediate": {
+          "status": "SUCCESS",
+          "progress": "100%"
+        }
+      }
+    }
+  ]
+}

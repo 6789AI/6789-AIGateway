@@ -64,8 +64,8 @@ func FluxPortAsset(c *gin.Context) {
 		videoProxyError(c, http.StatusUnauthorized, "authentication_error", "Authentication required")
 		return
 	}
-	index, err := strconv.ParseUint(c.Param("index"), 10, 64)
-	if err != nil {
+	index, indexErr := strconv.ParseUint(c.Param("index"), 10, 64)
+	if indexErr != nil && c.Param("index") != "grid" {
 		videoProxyError(c, http.StatusBadRequest, "invalid_request_error", "Invalid asset index")
 		return
 	}
@@ -74,8 +74,16 @@ func FluxPortAsset(c *gin.Context) {
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to query task")
 		return
 	}
+	if exists && task.Platform == constant.TaskPlatformPromptHubsImage {
+		servePromptHubsImageAsset(c, task, index)
+		return
+	}
 	if !exists || task.Platform != constant.TaskPlatformFluxPort || task.Action != constant.TaskActionImageGenerate {
 		videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
+		return
+	}
+	if indexErr != nil {
+		videoProxyError(c, http.StatusBadRequest, "invalid_request_error", "Invalid asset index")
 		return
 	}
 	if task.Status != model.TaskStatusSuccess {

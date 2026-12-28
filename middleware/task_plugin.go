@@ -937,11 +937,11 @@ func PrepareTaskPluginEndpoint() gin.HandlerFunc {
 			if detail != "" {
 				logger.LogWarn(c, common.LogText("task_plugin subsystem=endpoint event=prepare_rejected generation=%d plugin=%q stage=parse_request reason=%s err=%q elapsed_ms=%d",
 					pinned.Generation.Number, candidate.Plugin.Meta.Key, reason, detail, time.Since(hookStarted).Milliseconds()))
-				// HJM validation can refer to a private mapped model. Keep only
+				// Video validation can refer to a private mapped model. Keep only
 				// field hints and don't prefix errors with the plugin key.
-				if constant.TaskPlatform(candidate.Plugin.Meta.Key).IsHJMVideo() {
+				if constant.TaskPlatform(candidate.Plugin.Meta.Key).ProtectsVideoProvider() {
 					showCandidateKeys = false
-					detail = taskjsplugin.HJMVideoRequestHint(callErr)
+					detail = taskjsplugin.PublicVideoRequestHint(callErr)
 				}
 				if _, seen := rejectedPlugins[detail]; !seen {
 					failures = append(failures, detail)

@@ -21,7 +21,16 @@ import (
 )
 
 func isOpenAIVideoCreation(c *gin.Context, channelType int, settings dto.ChannelOtherSettings) bool {
-	if c.Request.Method != http.MethodPost || (c.Request.URL.Path != "/v1/videos" && c.Request.URL.Path != "/v1/video/generations") {
+	if c.Request.Method != http.MethodPost {
+		return false
+	}
+	// Muse also accepts the generic task endpoint. Both entries must take
+	// the same reservation, even when a retry arrives through the other one.
+	key := c.GetString("task_plugin_key")
+	if key == constant.TaskPlatformPromptHubsVideo && c.FullPath() == "/v1/tasks/:key" {
+		return true
+	}
+	if c.Request.URL.Path != "/v1/videos" && c.Request.URL.Path != "/v1/video/generations" {
 		return false
 	}
 	if protocol := strings.TrimSpace(settings.VideoProtocol); protocol != "" && !strings.EqualFold(protocol, dto.VideoProtocolOpenAI) {
@@ -29,8 +38,8 @@ func isOpenAIVideoCreation(c *gin.Context, channelType int, settings dto.Channel
 	}
 	// A pinned plugin takes precedence over the numeric channel fallback.
 	// Other plugins also serve these two public URLs.
-	if key := c.GetString("task_plugin_key"); key != "" {
-		return key == "sora" || key == constant.TaskPlatformHJMWan
+	if key != "" {
+		return key == "sora" || key == constant.TaskPlatformHJMWan || key == constant.TaskPlatformPromptHubsVideo
 	}
 	return channelType == constant.ChannelTypeOpenAI || channelType == constant.ChannelTypeSora
 }
@@ -106,6 +115,41 @@ func submissionBodyHash(c *gin.Context, isOpenAIVideo bool) (string, *taskdto.Ta
 		return "", service.TaskErrorWrapperLocal(closeErr, "read_request_body_failed", http.StatusBadRequest)
 	}
 	return requestHash, nil
+}
+
+// LookupImageSubmission recovers a lost client receipt without a POST or
+// a current channel binding. It cannot authorize generation with spent credit.
+func LookupImageSubmission(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	key := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	if key == "" || len([]rune(key)) > 200 {
+		videoProxyError(c, http.StatusBadRequest, "invalid_request", "A valid Idempotency-Key is required")
+		return
+	}
+	submission, err := model.FindImageSubmission(c.GetInt("id"), c.GetInt("token_id"), key)
+	if err != nil {
+		videoProxyError(c, http.StatusServiceUnavailable, "task_idempotency_failed", "Unable to check image submission")
+		return
+	}
+	if submission == nil {
+		videoProxyError(c, http.StatusNotFound, "not_found", "Image submission not found")
+		return
+	}
+	if !submission.Completed() {
+		c.Header("Retry-After", "5")
+		videoProxyError(c, http.StatusConflict, "idempotency_unconfirmed", "Image submission not yet confirmed. Do not resubmit.")
+		return
+	}
+	task, found, err := model.GetByTaskId(c.GetInt("id"), submission.TaskID)
+	if err != nil {
+		videoProxyError(c, http.StatusServiceUnavailable, "task_idempotency_failed", "Unable to read image submission")
+		return
+	}
+	if !found || !middleware.CanReadPromptHubsImage(c, task) {
+		videoProxyError(c, http.StatusNotFound, "not_found", "Image submission not found")
+		return
+	}
+	c.JSON(http.StatusOK, service.PublicImageReceipt(task))
 }
 
 // LookupVideoSubmission lets a disconnected client recover an existing

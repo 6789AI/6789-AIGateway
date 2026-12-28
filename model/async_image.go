@@ -23,6 +23,8 @@ func (channel *Channel) TaskProtocolSettings() dto.ChannelOtherSettings {
 	switch channel.GetSetting().TaskPluginKey {
 	case constant.TaskPlatformFluxPort, constant.TaskPlatformTripo3D:
 		settings.AsyncImageProvider = dto.AsyncImageProviderFluxPort
+	case constant.TaskPlatformPromptHubsImage:
+		settings.AsyncImageProvider = constant.TaskPlatformPromptHubsImage
 	case constant.TaskPlatformAsyncImageNewAPI:
 		settings.AsyncImageProvider = dto.AsyncImageProviderNewAPI
 	case "alibaba":
@@ -110,6 +112,8 @@ func ChannelMetadataSupportsAsyncImage(channelType int, _ string, settings dto.C
 		return !model_setting.IsSyncImageModel(upstreamModel)
 	case dto.AsyncImageProviderFluxPort:
 		return upstreamModel == "midjourney-v8.2"
+	case constant.TaskPlatformPromptHubsImage:
+		return channelType == constant.ChannelTypeTaskPlugin && upstreamModel == constant.PromptHubsMJModel
 	case dto.AsyncImageProviderNewAPI:
 		return true
 	default:

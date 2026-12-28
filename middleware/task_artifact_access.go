@@ -186,6 +186,15 @@ func TokenOrTaskArtifactAccessAuth(taskParam, artifactParam string) gin.HandlerF
 			invalid = invalid || queryInvalid
 		}
 		if !present {
+			if key := c.Param(artifactParam); key == "grid" || strings.HasPrefix(key, "image_") {
+				ImageTaskQueryAuth(c)
+				return
+			}
+			if c.Param(artifactParam) == "last_frame" {
+				// A completed S-2.5 frame belongs to the same paid result as the video.
+				videoTaskQueryAuth(c, c.Param(taskParam), true)
+				return
+			}
 			TokenAuth()(c)
 			return
 		}

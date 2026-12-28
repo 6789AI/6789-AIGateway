@@ -121,8 +121,8 @@ func TestTaskSubmissionExpiredLeaseRejectsStaleOwner(t *testing.T) {
 	))
 }
 
-func TestVideoSubmissionExpiredBoundLeaseAcceptsOnlyOriginalReceipt(t *testing.T) {
-	db := setupTaskSubmissionTestDB(t)
+func simulateClientFoundRows(t *testing.T, db *gorm.DB) {
+	t.Helper()
 	// Simulate MySQL clientFoundRows on the SQLite fixture. The same public
 	// ID on a duplicate insert must not confer ownership of the original lease.
 	require.NoError(t, db.Callback().Create().After("gorm:create").Register("test:client_found_rows", func(tx *gorm.DB) {
@@ -130,6 +130,30 @@ func TestVideoSubmissionExpiredBoundLeaseAcceptsOnlyOriginalReceipt(t *testing.T
 			tx.RowsAffected = 1
 		}
 	}))
+}
+
+func TestImageSubmissionDuplicateNoOpDoesNotCrossProtocols(t *testing.T) {
+	db := setupTaskSubmissionTestDB(t)
+	simulateClientFoundRows(t, db)
+	scope := TaskSubmissionScopeHash(10, 20, "/v1/images/generations", "same-key")
+	first, err := ReserveSingleDispatchSubmission(scope, strings.Repeat("a", 64), "original", 10, 20)
+	require.NoError(t, err)
+	require.Equal(t, TaskSubmissionOwner, first.State)
+	_, err = BindTaskSubmissionChannel(scope, first.TaskID, first.LeaseToken, 89, 0, "original-account")
+	require.NoError(t, err)
+
+	retry, err := ReserveTaskSubmission(scope, strings.Repeat("b", 64), "different", 10, 20)
+	require.NoError(t, err)
+	assert.Equal(t, TaskSubmissionConflict, retry.State)
+	require.NoError(t, InsertTaskWithSubmission(&Task{TaskID: first.TaskID, UserId: 10, Status: TaskStatusSubmitted}, scope, first.LeaseToken))
+	retry, err = ReserveTaskSubmission(scope, strings.Repeat("b", 64), "again", 10, 20)
+	require.NoError(t, err)
+	assert.Equal(t, TaskSubmissionConflict, retry.State)
+}
+
+func TestVideoSubmissionExpiredBoundLeaseAcceptsOnlyOriginalReceipt(t *testing.T) {
+	db := setupTaskSubmissionTestDB(t)
+	simulateClientFoundRows(t, db)
 	scope := TaskSubmissionScopeHash(10, 20, "video", "late")
 	body := strings.Repeat("a", 64)
 	first, err := ReserveVideoTaskSubmission(scope, body, "original", 10, 20)

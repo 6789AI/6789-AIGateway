@@ -22,8 +22,11 @@ import { describe, test } from 'vitest'
 
 import { parseTiersFromExpr, type ParsedTaskTier } from '../lib/billing-expr'
 import { isBreakdownTierMatched } from '../lib/breakdown-tier-match'
-import { getTaskMatrixDisplayTiers } from '../lib/task-matrix-display'
-import type { BillingUsageSchema } from '../types'
+import {
+  getTaskMatrixDisplayTiers,
+  getTaskPricingDisplayTiers,
+} from '../lib/task-matrix-display'
+import type { BillingUsageFacts, BillingUsageSchema } from '../types'
 
 const seedanceSchema: BillingUsageSchema = {
   tokens: { type: 'number', unit: 'token' },
@@ -43,7 +46,7 @@ function seedanceDisplayTiers(): ParsedTaskTier[] {
 function matchedLabels(
   tiers: ParsedTaskTier[],
   matchedTierLabel?: string | null,
-  usageFacts?: Record<string, string | number>
+  usageFacts?: BillingUsageFacts
 ): string[] {
   return tiers
     .filter((tier) =>
@@ -53,6 +56,29 @@ function matchedLabels(
 }
 
 describe('breakdown tier matched-row highlight', () => {
+  test('distinguishes 4K reference, non-reference and unrecorded video usage without a tier label', () => {
+    const tiers = getTaskPricingDisplayTiers(
+      'u("resolution") == "720p" ? tier("720p", u("seconds") * 0.02) : ' +
+        'u("resolution") == "4k" && u("has_video") == true ? tier("4k-video", u("seconds") * 0.06) : ' +
+        'tier("4k", u("seconds") * 0.05)',
+      {
+        seconds: { type: 'number', unit: 'second' },
+        resolution: { enum: ['720p', '4k'] },
+        has_video: { type: 'boolean' },
+      }
+    )
+
+    assert.deepEqual(
+      matchedLabels(tiers, undefined, { resolution: '4k', has_video: true }),
+      ['4k-video']
+    )
+    assert.deepEqual(
+      matchedLabels(tiers, undefined, { resolution: '4k', has_video: false }),
+      ['4k']
+    )
+    assert.deepEqual(matchedLabels(tiers, undefined, { resolution: '4k' }), [])
+  })
+
   test('uses the recorded unit and fixed price when token and request branches share a label', () => {
     const tiers = parseTiersFromExpr(
       'len < 1000 ? tier("base", p * 2) : tier("base", fixed(0.01))'

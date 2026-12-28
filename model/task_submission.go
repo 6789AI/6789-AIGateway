@@ -73,12 +73,27 @@ func VideoSubmissionScopeHash(userID, tokenID int, key string) string {
 // FindVideoSubmission is read-only. In particular, a receipt lookup must
 // never create a reservation or take over an expired lease.
 func FindVideoSubmission(userID, tokenID int, key string) (*TaskSubmission, error) {
-	if userID <= 0 || tokenID <= 0 || key == "" {
+	if key == "" {
+		return nil, nil
+	}
+	return findTaskSubmission(userID, tokenID, VideoSubmissionScopeHash(userID, tokenID, key))
+}
+
+// FindImageSubmission retrieves an existing receipt without reserving a job.
+func FindImageSubmission(userID, tokenID int, key string) (*TaskSubmission, error) {
+	if key == "" {
+		return nil, nil
+	}
+	return findTaskSubmission(userID, tokenID, TaskSubmissionScopeHash(userID, tokenID, "/v1/images/generations", key))
+}
+
+func findTaskSubmission(userID, tokenID int, scope string) (*TaskSubmission, error) {
+	if userID <= 0 || tokenID <= 0 {
 		return nil, nil
 	}
 	var row TaskSubmission
 	result := DB.Where("scope_hash = ? AND user_id = ? AND token_id = ?",
-		VideoSubmissionScopeHash(userID, tokenID, key), userID, tokenID).Limit(1).Find(&row)
+		scope, userID, tokenID).Limit(1).Find(&row)
 	if result.Error != nil || result.RowsAffected == 0 {
 		return nil, result.Error
 	}
@@ -87,6 +102,47 @@ func FindVideoSubmission(userID, tokenID int, key string) (*TaskSubmission, erro
 
 func (s *TaskSubmission) Completed() bool {
 	return s != nil && s.Status == taskSubmissionCompleted
+}
+
+// CompletedTaskSubmission returns the original account binding for an owned
+// task. A preview cannot be upgraded against a different provider account.
+func CompletedTaskSubmission(userID int, taskID string) (*TaskSubmission, error) {
+	var row TaskSubmission
+	err := DB.Where("user_id = ? AND task_id = ? AND status = ?", userID, taskID, taskSubmissionCompleted).Take(&row).Error
+	return &row, err
+}
+
+// ClaimPromptHubsDraft is independent of the client idempotency key. There is
+// one upgrade per preview, across API tokens, output tiers and retries. The
+// channel binding and lease survive a lost receipt for the whole draft life.
+func ClaimPromptHubsDraft(origin *TaskSubmission, childID, lease string, expiresAt int64) (*TaskSubmission, error) {
+	if !origin.Completed() || childID == "" || lease == "" {
+		return nil, errors.New("invalid draft upgrade submission")
+	}
+	claim := TaskSubmission{
+		ScopeHash:       TaskSubmissionScopeHash(origin.UserID, 0, "prompthubs-draft", origin.TaskID),
+		RequestHash:     origin.ScopeHash,
+		TaskID:          "draft-" + childID,
+		UserID:          origin.UserID,
+		TokenID:         origin.TokenID,
+		ChannelID:       origin.ChannelID,
+		ChannelKeyIndex: origin.ChannelKeyIndex,
+		Status:          taskSubmissionPending,
+		LeaseToken:      lease,
+		LeaseExpiresAt:  expiresAt,
+	}
+	var owner TaskSubmission
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&claim).Error; err != nil {
+			return err
+		}
+		// MySQL clientFoundRows can report a duplicate no-op as an insert.
+		return lockForUpdate(tx).Where("scope_hash = ?", claim.ScopeHash).Take(&owner).Error
+	})
+	if err != nil || owner.TaskID != claim.TaskID || owner.LeaseToken != lease {
+		return nil, err
+	}
+	return &claim, nil
 }
 
 func HasTaskSubmission(scopeHash string) (bool, error) {
@@ -101,13 +157,18 @@ func ReserveTaskSubmission(scopeHash, requestHash, taskID string, userID, tokenI
 	return reserveTaskSubmission(scopeHash, requestHash, taskID, userID, tokenID, false)
 }
 
-// ReserveVideoTaskSubmission never authorizes a second POST once a channel
-// was bound. A lost receipt can still represent a billable video upstream.
+// ReserveVideoTaskSubmission retains the public API for video callers.
 func ReserveVideoTaskSubmission(scopeHash, requestHash, taskID string, userID, tokenID int) (TaskSubmissionReservation, error) {
+	return ReserveSingleDispatchSubmission(scopeHash, requestHash, taskID, userID, tokenID)
+}
+
+// ReserveSingleDispatchSubmission never authorizes a second POST once a
+// channel was bound. A lost receipt can still represent a billable job.
+func ReserveSingleDispatchSubmission(scopeHash, requestHash, taskID string, userID, tokenID int) (TaskSubmissionReservation, error) {
 	return reserveTaskSubmission(scopeHash, requestHash, taskID, userID, tokenID, true)
 }
 
-func reserveTaskSubmission(scopeHash, requestHash, taskID string, userID, tokenID int, video bool) (TaskSubmissionReservation, error) {
+func reserveTaskSubmission(scopeHash, requestHash, taskID string, userID, tokenID int, singleDispatch bool) (TaskSubmissionReservation, error) {
 	scopeHash = strings.TrimSpace(scopeHash)
 	requestHash = strings.TrimSpace(requestHash)
 	taskID = strings.TrimSpace(taskID)
@@ -138,12 +199,8 @@ func reserveTaskSubmission(scopeHash, requestHash, taskID string, userID, tokenI
 				return result.Error
 			}
 			// MySQL clientFoundRows can report one affected row for a no-op
-			// duplicate. Verify the stored lease before granting a video POST.
-			if !video && result.RowsAffected == 1 {
-				reservation = TaskSubmissionReservation{State: TaskSubmissionOwner, TaskID: taskID, LeaseToken: leaseToken}
-				return nil
-			}
-
+			// duplicate. Every protocol sharing this scope must verify the
+			// stored request and lease, including retryable image protocols.
 			var existing TaskSubmission
 			if err := lockForUpdate(tx).Where("scope_hash = ?", scopeHash).Take(&existing).Error; err != nil {
 				return err
@@ -154,7 +211,7 @@ func reserveTaskSubmission(scopeHash, requestHash, taskID string, userID, tokenI
 				ChannelKeyIndex:    existing.ChannelKeyIndex,
 				ChannelFingerprint: existing.ChannelFingerprint,
 			}
-			if !video {
+			if !singleDispatch {
 				reservation.LeaseToken = existing.LeaseToken
 			}
 			if existing.UserID != userID || existing.TokenID != tokenID || existing.RequestHash != requestHash {
@@ -166,7 +223,7 @@ func reserveTaskSubmission(scopeHash, requestHash, taskID string, userID, tokenI
 				reservation.State = TaskSubmissionReplay
 				return nil
 			case taskSubmissionPending:
-				if video && existing.ChannelID == 0 && existing.TaskID == taskID && existing.LeaseToken == leaseToken {
+				if existing.ChannelID == 0 && existing.TaskID == taskID && existing.LeaseToken == leaseToken {
 					reservation.State = TaskSubmissionOwner
 					reservation.LeaseToken = leaseToken
 					return nil
@@ -180,7 +237,7 @@ func reserveTaskSubmission(scopeHash, requestHash, taskID string, userID, tokenI
 				return fmt.Errorf("invalid task submission status: %s", existing.Status)
 			}
 
-			if video && existing.ChannelID != 0 {
+			if singleDispatch && existing.ChannelID != 0 {
 				// Keep the original lease intact so a late first receipt can
 				// still commit its task after the lease deadline.
 				reservation.State = TaskSubmissionUncertain

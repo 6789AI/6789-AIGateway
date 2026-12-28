@@ -143,8 +143,8 @@ func (log *Log) formatForViewer(visibility logOtherVisibility) {
 		log.ChannelName = ""
 		log.UpstreamRequestId = ""
 		otherMap, _ := common.StrToMap(log.Other)
-		if isHJMVideoLog(otherMap) {
-			log.formatPublicVideoLog(otherMap)
+		if platform := protectedMediaLogPlatform(otherMap); platform != "" {
+			log.formatPublicMediaLog(otherMap, platform)
 			return
 		}
 		switch log.Type {
@@ -186,22 +186,23 @@ func (log *Log) formatForViewer(visibility logOtherVisibility) {
 	log.Other = common.PublicErrorFieldsJSON(formatLogOtherJSON(log.Other, visibility))
 }
 
-func isHJMVideoLog(other map[string]any) bool {
+func protectedMediaLogPlatform(other map[string]any) constant.TaskPlatform {
 	for _, scope := range []string{logOtherAdminInfoKey, logOtherRootInfoKey} {
 		info, _ := other[scope].(map[string]any)
 		plugin, _ := info["task_plugin"].(map[string]any)
 		key, _ := plugin["key"].(string)
-		if constant.TaskPlatform(key).IsHJMVideo() {
-			return true
+		platform := constant.TaskPlatform(key)
+		if platform.ProtectsVideoProvider() || platform == constant.TaskPlatformPromptHubsImage {
+			return platform
 		}
 	}
-	return false
+	return ""
 }
 
 // Project historical logs on read. Keep the gateway's own pricing facts and
 // identifiers, including large integer balances, without exposing mappings,
 // provider diagnostics or copies of errors in localized content_parts.
-func (log *Log) formatPublicVideoLog(other map[string]any) {
+func (log *Log) formatPublicMediaLog(other map[string]any, platform constant.TaskPlatform) {
 	var fields map[string]json.RawMessage
 	if err := common.UnmarshalJsonStr(log.Other, &fields); err != nil || fields == nil {
 		fields = make(map[string]json.RawMessage)
@@ -218,7 +219,7 @@ func (log *Log) formatPublicVideoLog(other map[string]any) {
 			"subscription_remain", "subscription_consumed":
 		case "request_path":
 			// The direct task entry includes the internal plugin key.
-			if other[key] != "/v1/videos" && other[key] != "/v1/video/generations" {
+			if other[key] != "/v1/videos" && other[key] != "/v1/video/generations" && other[key] != "/v1/images/generations" {
 				delete(fields, key)
 			}
 		case "usage_facts":
@@ -233,6 +234,16 @@ func (log *Log) formatPublicVideoLog(other map[string]any) {
 			case "480p", "720p", "1080p":
 				public["resolution"] = facts["resolution"]
 			}
+			if platform == constant.TaskPlatformPromptHubsVideo {
+				if facts["resolution"] == "4k" {
+					public["resolution"] = "4k"
+				}
+				// Fast and Mini omit this fact. An explicit false selects a
+				// different price tier and must survive the public projection.
+				if hasVideo, ok := facts["has_video"].(bool); ok {
+					public["has_video"] = hasVideo
+				}
+			}
 			fields[key], _ = common.Marshal(public)
 		case logOtherContentPartsKey:
 			if log.Type != LogTypeConsume {
@@ -242,6 +253,10 @@ func (log *Log) formatPublicVideoLog(other map[string]any) {
 			delete(fields, key)
 		}
 	}
+	media := "Video"
+	if platform == constant.TaskPlatformPromptHubsImage {
+		media = "Image"
+	}
 	switch log.Type {
 	case LogTypeError:
 		admin, _ := other[logOtherAdminInfoKey].(map[string]any)
@@ -249,10 +264,10 @@ func (log *Log) formatPublicVideoLog(other map[string]any) {
 		if admin["upstream_quota_error"] == true || common.IsQuotaError(code, log.Content) {
 			log.Content = common.UpstreamQuotaErrorMessage
 		} else {
-			log.Content = "Video request failed. Contact support with your request ID."
+			log.Content = media + " request failed. Contact support with your request ID."
 		}
 	case LogTypeRefund:
-		log.Content = "Video task refunded."
+		log.Content = media + " task refunded."
 		if reason, ok := other["reason"].(string); ok {
 			message := log.Content
 			if common.IsQuotaError(reason) {

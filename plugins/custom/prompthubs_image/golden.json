@@ -1,0 +1,231 @@
+{
+  "cases": [
+    {
+      "name": "Alias and protected retry key map to a single vendor generation",
+      "hook": "buildSubmitRequest",
+      "args": [
+        {
+          "model": "studio-v9",
+          "upstreamModel": "Midjourney-V9-低并发",
+          "baseUrl": "https://mock.example/v1/",
+          "apiKey": "fixture",
+          "promptHubsImage": true,
+          "idempotencyKey": "opaque-01",
+          "requestHeaders": { "Prefer": "respond-async", "Idempotency-Key": "browser-key" },
+          "requestBody": { "model": "studio-v9", "prompt": "雪山与湖泊", "size": "16:9", "n": 1, "response_format": "url", "async": true }
+        }
+      ],
+      "expected": {
+        "method": "POST",
+        "url": "https://mock.example/v1/images/generations",
+        "headers": { "Authorization": "Bearer fixture", "Content-Type": "application/json", "Idempotency-Key": "opaque-01" },
+        "body": { "model": "Midjourney-V9-低并发", "prompt": "雪山与湖泊", "size": "16:9", "n": 1, "response_format": "url" }
+      }
+    },
+    {
+      "name": "Default square and one group",
+      "hook": "buildSubmitRequest",
+      "args": [
+        {
+          "model": "Midjourney-V9-低并发",
+          "apiKey": "fixture",
+          "baseUrl": "https://mock.example",
+          "promptHubsImage": true,
+          "idempotencyKey": "opaque-02",
+          "requestBody": { "prompt": "silver fox" }
+        }
+      ],
+      "expected": {
+        "method": "POST",
+        "url": "https://mock.example/v1/images/generations",
+        "headers": { "Authorization": "Bearer fixture", "Content-Type": "application/json", "Idempotency-Key": "opaque-02" },
+        "body": { "model": "Midjourney-V9-低并发", "prompt": "silver fox", "size": "1:1", "n": 1, "response_format": "url" }
+      }
+    },
+    {
+      "name": "Four images cannot be requested as four groups",
+      "hook": "buildSubmitRequest",
+      "args": [{ "model": "Midjourney-V9-低并发", "promptHubsImage": true, "idempotencyKey": "opaque-03", "requestBody": { "prompt": "owl", "n": 4 } }],
+      "expectedError": "n must be 1"
+    },
+    {
+      "name": "A previous host cannot bypass image submission protection",
+      "hook": "buildSubmitRequest",
+      "args": [{ "model": "Midjourney-V9-低并发", "requestBody": { "prompt": "owl" } }],
+      "expectedError": "Protected image submission is required"
+    },
+    {
+      "name": "No reference images on this text-only model",
+      "hook": "buildSubmitRequest",
+      "args": [
+        {
+          "model": "Midjourney-V9-低并发",
+          "promptHubsImage": true,
+          "idempotencyKey": "opaque-04",
+          "requestBody": { "prompt": "owl", "images": ["https://images.example/owl.png"] }
+        }
+      ],
+      "expectedError": "Unsupported image field"
+    },
+    {
+      "name": "Submission keeps only the private task ID and normalized status",
+      "hook": "parseSubmitResponse",
+      "args": [{}, { "statusCode": 202, "body": { "task_id": "vendor-1", "status": "submitted", "billing": { "amount": 99 } } }],
+      "expected": { "taskId": "vendor-1", "taskData": { "status": "queued" } }
+    },
+    {
+      "name": "An acknowledgement with a task ID and no images is still pending",
+      "hook": "parseSubmitResponse",
+      "args": [{}, { "statusCode": 202, "body": { "task_id": "vendor-2", "data": [] } }],
+      "expected": { "taskId": "vendor-2", "taskData": { "status": "queued" } }
+    },
+    {
+      "name": "Immediate failure without an upstream ID has a local receipt and no private details",
+      "hook": "parseSubmitResponse",
+      "args": [{ "publicTaskId": "task_local" }, { "statusCode": 200, "body": { "status": "failed", "error_message": "private account" } }],
+      "expected": { "taskId": "task_local", "taskData": { "status": "failed" }, "immediate": { "status": "FAILURE", "reason": "Image generation failed" } }
+    },
+    {
+      "name": "Direct image result without vendor task ID",
+      "hook": "parseSubmitResponse",
+      "args": [
+        { "publicTaskId": "task_local" },
+        { "statusCode": 200, "body": { "created": 1784300000, "data": [{ "url": "https://cdn.example/first.png?sig=1%2F2&b=2" }] } }
+      ],
+      "expected": {
+        "taskId": "task_local",
+        "immediate": { "status": "SUCCESS", "progress": "100%" },
+        "taskData": { "status": "completed" },
+        "state": { "images": ["https://cdn.example/first.png?sig=1%2F2&b=2"] }
+      }
+    },
+    {
+      "name": "Contradictory vendor task IDs cannot be accepted",
+      "hook": "parseSubmitResponse",
+      "args": [{}, { "body": { "id": "vendor-1", "task_id": "vendor-2", "status": "submitted" } }],
+      "expectedError": "Invalid image receipt"
+    },
+    {
+      "name": "Query uses the task endpoint and original credentials",
+      "hook": "buildQueryRequest",
+      "args": [{ "taskId": "vendor-1", "baseUrl": "https://mock.example/proxy/v1/images/generations/", "apiKey": "fixture" }],
+      "expected": { "method": "GET", "url": "https://mock.example/proxy/v1/tasks/vendor-1", "headers": { "Authorization": "Bearer fixture" } }
+    },
+    {
+      "name": "Pending tasks retain progress without private response fields",
+      "hook": "parseTaskResult",
+      "args": [{ "taskId": "vendor-1" }, { "task_id": "vendor-1", "status": "processing", "progress": "30%", "message": "private" }],
+      "expected": { "status": "IN_PROGRESS", "progress": "30%" }
+    },
+    {
+      "name": "Keep four ordered originals and a separate grid in private state",
+      "hook": "parseTaskResult",
+      "args": [
+        { "taskId": "vendor-1" },
+        {
+          "id": "vendor-1",
+          "task_id": "vendor-1",
+          "status": "completed",
+          "result": {
+            "data": {
+              "image_urls": ["https://cdn.example/3.png", "https://cdn.example/1.png", "https://cdn.example/4.png", "https://cdn.example/2.png"],
+              "grid_image_url": "https://cdn.example/grid.png"
+            }
+          },
+          "charged_amount": 55,
+          "n": 99,
+          "private_info": "account details"
+        }
+      ],
+      "expected": {
+        "status": "SUCCESS",
+        "progress": "100%",
+        "state": {
+          "images": ["https://cdn.example/3.png", "https://cdn.example/1.png", "https://cdn.example/4.png", "https://cdn.example/2.png"],
+          "grid": "https://cdn.example/grid.png"
+        }
+      }
+    },
+    {
+      "name": "A grid alone cannot settle as a successful generation",
+      "hook": "parseTaskResult",
+      "args": [
+        { "taskId": "vendor-1" },
+        { "task_id": "vendor-1", "status": "completed", "result": { "data": { "grid_image_url": "https://cdn.example/grid.png" } } }
+      ],
+      "expected": { "status": "FAILURE", "reason": "Image generation returned no valid originals" }
+    },
+    {
+      "name": "Upstream balance details stay out of the failure reason",
+      "hook": "parseTaskResult",
+      "args": [
+        { "taskId": "vendor-1" },
+        { "task_id": "vendor-1", "status": "failed", "error_code": "private", "error_message": "account at https://upstream.example has no balance" }
+      ],
+      "expected": { "status": "FAILURE", "reason": "Image generation failed" }
+    },
+    {
+      "name": "An unrelated task never contributes results",
+      "hook": "parseTaskResult",
+      "args": [{ "taskId": "vendor-1" }, { "task_id": "vendor-2", "status": "completed", "data": [{ "url": "https://cdn.example/1.png" }] }],
+      "expectedError": "Mismatched image task response"
+    },
+    {
+      "name": "Originals in source order followed by a separate grid, with no private URLs",
+      "hook": "listArtifacts",
+      "args": [
+        {
+          "action": "imageGenerate",
+          "status": "SUCCESS",
+          "state": { "images": ["https://cdn.example/b.png?sig=test", "https://cdn.example/a.png"], "grid": "https://cdn.example/grid.png" }
+        }
+      ],
+      "expected": [
+        { "key": "image_0", "type": "image" },
+        { "key": "image_1", "type": "image" },
+        { "key": "grid", "type": "image" }
+      ]
+    },
+    {
+      "name": "An unfinished task has no available artifacts",
+      "hook": "listArtifacts",
+      "args": [{ "action": "imageGenerate", "status": "IN_PROGRESS", "state": { "images": ["https://cdn.example/a.png"] } }],
+      "expected": []
+    },
+    {
+      "name": "Malformed sources never renumber remaining images",
+      "hook": "listArtifacts",
+      "args": [{ "action": "imageGenerate", "status": "SUCCESS", "state": { "images": ["", "https://cdn.example/a.png"] } }],
+      "expected": []
+    },
+    {
+      "name": "Original content uses the private source without authorization headers",
+      "hook": "buildContentRequest",
+      "args": [
+        {
+          "action": "imageGenerate",
+          "status": "SUCCESS",
+          "artifactKey": "image_0",
+          "clientRequest": { "method": "GET" },
+          "apiKey": "fixture",
+          "state": { "images": ["https://cdn.example/a.png?sig=test%2Bx"] }
+        }
+      ],
+      "expected": { "url": "https://cdn.example/a.png?sig=test%2Bx", "method": "GET", "credentialless": true }
+    },
+    {
+      "name": "A grid cannot be requested as a fifth original",
+      "hook": "buildContentRequest",
+      "args": [
+        {
+          "action": "imageGenerate",
+          "status": "SUCCESS",
+          "artifactKey": "image_4",
+          "clientRequest": { "method": "GET" },
+          "state": { "images": ["https://cdn.example/a.png"], "grid": "https://cdn.example/grid.png" }
+        }
+      ],
+      "expectedError": "Unknown image artifact"
+    }
+  ]
+}

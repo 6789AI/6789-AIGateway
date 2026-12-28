@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { BillingUsageFacts } from '../types'
 import {
   normalizeTierLabel,
   type ParsedTaskTier,
@@ -43,7 +44,7 @@ export function isBreakdownTierMatched(
   tier: BreakdownMatchTier,
   tiers: readonly BreakdownMatchTier[],
   matchedTierLabel?: string | null,
-  usageFacts?: Record<string, string | number>,
+  usageFacts?: BillingUsageFacts,
   billingUnit?: 'token' | 'request',
   fixedPrice?: number
 ): boolean {

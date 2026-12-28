@@ -317,6 +317,23 @@ describe('usage facts billing details', () => {
     ).toBeTruthy()
   })
 
+  test.each([true, false])(
+    'shows the 4K resolution and the recorded has_video=%s in public billing details',
+    (hasVideo) => {
+      queryClients.push(
+        renderDetails({
+          billing_mode: 'tiered_expr',
+          matched_tier: hasVideo ? '4k-video' : '4k',
+          usage_facts: { resolution: '4k', has_video: hasVideo, seconds: 5 },
+        })
+      )
+
+      expect(rowValue('resolution')).toBe('4k')
+      expect(rowValue('has_video')).toBe(hasVideo ? 'true' : 'false')
+      expect(rowValue('Matched Tier')).toBe(hasVideo ? '4k-video' : '4k')
+    }
+  )
+
   test('does not render usage parameter rows when usage_facts is absent', () => {
     queryClients.push(
       renderDetails({

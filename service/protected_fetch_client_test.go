@@ -88,6 +88,24 @@ func TestProtectedFetchDialerRejectsPrivateReboundAddress(t *testing.T) {
 	require.Contains(t, err.Error(), "private IP address not allowed")
 }
 
+func TestPublicMediaBlocksPrivateDNSWithPrivateChannelsEnabled(t *testing.T) {
+	configureSSRFTestFetchSetting(t)
+	settings := system_setting.GetFetchSetting()
+	settings.EnableSSRFProtection = false
+	settings.AllowPrivateIp = true
+	settings.ApplyIPFilterForDomain = false
+	dialer := &protectedFetchDialer{
+		resolver: staticSSRFResolver{"cdn.example": {{IP: net.ParseIP("127.0.0.1")}}},
+		dialContext: func(context.Context, string, string) (net.Conn, error) {
+			t.Fatal("a public media request must not dial a private endpoint")
+			return nil, nil
+		},
+		getProtection: publicMediaProtection,
+	}
+	_, err := dialer.DialContext(t.Context(), "tcp", "cdn.example:443")
+	require.ErrorContains(t, err, "private IP address not allowed")
+}
+
 func TestProtectedFetchDialerRejectsMixedResolvedIPs(t *testing.T) {
 	var dialed []string
 	dialer := &protectedFetchDialer{

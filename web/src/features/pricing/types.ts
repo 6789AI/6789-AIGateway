@@ -42,6 +42,8 @@ export type BillingUsageFieldSchema = {
 
 export type BillingUsageSchema = Record<string, BillingUsageFieldSchema>
 
+export type BillingUsageFacts = Record<string, string | number | boolean>
+
 export type BillingUsageExample = {
   label: string
   facts: Record<string, string | number>

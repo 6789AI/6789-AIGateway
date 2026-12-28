@@ -180,11 +180,12 @@ func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
 }
 
 type pricingChannelConfig struct {
-	advancedCustom *dto.AdvancedCustomConfig
-	fluxPort       bool
-	fluxPortVideo  bool
-	asyncImage     bool
-	modelMapping   map[string]string
+	advancedCustom  *dto.AdvancedCustomConfig
+	promptHubsVideo bool
+	fluxPort        bool
+	fluxPortVideo   bool
+	asyncImage      bool
+	modelMapping    map[string]string
 }
 
 func (config pricingChannelConfig) tripo3DEndpoint(model string) constant.EndpointType {
@@ -286,19 +287,21 @@ func loadPricingChannelConfigs() map[int]pricingChannelConfig {
 			config.advancedCustom = channelRelayConfig(&Channel{Type: channel.Type, Setting: channel.Setting, OtherSettings: channel.Settings})
 			var binding dto.ChannelSettings
 			if channel.Setting != nil && common.UnmarshalJsonStr(*channel.Setting, &binding) == nil {
+				config.promptHubsVideo = binding.TaskPluginKey == constant.TaskPlatformPromptHubsVideo
 				config.asyncImage = binding.TaskPluginKey == constant.TaskPlatformFluxPort ||
 					binding.TaskPluginKey == constant.TaskPlatformAsyncImageAli ||
+					binding.TaskPluginKey == constant.TaskPlatformPromptHubsImage ||
 					binding.TaskPluginKey == constant.TaskPlatformAsyncImageNewAPI
 				config.fluxPort = binding.TaskPluginKey == constant.TaskPlatformTripo3D
 				config.fluxPortVideo = binding.TaskPluginKey == constant.TaskPlatformFluxPortVideo
 			}
 		}
-		if (config.fluxPort || config.fluxPortVideo) && channel.ModelMapping != nil && *channel.ModelMapping != "" {
+		if (config.fluxPort || config.fluxPortVideo || config.promptHubsVideo) && channel.ModelMapping != nil && *channel.ModelMapping != "" {
 			if common.UnmarshalJsonStr(*channel.ModelMapping, &config.modelMapping) != nil {
-				config.fluxPort, config.fluxPortVideo = false, false
+				config.fluxPort, config.fluxPortVideo, config.promptHubsVideo = false, false, false
 			}
 		}
-		if config.asyncImage || config.fluxPort || config.fluxPortVideo || config.advancedCustom != nil {
+		if config.promptHubsVideo || config.asyncImage || config.fluxPort || config.fluxPortVideo || config.advancedCustom != nil {
 			configs[channel.ID] = config
 		}
 	}
@@ -352,15 +355,29 @@ func updatePricing() {
 
 	modelGroupsMap := make(map[string]*types.Set[string])
 	pluginGeneration := jsplugin.DefaultRegistry.Generation()
+	channelConfigs := loadPricingChannelConfigs()
+	// A public alias can inherit one provider's price only when all its
+	// enabled routes bind that provider and agree on the final model.
+	promptHubsVideo, _ := pluginGeneration.Get(constant.TaskPlatformPromptHubsVideo)
+	promptHubsAliases := make(map[string]string)
 	// Models an ordinary channel serves: neither a task plugin channel nor a
 	// legacy channel type that one of the model's plugins claims.
 	ordinaryChannelModels := make(map[string]bool)
 
 	for _, ability := range enableAbilities {
 		groups, ok := modelGroupsMap[ability.Model]
+		var mapped string
+		if route := channelConfigs[ability.ChannelId]; route.promptHubsVideo {
+			mapped = resolveTaskModelMapping(route.modelMapping, ability.Model)
+		}
 		if !ok {
 			groups = types.NewSet[string]()
 			modelGroupsMap[ability.Model] = groups
+			if mapped != "" && mapped != ability.Model {
+				promptHubsAliases[ability.Model] = mapped
+			}
+		} else if promptHubsAliases[ability.Model] != mapped {
+			delete(promptHubsAliases, ability.Model)
 		}
 		groups.Add(ability.Group)
 		if ability.ChannelType == constant.ChannelTypeTaskPlugin || ordinaryChannelModels[ability.Model] {
@@ -376,7 +393,6 @@ func updatePricing() {
 
 	//这里使用切片而不是Set，因为一个模型可能支持多个端点类型，并且第一个端点是优先使用端点
 	modelSupportEndpointsStr := make(map[string][]string)
-	channelConfigs := loadPricingChannelConfigs()
 
 	// 先根据已有能力填充原生端点
 	for _, ability := range enableAbilities {
@@ -522,6 +538,15 @@ func updatePricing() {
 		}
 		usageModel := model
 		plugin, ok := pluginGeneration.GetByModel(model)
+		if mapped := promptHubsAliases[model]; !ok && mapped != "" && promptHubsVideo != nil && slices.Contains(promptHubsVideo.Meta.Models, mapped) {
+			plugin, ok, usageModel = promptHubsVideo, true, mapped
+			// Use the same precedence as task submission without publishing
+			// the internal model name or the provider behind an alias.
+			if expr, _, found := billing_setting.ResolveTaskBillingExpr(plugin.Meta.Key, model, mapped); found {
+				pricing.BillingMode = billing_setting.BillingModeTieredExpr
+				pricing.BillingExpr = expr
+			}
+		}
 		if !ok {
 			if target, resolved := ResolveTaskModelAlias(pluginGeneration, model); resolved {
 				plugin, ok = pluginGeneration.Get(target.PluginKey)

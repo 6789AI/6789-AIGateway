@@ -3,8 +3,10 @@ package service
 import (
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
@@ -27,7 +29,12 @@ func BuildTaskPluginView(task *model.Task) (dto.TaskView, error) {
 		UpdatedAt:  task.UpdatedAt,
 		FinishedAt: task.FinishTime,
 	}
-	if task.IsHJMVideo() {
+	if task.Platform == constant.TaskPlatformPromptHubsImage {
+		view.Platform = ""
+		view.Data = PublicImageReceipt(task)
+		return view, nil
+	}
+	if task.ProtectsVideoProvider() {
 		view.Platform = ""
 	}
 	if task.IsUpstreamQuotaFailure() {
@@ -45,6 +52,42 @@ func BuildTaskPluginView(task *model.Task) (dto.TaskView, error) {
 		view.Data = replacePrivateTaskID(view.Data, task.PrivateData.UpstreamTaskID, task.TaskID)
 	}
 	return view, nil
+}
+
+// PublicImageReceipt is shared by the initial 202, keyed replays and GETs.
+// Only authenticated gateway paths may appear in a client-facing receipt.
+func PublicImageReceipt(task *model.Task) map[string]any {
+	created := task.CreatedAt
+	if created == 0 {
+		created = task.SubmitTime
+	}
+	progress, _ := strconv.Atoi(strings.TrimSuffix(task.PublicProgress(), "%"))
+	receipt := map[string]any{
+		"id": task.TaskID, "task_id": task.TaskID, "object": "image.generation.task",
+		"created_at": created, "model": task.Properties.OriginModelName,
+		"status": "queued", "progress": progress,
+	}
+	switch task.Status {
+	case model.TaskStatusInProgress:
+		receipt["status"] = "in_progress"
+	case model.TaskStatusFailure:
+		receipt["status"] = "failed"
+		receipt["error"] = map[string]string{"code": "image_generation_failed", "message": task.PublicFailReason()}
+	case model.TaskStatusSuccess:
+		receipt["status"] = "completed"
+		receipt["progress"] = 100
+		receipt["completed_at"] = task.FinishTime
+		urls, grid := task.PublicPromptHubsImageAssets()
+		data := make([]map[string]string, len(urls))
+		for i, path := range urls {
+			data[i] = map[string]string{"url": path}
+		}
+		receipt["data"] = data
+		if grid != "" {
+			receipt["grid_image_url"] = grid
+		}
+	}
+	return receipt
 }
 
 var sd25VideoSize = regexp.MustCompile(`^[0-9]{1,4}x[0-9]{1,4}$`)
@@ -69,10 +112,13 @@ func PublicVideoReceipt(task *model.Task) map[string]any {
 	data["video_available"] = available
 	if available {
 		data["url"] = taskcommon.BuildProxyURL(task.TaskID)
+		if host.LastFrameURL != nil {
+			data["last_frame_url"] = *host.LastFrameURL
+		}
 	}
-	// The HJM presenters need only the reconciliation signal. Never pass the
+	// Protected video presenters need only the reconciliation signal. Never pass the
 	// original metadata object through, even when the task is still pending.
-	if task.IsHJMVideo() {
+	if task.ProtectsVideoProvider() {
 		if task.Status == model.TaskStatusInProgress {
 			var flags struct {
 				Status   string `json:"status"`

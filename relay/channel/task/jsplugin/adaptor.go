@@ -84,17 +84,36 @@ type TaskAdaptor struct {
 func New(plugin *pluginruntime.LoadedPlugin) *TaskAdaptor { return &TaskAdaptor{plugin: plugin} }
 func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo)   { a.info = info }
 
-// HJMVideoRequestHint is shared by protocol decoding, request rewrites and
+// PublicVideoRequestHint is shared by protocol decoding, request rewrites and
 // direct /v1/tasks submissions. Never echo a JS exception: the hook can see
 // a mapped model and, when building a request, the channel credentials.
-func HJMVideoRequestHint(err error) string {
+func PublicVideoRequestHint(err error) string {
 	const fallback = "Video request rejected. Check the prompt, parameters and reference media."
 	hook, ok := errors.AsType[*pluginruntime.HookError](err)
 	if !ok {
 		return fallback
 	}
 	switch hook.Message {
-	case "n must be 1", "A last frame requires a first frame", "Expected a public HTTPS media URL",
+	case "Protected video delivery is required":
+		return "Create this video using POST /v1/videos."
+	case "Video creation requires application/json", "Only JSON video creation is supported",
+		"A non-empty prompt is required", "Unsupported resolution, expected 720p", "Conflicting video durations",
+		"Conflicting generate_audio values", "generate_audio must be a boolean", "Expected a public HTTP(S) media URL",
+		"Frames require an HTTP(S) URL or an image data URL", "Invalid base64 image", "Missing media URL",
+		"media_inputs must contain at most 30 items", "Use a single format for reference media", "Invalid media kind or role",
+		"media_inputs must contain at most 50 items", "Supply media URL arrays with at most 50 items in total",
+		"media_inputs must contain at most 15 items", "Supply media URL arrays with at most 15 items in total",
+		"At most 9 images, 3 videos and 3 audio files are allowed", "A first frame and a last frame are required together",
+		"Provide one referenceVideoDurations value per video", "Reference videos exceed 15 seconds",
+		"seconds must be an integer from 4 to 15",
+		"At most 30 images, 10 videos and 10 audio files are allowed", "Do not combine frames with reference media",
+		"Video editing and extension require a source video", "Invalid reference task type", "Reference mode requires reference media",
+		"Reference durations must match the videos", "Invalid reference duration", "Reference videos exceed 30 seconds",
+		"Drafts require 480p", "A gateway draft task ID is required", "Draft upgrades require 1080p or 4k",
+		"Conflicting video options", "Expected a boolean video option", "seed must be a safe integer", "Expected a public HTTPS callback URL",
+		"At most 20 images, 5 videos and 5 audio files are allowed", "Supply at most one first frame and one last frame",
+		"Frames cannot be combined with reference videos", "operation does not match the reference media",
+		"n must be 1", "A last frame requires a first frame", "Expected a public HTTPS media URL",
 		"Invalid media hostname", "Invalid media IP address", "Media hostname must be public", "Media IP address must be public",
 		"references must be an array of at most 30 items", "Supply 1 to 60 references or omit the field",
 		"Each reference needs type, role 'reference' and source", "Reference type must be image, video or audio",
@@ -134,6 +153,21 @@ func HJMVideoRequestHint(err error) string {
 
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
 	c.Set(pluginruntime.ContextKeyEffectiveImageRequest, nil)
+	if a.plugin.Meta.Key == constant.TaskPlatformPromptHubsImage {
+		if !info.HasPromptHubsImageReservation() || info.UpstreamModelName != constant.PromptHubsMJModel ||
+			c.Request.URL.Path != "/v1/images/generations" || c.Request.Method != http.MethodPost {
+			return service.TaskErrorWrapperLocal(errors.New("use POST /v1/images/generations for this image model"), "invalid_image_request", http.StatusBadRequest)
+		}
+		if !constant.UpdateTask {
+			return service.TaskErrorWrapperLocal(errors.New("image task polling is disabled"), "async_task_polling_disabled", http.StatusServiceUnavailable)
+		}
+		var body map[string]any
+		if c.ContentType() != gin.MIMEJSON || common.UnmarshalBodyReusable(c, &body) != nil || body == nil {
+			return service.TaskErrorWrapperLocal(errors.New("image creation requires a JSON object"), "invalid_image_request", http.StatusBadRequest)
+		}
+		info.Action = constant.TaskActionImageGenerate
+		c.Set("task_request", body)
+	}
 	if pinnedValue, exists := c.Get(pluginruntime.ContextKeyPinnedEndpoint); exists {
 		if pinned, ok := pinnedValue.(pluginruntime.PinnedEndpoint); ok && pinned.Plugin == a.plugin {
 			if protocolValue, present := c.Get(pluginruntime.ContextKeyProtocolRequest); present {
@@ -156,8 +190,8 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 					resolved, resolvedOK, requestBodyText := decoded.Result, decoded.Result != nil, decoded.RequestBodyText
 					resolvedModel, modelOK := resolved["model"].(string)
 					if callErr != nil || !resolvedOK || !modelOK || resolvedModel != pinned.Model {
-						if constant.TaskPlatform(a.plugin.Meta.Key).IsHJMVideo() {
-							return service.TaskErrorWrapperLocal(errors.New(HJMVideoRequestHint(callErr)), "plugin_request_invalid", http.StatusBadRequest)
+						if constant.TaskPlatform(a.plugin.Meta.Key).ProtectsVideoProvider() {
+							return service.TaskErrorWrapperLocal(errors.New(PublicVideoRequestHint(callErr)), "plugin_request_invalid", http.StatusBadRequest)
 						}
 						return service.TaskErrorWrapperLocal(fmt.Errorf("final task plugin decoder rejected the pinned model"), "plugin_request_invalid", http.StatusBadRequest)
 					}
@@ -222,9 +256,36 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 			return service.TaskErrorWrapperLocal(err, "invalid_video_request", http.StatusBadRequest)
 		}
 	}
+	if a.plugin.Meta.Key == constant.TaskPlatformPromptHubsVideo && info.TaskRelayInfo != nil {
+		// A reservation now also covers the generic Muse entry. Seedance
+		// must still pass through the video decoder for media and drafts.
+		if !info.HasVideoSubmissionReservation() || (constant.IsPromptHubsSeedanceModel(info.UpstreamModelName) && c.Request.URL.Path != "/v1/videos") {
+			return service.TaskErrorWrapperLocal(errors.New("Create this video using POST /v1/videos."), "plugin_request_invalid", http.StatusBadRequest)
+		}
+		// Request plugins can trigger a second decode after origin lookup.
+		// Never change a normal operation into an unreserved upgrade, or
+		// consume a draft reservation for a different operation.
+		upgrade := info.Action == "draft_upgrade"
+		reserved := len(info.OriginTasks) == 1 && info.OriginTasks[0].DraftState != nil
+		if upgrade != reserved || (upgrade && info.UpstreamModelName != constant.PromptHubsS25Model) {
+			return service.TaskErrorWrapperLocal(errors.New("invalid draft upgrade"), "invalid_draft", http.StatusBadRequest)
+		}
+	}
 	if _, err := a.buildSubmit(c, info); err != nil {
-		if constant.TaskPlatform(a.plugin.Meta.Key).IsHJMVideo() {
-			return service.TaskErrorWrapperLocal(errors.New(HJMVideoRequestHint(err)), "plugin_request_invalid", http.StatusBadRequest)
+		if a.plugin.Meta.Key == constant.TaskPlatformPromptHubsImage {
+			message := "Check your image prompt and parameters."
+			if hook, ok := errors.AsType[*pluginruntime.HookError](err); ok {
+				switch hook.Message {
+				case "Unsupported image model", "Only JSON image generation is supported", "Unsupported image field",
+					"Prompt must contain 1 to 8000 characters", "Prompt cannot contain -- or braces", "Invalid image aspect ratio",
+					"n must be 1", "Only response_format=url is supported", "Only asynchronous non-streaming image tasks are supported":
+					message = hook.Message
+				}
+			}
+			return service.TaskErrorWrapperLocal(errors.New(message), "invalid_image_request", http.StatusBadRequest)
+		}
+		if constant.TaskPlatform(a.plugin.Meta.Key).ProtectsVideoProvider() {
+			return service.TaskErrorWrapperLocal(errors.New(PublicVideoRequestHint(err)), "plugin_request_invalid", http.StatusBadRequest)
 		}
 		// utils.fetch failures in the build hook name the host fetched: the
 		// channel base URL or one of the plugin's allowed hosts, which an
@@ -534,9 +595,9 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 	// idle timeout, so the upstream request is bounded by the submission
 	// deadline of the host protocols (TASK_PLUGIN_PROTOCOL_TIMEOUT_SECONDS).
 	var release context.CancelFunc
-	// Once a reserved video POST starts, read and persist its receipt even
+	// Once a protected POST starts, read and persist its receipt even
 	// if the client disconnects. A retry can then recover the original task.
-	if info.HasVideoSubmissionReservation() || (a.submit != nil && a.submit.ResponseType == "sse" && relaysSubmitEvents(c)) {
+	if info.HasVideoSubmissionReservation() || info.HasPromptHubsImageReservation() || (a.submit != nil && a.submit.ResponseType == "sse" && relaysSubmitEvents(c)) {
 		detached := c.Request.WithContext(context.WithoutCancel(c.Request.Context()))
 		timeout := time.Duration(constant.TaskPluginProtocolTimeoutSeconds) * time.Second
 		if timeout <= 0 {
@@ -905,6 +966,12 @@ func (a *TaskAdaptor) doFetchDescriptor(baseURL, key, proxy string, descriptor r
 	// Clients are cached across channels. Keep the redirect policy and its
 	// credential state local to this query, while reusing the transport.
 	queryClient := *client
+	if a.plugin.Meta.Key == constant.TaskPlatformPromptHubsImage {
+		// This is a credentialed JSON lookup. Only image downloads may
+		// follow CDN redirects, through the separate public media client.
+		queryClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		return queryClient.Do(req)
+	}
 	credentialsStripped := false
 	var redirectPolicyErr error
 	queryClient.CheckRedirect = func(next *http.Request, via []*http.Request) error {
@@ -1806,17 +1873,35 @@ func (a *TaskAdaptor) submitContext(c *gin.Context, info *relaycommon.RelayInfo)
 					data = nil
 				}
 			}
-			originTasks = append(originTasks, map[string]any{
+			origin := map[string]any{
 				"taskId":         ref.TaskID,
 				"upstreamTaskId": ref.UpstreamTaskID,
 				"action":         ref.Action,
 				"status":         ref.Status,
 				"data":           data,
-			})
+			}
+			if ref.DraftState != nil && a.plugin.Meta.Key == constant.TaskPlatformPromptHubsVideo {
+				origin["state"] = ref.DraftState
+			}
+			originTasks = append(originTasks, origin)
 		}
 		ctx["originTasks"] = originTasks
 	}
 	ctx["publicTaskId"] = info.PublicTaskID
+	if a.plugin.Meta.Key == constant.TaskPlatformPromptHubsImage && info.HasPromptHubsImageReservation() {
+		ctx["promptHubsImage"] = true
+		ctx["idempotencyKey"] = info.UpstreamIdempotencyKey
+	}
+	if a.plugin.Meta.Key == constant.TaskPlatformPromptHubsVideo {
+		// Keep the v1.1 host capability specific to S-2.5. S-2.0 needs its
+		// own pricing and delivery checks before an uploaded plugin can send.
+		switch {
+		case info.UpstreamModelName == constant.PromptHubsS25Model:
+			ctx["promptHubsS25"] = info.HasVideoSubmissionReservation()
+		case constant.IsPromptHubsS20Model(info.UpstreamModelName):
+			ctx["promptHubsS20"] = info.HasVideoSubmissionReservation()
+		}
+	}
 	ctx["model"] = info.OriginModelName
 	ctx["upstreamModel"] = info.UpstreamModelName
 	ctx["baseUrl"] = info.ChannelBaseUrl

@@ -45,7 +45,7 @@ func GetTask(c *gin.Context) {
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to query task")
 		return
 	}
-	if !exists {
+	if !exists || (task.Platform == constant.TaskPlatformPromptHubsImage && !middleware.CanReadPromptHubsImage(c, task)) {
 		videoProxyError(c, http.StatusNotFound, "invalid_request_error", "Task not found")
 		return
 	}
@@ -76,7 +76,7 @@ func GetTaskArtifacts(c *gin.Context) {
 		writeTaskArtifactError(c, http.StatusInternalServerError, "artifact_internal_error", "Failed to query task")
 		return
 	}
-	if !exists || task == nil {
+	if !exists || task == nil || (task.Platform == constant.TaskPlatformPromptHubsImage && !middleware.CanReadPromptHubsImage(c, task)) {
 		writeTaskArtifactError(c, http.StatusNotFound, "artifact_not_found", "Task or artifact not found")
 		return
 	}
@@ -89,7 +89,7 @@ func GetDashboardTaskArtifacts(c *gin.Context) {
 		writeTaskArtifactError(c, http.StatusInternalServerError, "artifact_internal_error", "Failed to query task")
 		return
 	}
-	if !exists || task == nil {
+	if !exists || task == nil || (task.Platform == constant.TaskPlatformPromptHubsImage && !middleware.PromptHubsImagePreviewAllowed(c, task)) {
 		writeTaskArtifactError(c, http.StatusNotFound, "artifact_not_found", "Task or artifact not found")
 		return
 	}
@@ -221,13 +221,32 @@ func initTaskArtifactAdaptor(task *model.Task) (relaychannel.TaskAdaptor, error)
 	if task == nil || !taskHasPluginExecution(task) {
 		return nil, errTaskArtifactPluginUnavailable
 	}
-	channelModel, err := model.CacheGetChannel(task.ChannelId)
+	meta, err := taskMediaChannel(task)
 	if err != nil {
 		return nil, fmt.Errorf("%w: channel unavailable", errTaskArtifactPluginUnavailable)
 	}
 	adaptor := relay.GetTaskAdaptor(task.VideoPlatform())
 	if adaptor == nil {
 		return nil, errTaskArtifactPluginUnavailable
+	}
+	adaptor.Init(&relaycommon.RelayInfo{ChannelMeta: meta})
+	return adaptor, nil
+}
+
+// The plugin builds its descriptor with the same origin and transport
+// that the media proxy will use to validate and send it.
+func taskMediaChannel(task *model.Task) (*relaycommon.ChannelMeta, error) {
+	if task.Platform == constant.TaskPlatformPromptHubsImage {
+		// Only the stored image sources are needed. Do not give the content
+		// hook a new channel's credentials or depend on its availability.
+		return &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeTaskPlugin}, nil
+	}
+	if task.VideoPlatform() == constant.TaskPlatformPromptHubsVideo {
+		return task.PromptHubsVideoConnection()
+	}
+	channelModel, err := model.CacheGetChannel(task.ChannelId)
+	if err != nil {
+		return nil, err
 	}
 	pluginKey := task.PrivateData.Key
 	if pluginKey == "" {
@@ -237,17 +256,14 @@ func initTaskArtifactAdaptor(task *model.Task) (relaychannel.TaskAdaptor, error)
 	if baseURL == "" {
 		baseURL = constant.GetChannelBaseURL(channelModel.Type)
 	}
-	adaptor.Init(&relaycommon.RelayInfo{
-		ChannelMeta: &relaycommon.ChannelMeta{
-			ChannelType:     channelModel.Type,
-			ChannelId:       channelModel.Id,
-			ChannelBaseUrl:  baseURL,
-			ApiKey:          pluginKey,
-			ChannelSetting:  channelModel.GetSetting(),
-			HeadersOverride: channelModel.GetHeaderOverride(),
-		},
-	})
-	return adaptor, nil
+	return &relaycommon.ChannelMeta{
+		ChannelType:     channelModel.Type,
+		ChannelId:       channelModel.Id,
+		ChannelBaseUrl:  baseURL,
+		ApiKey:          pluginKey,
+		ChannelSetting:  channelModel.GetSetting(),
+		HeadersOverride: channelModel.GetHeaderOverride(),
+	}, nil
 }
 
 func taskHasPluginExecution(task *model.Task) bool {
@@ -325,6 +341,16 @@ func TaskArtifactContent(c *gin.Context) {
 		writeTaskArtifactError(c, http.StatusNotFound, "artifact_not_found", "Task or artifact not found")
 		return
 	}
+	if task.Platform == constant.TaskPlatformPromptHubsImage {
+		allowed := middleware.CanReadPromptHubsImage(c, task)
+		if middleware.IsTaskArtifactAccess(c) {
+			allowed = middleware.PromptHubsImagePreviewAllowed(c, task)
+		}
+		if !allowed {
+			writeTaskArtifactError(c, http.StatusNotFound, "artifact_not_found", "Task or artifact not found")
+			return
+		}
+	}
 	artifactKey := strings.TrimSpace(c.Param("artifact_key"))
 	if !taskArtifactKeyPattern.MatchString(artifactKey) || !task.ResultRetrievable() {
 		writeTaskArtifactError(c, http.StatusNotFound, "artifact_not_found", "Task or artifact not found")
@@ -398,6 +424,10 @@ func TaskArtifactContent(c *gin.Context) {
 			logger.LogWarn(c.Request.Context(), fmt.Sprintf("Failed to resolve plugin %s content for task %s: %v", artifactKey, task.TaskID, err))
 		}
 		writeTaskArtifactError(c, http.StatusInternalServerError, "artifact_plugin_error", "Artifact content plugin failed")
+		return
+	}
+	if task.Platform == constant.TaskPlatformPromptHubsImage {
+		servePromptHubsImageArtifact(c, task, descriptor)
 		return
 	}
 	if err := proxyTaskMedia(c, task, descriptor); err != nil {

@@ -134,7 +134,7 @@ func TestPrepareFluxPortImageSubmissionRestoresBoundChannelMetadataAndKey(t *tes
 		firstInfo.TaskSubmissionLeaseToken,
 		channel.Id,
 		1,
-		imageChannelFingerprint(firstInfo.TaskSubmissionScope, baseURL, "second-key"),
+		model.TaskChannelFingerprint(firstInfo.TaskSubmissionScope, baseURL, "second-key"),
 	)
 	require.NoError(t, err)
 	require.NoError(t, model.FailTaskSubmission(

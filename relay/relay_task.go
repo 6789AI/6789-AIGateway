@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -136,7 +137,7 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	if err != nil {
 		return service.TaskErrorWrapper(err, "get_origin_task_failed", http.StatusInternalServerError, common.UpstreamAddresses(c)...)
 	}
-	if !exist || originTask.Platform.IsFluxPort() || (info.Action == constant.TaskActionRemix && originTask.IsHJMVideo()) {
+	if !exist || originTask.Platform.IsFluxPort() || originTask.Platform == constant.TaskPlatformPromptHubsImage || (info.Action == constant.TaskActionRemix && originTask.ProtectsVideoProvider()) {
 		return service.TaskErrorWrapperLocal(errors.New("task_origin_not_exist"), "task_not_exist", http.StatusBadRequest)
 	}
 
@@ -267,11 +268,11 @@ func ApplyOriginTaskAffinity(c *gin.Context, info *relaycommon.RelayInfo) *dto.T
 	return ApplyChannelPin(c, info)
 }
 
-// A rejected HJM request can contain signed media, private job IDs or billing
+// A rejected video request can contain signed media, private job IDs or billing
 // data. A parser error can also include the plugin source location. Use only
 // host-defined codes for both the response and the error sent to report hooks.
 // Operators can correlate the HTTP status and upstream request ID in the log.
-func hjmVideoSubmissionError(status int, code string, uncertain bool) *dto.TaskError {
+func protectedVideoSubmissionError(status int, code string, uncertain bool) *dto.TaskError {
 	message := "Video submission could not be confirmed. Check the original task before resubmitting."
 	switch {
 	case code == "insufficient_quota":
@@ -328,6 +329,8 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 			platform = constant.TaskPlatformAsyncImageAli
 		case relaykitdto.AsyncImageProviderFluxPort:
 			platform = constant.TaskPlatformFluxPort
+		case constant.TaskPlatformPromptHubsImage:
+			platform = constant.TaskPlatformPromptHubsImage
 		case relaykitdto.AsyncImageProviderNewAPI:
 			platform = constant.TaskPlatformAsyncImageNewAPI
 		default:
@@ -338,7 +341,29 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 		platform = GetTaskPlatform(c)
 	}
 	platform, adaptor := getTaskAdaptorForRequest(c, platform)
-	if platform.IsHJMVideo() {
+	protectedImage := platform == constant.TaskPlatformPromptHubsImage
+	if protectedImage {
+		// Only locally validated parameter errors and gateway account errors
+		// may reach the user. Never relay a provider body, URL or hook trace.
+		defer func() {
+			if submitErr == nil {
+				return
+			}
+			switch submitErr.Code {
+			case "invalid_image_request", "async_task_polling_disabled", "request_cancelled":
+				return
+			case "model_price_error":
+				submitErr = service.TaskErrorWrapperLocal(errors.New("Configure a fixed per-request price for this image model."), "model_price_error", http.StatusBadRequest)
+			default:
+				if !info.DiscardUnsentSubmission {
+					submitErr = service.TaskErrorWrapperLocal(errors.New("Image submission could not be confirmed. Check the original request before resubmitting."), "image_submission_uncertain", http.StatusBadGateway)
+				} else if submitErr.StatusCode != http.StatusForbidden && submitErr.StatusCode != http.StatusPaymentRequired {
+					submitErr = service.TaskErrorWrapperLocal(errors.New("Image service unavailable. Contact support with your request ID."), "image_unavailable", submitErr.StatusCode)
+				}
+			}
+		}()
+	}
+	if platform.ProtectsVideoProvider() {
 		// Configuration and metering errors can include the plugin key, a
 		// mapped model or hook output. Keep the code and retry policy but
 		// don't pass that detail to the caller or the submission report.
@@ -367,6 +392,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 	if adaptor == nil {
 		code, message := TaskPlatformUnavailableError(platform)
 		return nil, service.TaskErrorWrapperLocal(errors.New(message), code, http.StatusBadRequest)
+	}
+	if platform == constant.TaskPlatformPromptHubsVideo && !model.ValidPromptHubsVideoConnection(info.ChannelMeta) {
+		return nil, service.TaskErrorWrapperLocal(errors.New("invalid video service configuration"), "build_request_failed", http.StatusServiceUnavailable)
 	}
 	// buildSubmitRequest runs during validation and the unreleased plugin
 	// contract exposes this host-generated id to that hook.
@@ -433,6 +461,17 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 		pluginKey = pinnedPlugin.Plugin.Meta.Key
 	}
 	exprStr, overridden, exists := billing_setting.ResolveTaskBillingExpr(pluginKey, modelName, info.UpstreamModelName)
+	// All Prompt Hubs Seedance models meter output seconds by resolution.
+	// Only the two 4k models have additional reference-video price tiers.
+	// Never fall back to a fixed price or a seconds-only alias expression.
+	promptHubsSeedance := platform == constant.TaskPlatformPromptHubsVideo && constant.IsPromptHubsSeedanceModel(info.UpstreamModelName)
+	videoReferenceTiers := info.UpstreamModelName == constant.PromptHubsS20Model || info.UpstreamModelName == constant.PromptHubsS25Model
+	if promptHubsSeedance {
+		keys := billingexpr.UsedUsageKeys(exprStr)
+		if !exists || !keys["seconds"] || !keys["resolution"] || keys["has_video"] != videoReferenceTiers {
+			return nil, service.TaskErrorWrapperLocal(errors.New("video pricing does not match the model's usage tiers"), "model_price_error", http.StatusBadRequest)
+		}
+	}
 	useTiered := exists || billing_setting.GetBillingMode(modelName) == billing_setting.BillingModeTieredExpr
 	// A plugin that also relays the model charges its chat requests with the
 	// model-level price. Its tasks share only a per-call price or a usage
@@ -442,7 +481,17 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 		err = errors.New(i18n.T(c, i18n.MsgRelayTaskPriceNotConfigured, map[string]any{"Model": modelName, "Plugin": pluginKey}))
 		return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 	}
-	if useTiered {
+	if protectedImage {
+		// A single operation returns up to four originals plus a preview.
+		// Output counts and provider usage never multiply the flat price.
+		if useTiered {
+			return nil, service.TaskErrorWrapperLocal(errors.New("expected per-request price"), "model_price_error", http.StatusBadRequest)
+		}
+		priceData, err = helper.ModelPriceHelperPerCall(c, info)
+		if err != nil || !priceData.UsePrice {
+			return nil, service.TaskErrorWrapperLocal(errors.New("missing image price"), "model_price_error", http.StatusBadRequest)
+		}
+	} else if useTiered {
 		provider, supported := adaptor.(channel.TaskUsageFactsProvider)
 		if billingexpr.UsesFixedPricing(exprStr) {
 			return nil, service.TaskErrorWrapper(fmt.Errorf("fixed pricing is not supported for task usage expressions"), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
@@ -451,7 +500,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 			return nil, service.TaskErrorWrapper(fmt.Errorf("task model %s has no usage expression or meter", modelName), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
 		}
 		sharedModel := pinnedPlugin.Generation.SharedModel(modelName) || pinnedPlugin.Generation.SharedModel(info.UpstreamModelName)
-		if sharedModel && pinnedPlugin.Plugin != nil {
+		if (sharedModel || promptHubsSeedance) && pinnedPlugin.Plugin != nil {
 			schema, _ := pinnedPlugin.Plugin.Meta.UsageForModels(info.UpstreamModelName, modelName)
 			if !billing_setting.TaskExprCompatible(exprStr, schema) {
 				return nil, service.TaskErrorWrapper(fmt.Errorf("task model %s pricing is not configured for plugin %s", modelName, pluginKey), "model_price_error", http.StatusBadRequest, common.UpstreamAddresses(c)...)
@@ -465,6 +514,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 			}
 		} else {
 			facts = provider.ExtractUsageFacts(c, info)
+		}
+		if promptHubsSeedance && (facts["seconds"] == nil || facts["resolution"] == nil || (videoReferenceTiers && facts["has_video"] == nil)) {
+			return nil, service.TaskErrorWrapperLocal(errors.New("incomplete video usage"), "plugin_usage_invalid", http.StatusBadRequest)
 		}
 		cost, trace, runErr := billingexpr.RunExprWithRequest(exprStr, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: facts})
 		if runErr != nil || cost < 0 {
@@ -522,7 +574,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 	// 5. 计费估算：让适配器根据用户请求提供 OtherRatios（时长、分辨率等）
 	//    必须在 ModelPriceHelperPerCall 之后调用（它会重建 PriceData）。
 	//    ResolveOriginTask 可能已在 remix 路径中预设了 OtherRatios，此处合并。
-	if info.TieredBillingSnapshot == nil {
+	if info.TieredBillingSnapshot == nil && !protectedImage {
 		var estimatedRatios map[string]float64
 		if validatedProvider, ok := adaptor.(channel.TaskValidatedBillingProvider); ok {
 			estimatedRatios, err = validatedProvider.EstimateBillingValidated(c, info)
@@ -573,8 +625,8 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 	}
 
 	// 9. 发送请求
-	if info.HasVideoSubmissionReservation() && !isFluxVideo {
-		// The ordinary video transport will mark the POST as sent after
+	if (info.HasVideoSubmissionReservation() && !isFluxVideo) || info.HasPromptHubsImageReservation() || info.HasLocalImageReservation() {
+		// The protected task transport will mark the POST as sent after
 		// preparing its URL, headers and signature.
 		if err := c.Request.Context().Err(); err != nil {
 			return nil, service.TaskErrorWrapperLocal(err, "request_cancelled", http.StatusRequestTimeout)
@@ -582,37 +634,55 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 	} else {
 		info.DiscardUnsentSubmission = false
 	}
+	if info.HasLocalImageReservation() {
+		// A client disconnect after dispatch must not lose the only receipt.
+		// Bound the upstream wait, then persist it independently of the client.
+		detached := c.Request.WithContext(context.WithoutCancel(c.Request.Context()))
+		timeout := time.Duration(constant.TaskPluginProtocolTimeoutSeconds) * time.Second
+		if timeout <= 0 {
+			timeout = 10 * time.Minute
+		}
+		upstream, cancel := context.WithTimeout(detached.Context(), timeout)
+		c.Request = detached.WithContext(upstream)
+		defer func() {
+			cancel()
+			c.Request = detached
+		}()
+	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		if isFluxVideo {
 			return nil, service.TaskErrorWrapper(errors.New("FluxPort video submission could not be confirmed. Contact support with your request ID before resubmitting."), "video_submission_uncertain", http.StatusBadGateway)
 		}
-		if platform.IsHJMVideo() {
+		if platform.ProtectsVideoProvider() {
 			// The transport wraps failures from Client.Do with this code. A
 			// local URL or header setup failure has not sent a POST yet.
 			apiErr, ok := errors.AsType[*relaytypes.NewAPIError](err)
-			return nil, hjmVideoSubmissionError(http.StatusInternalServerError, "do_request_failed", ok && apiErr.GetErrorCode() == relaytypes.ErrorCodeDoRequestFailed)
+			return nil, protectedVideoSubmissionError(http.StatusInternalServerError, "do_request_failed", ok && apiErr.GetErrorCode() == relaytypes.ErrorCodeDoRequestFailed)
 		}
 		return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError, common.UpstreamAddresses(c)...)
 	}
 	if resp == nil {
-		if platform.IsHJMVideo() {
-			return nil, hjmVideoSubmissionError(http.StatusBadGateway, "fail_to_fetch_task", true)
+		if platform.ProtectsVideoProvider() {
+			return nil, protectedVideoSubmissionError(http.StatusBadGateway, "fail_to_fetch_task", true)
 		}
 		return nil, service.TaskErrorWrapperLocal(errors.New("upstream returned an empty response"), "fail_to_fetch_task", http.StatusBadGateway)
 	}
 	defer resp.Body.Close()
 	// Any 2xx is a successful submission: task APIs commonly answer 201 Created
 	// or 202 Accepted, and parseSubmitResponse receives the exact status code.
+	if protectedImage && resp.StatusCode/100 != 2 {
+		return nil, service.TaskErrorWrapperLocal(errors.New("Image submission failed"), "image_submission_failed", http.StatusBadGateway)
+	}
 	if !platform.IsFluxPort() && resp.StatusCode/100 != 2 {
 		// Non-2xx replies bypass the JS parser. Read a bounded prefix for
 		// quota classification only. A gateway failure can hide an accepted job.
-		if platform.IsHJMVideo() {
+		if platform.ProtectsVideoProvider() {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, jsplugin.MaxRejectedBodyBytes))
 			if common.IsQuotaError(string(body)) {
-				return nil, hjmVideoSubmissionError(resp.StatusCode, "insufficient_quota", resp.StatusCode >= http.StatusInternalServerError)
+				return nil, protectedVideoSubmissionError(resp.StatusCode, "insufficient_quota", resp.StatusCode >= http.StatusInternalServerError)
 			}
-			return nil, hjmVideoSubmissionError(resp.StatusCode, "fail_to_fetch_task", resp.StatusCode >= http.StatusInternalServerError)
+			return nil, protectedVideoSubmissionError(resp.StatusCode, "fail_to_fetch_task", resp.StatusCode >= http.StatusInternalServerError)
 		}
 		pinned, _ := common.GetContextKeyType[jsplugin.PinnedRoute](c, jsplugin.ContextKeyPinnedRoute)
 		if pinned.Route.Type == jsplugin.RouteTypeSubmit && pinned.Route.UpstreamError == jsplugin.RouteUpstreamErrorStructured {
@@ -630,16 +700,16 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 	// task barrier and billing settlement.
 	parsed, taskErr := adaptor.ParseResponse(c, resp, info)
 	if taskErr != nil {
-		if platform.IsHJMVideo() {
-			failure := hjmVideoSubmissionError(taskErr.StatusCode, taskErr.Code, true)
+		if platform.ProtectsVideoProvider() {
+			failure := protectedVideoSubmissionError(taskErr.StatusCode, taskErr.Code, true)
 			failure.LocalError = taskErr.LocalError
 			return nil, failure
 		}
 		return nil, taskErr
 	}
 	if parsed == nil {
-		if platform.IsHJMVideo() {
-			return nil, hjmVideoSubmissionError(http.StatusBadGateway, "plugin_submit_response_invalid", true)
+		if platform.ProtectsVideoProvider() {
+			return nil, protectedVideoSubmissionError(http.StatusBadGateway, "plugin_submit_response_invalid", true)
 		}
 		return nil, service.TaskErrorWrapperLocal(errors.New("task adaptor returned an empty response"), "plugin_submit_response_invalid", http.StatusBadGateway)
 	}
@@ -660,7 +730,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 				noteTaskQuotaClamp(info, settlement.Clamp)
 			}
 		}
-	} else {
+	} else if !protectedImage {
 		adjustedRatios := taskBillingRatios(
 			modelName,
 			info.PriceData.UsePrice,
@@ -680,6 +750,12 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (result *TaskS
 	}
 	clientResponse := parsed.ClientResponse
 	var pollingConfig *model.TaskPollingConfig
+	if protectedImage {
+		// Bind the credential to the original base URL across channel edits.
+		pollingConfig = &model.TaskPollingConfig{URL: info.ChannelBaseUrl}
+	} else if platform == constant.TaskPlatformPromptHubsVideo {
+		pollingConfig = model.PromptHubsVideoPollingConfig(info.ChannelMeta)
+	}
 	if provider, ok := adaptor.(channel.TaskPollingConfigProvider); ok {
 		pollingConfig, err = provider.TaskPollingConfig(parsed.UpstreamTaskID)
 		if err != nil {
@@ -800,6 +876,17 @@ func imageFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 	}
 
 	platform := originTask.Platform
+	if platform == constant.TaskPlatformPromptHubsImage {
+		if !middleware.CanReadPromptHubsImage(c, originTask) {
+			return nil, service.TaskErrorWrapperLocal(errors.New("task_not_exist"), "task_not_exist", http.StatusNotFound)
+		}
+		c.Header("Cache-Control", "private, no-store")
+		body, err := common.Marshal(service.PublicImageReceipt(originTask))
+		if err != nil {
+			return nil, service.TaskErrorWrapperLocal(errors.New("failed to read image task"), "image_unavailable", http.StatusInternalServerError)
+		}
+		return body, nil
+	}
 	if platform == constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeAli)) {
 		platform = constant.TaskPlatformAsyncImageAli
 	}
@@ -856,7 +943,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		if retry := fluxport.VideoRetryAfter(originTask); retry != "" {
 			c.Header("Retry-After", retry)
 		}
-	} else if originTask.IsHJMVideo() {
+	} else if originTask.ProtectsVideoProvider() {
 		c.Header("Cache-Control", "private, no-store")
 	} else if realtimeResp := tryRealtimeFetch(c.Request.Context(), originTask, isOpenAIVideoAPI); len(realtimeResp) > 0 {
 		respBody = realtimeResp
@@ -868,7 +955,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		platform := originTask.VideoPlatform()
 		adaptor := GetTaskAdaptor(platform)
 		converter, ok := adaptor.(channel.OpenAIVideoConverter)
-		if platform.IsHJMVideo() && !ok {
+		if platform.ProtectsVideoProvider() && !ok {
 			return nil, service.TaskErrorWrapperLocal(errors.New("Video query temporarily unavailable"), "video_unavailable", http.StatusServiceUnavailable)
 		}
 		if adaptor == nil {
@@ -893,7 +980,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 			respBody, err = converter.ConvertToOpenAIVideo(originTask)
 		}
 		if err != nil {
-			if platform.IsHJMVideo() {
+			if platform.ProtectsVideoProvider() {
 				return nil, service.TaskErrorWrapperLocal(errors.New("Failed to read video task"), "convert_to_openai_video_failed", http.StatusInternalServerError)
 			}
 			return nil, service.TaskErrorWrapper(err, "convert_to_openai_video_failed", http.StatusInternalServerError)
@@ -1078,7 +1165,7 @@ func TaskModel2Dto(task *model.Task, admin ...bool) *dto.TaskDto {
 			result.FailReason = common.PublicErrorText(task.FailReason)
 			result.Data = task.DiagnosticData()
 		} else {
-			if task.IsHJMVideo() {
+			if task.ProtectsVideoProvider() {
 				result.Platform = ""
 				result.Progress = task.PublicProgress()
 			}
@@ -1087,6 +1174,13 @@ func TaskModel2Dto(task *model.Task, admin ...bool) *dto.TaskDto {
 			result.ResultURL, _ = receipt["url"].(string)
 			result.Properties = model.Properties{OriginModelName: task.Properties.OriginModelName}
 		}
+	}
+	if !isAdmin && task.Platform == constant.TaskPlatformPromptHubsImage {
+		result.Platform = ""
+		result.Progress = task.PublicProgress()
+		result.Properties = model.Properties{OriginModelName: task.Properties.OriginModelName}
+		result.Data, _ = common.Marshal(service.PublicImageReceipt(task))
+		result.ResultURL = ""
 	}
 	if !isAdmin && task.Platform == constant.TaskPlatformFluxPort {
 		// The raw provider receipt contains private task IDs and asset paths.

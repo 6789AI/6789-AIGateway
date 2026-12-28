@@ -18,7 +18,10 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
-import { describe, expect, test } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, test, vi } from 'vitest'
+
+import { api } from '@/lib/api'
 
 import type { TaskLog } from '../../types'
 import { TaskArtifactsCell } from '../task-artifacts'
@@ -72,6 +75,34 @@ describe('task artifacts cell', () => {
 
     expect(screen.getByRole('button', { name: /Artifacts/ })).toBeVisible()
     expect(screen.queryByText('Result not retained')).not.toBeInTheDocument()
+  })
+
+  test('opens a public image task with four original downloads and a separate grid preview', async ({
+    onTestFinished,
+  }) => {
+    const user = userEvent.setup()
+    const keys = ['image_0', 'image_1', 'image_2', 'image_3', 'grid']
+    const artifacts = keys.map((key, index) => ({
+      key,
+      type: 'image',
+      content_url: `https://gateway.example/v1/tasks/task-public/artifacts/${key}/content?access=${String(index).repeat(43)}`,
+    }))
+    const get = vi.spyOn(api, 'get').mockResolvedValueOnce({
+      data: { success: true, data: { artifacts } },
+    })
+    onTestFinished(() => get.mockRestore())
+    renderCell(taskLog({ admin_info: undefined, platform: '' }))
+
+    await user.click(screen.getByRole('button', { name: /Artifacts/ }))
+
+    const images = await screen.findAllByRole('img')
+    const downloads = screen.getAllByRole('button', { name: /Download/ })
+    expect(images.map((image) => image.getAttribute('alt'))).toEqual(keys)
+    expect(downloads).toHaveLength(artifacts.length)
+    artifacts.forEach((artifact, index) => {
+      expect(images[index]).toHaveAttribute('src', artifact.content_url)
+      expect(downloads[index]).toHaveAttribute('href', artifact.content_url)
+    })
   })
 
   test('given an unfinished task, neither the button nor the hint is shown', () => {

@@ -59,6 +59,37 @@ func newProtectedFetchHTTPClient() *http.Client {
 	return newProtectedFetchHTTPClientWithDialer(nil, nil, nil)
 }
 
+// Never grant vendor-provided CDN URLs or client-supplied callback URLs
+// access to private addresses, even when private channels are permitted.
+func publicMediaProtection() (*common.SSRFProtection, bool, error) {
+	s := system_setting.GetFetchSetting()
+	protection, err := common.NewSSRFProtectionFromFetchSetting(false, s.DomainFilterMode,
+		s.IpFilterMode, s.DomainList, s.IpList, s.AllowedPorts, true)
+	return protection, true, err
+}
+
+var publicMediaClient = &http.Client{
+	Transport: &http.Transport{
+		// Resolve and pin public addresses locally. Do not inherit channel
+		// proxies, relaxed TLS settings, or credentials from the relay client.
+		DialContext: (&protectedFetchDialer{
+			resolver:      net.DefaultResolver,
+			dialContext:   (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+			getProtection: publicMediaProtection,
+		}).DialContext,
+		TLSHandshakeTimeout:    10 * time.Second,
+		IdleConnTimeout:        90 * time.Second,
+		MaxResponseHeaderBytes: 32 << 10,
+		DisableCompression:     true,
+	},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+// PublicMediaHTTPClient is shared. Clone it before changing redirect policy.
+func PublicMediaHTTPClient() *http.Client {
+	return publicMediaClient
+}
+
 func newProtectedFetchHTTPClientWithDialer(resolver ssrfResolver, dialContext func(ctx context.Context, network, address string) (net.Conn, error), getProtection func() (*common.SSRFProtection, bool, error)) *http.Client {
 	return newProtectedFetchHTTPClientWithProxy(resolver, dialContext, getProtection, http.ProxyFromEnvironment)
 }

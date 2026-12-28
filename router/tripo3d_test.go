@@ -50,7 +50,7 @@ func setupFluxPortTaskDB(t *testing.T) {
 	require.NoError(t, err)
 	conn.SetMaxOpenConns(1)
 	t.Cleanup(func() { assert.NoError(t, conn.Close()) })
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.Task{}, &model.TaskSubmission{}, &model.UserSubscription{}, &model.Log{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Ability{}, &model.Task{}, &model.TaskSubmission{}, &model.UserSubscription{}, &model.Log{}, &model.SystemTask{}, &model.QuotaData{}))
 	service.GetTaskAdaptorFunc = func(p constant.TaskPlatform) service.TaskPollingAdaptor { return relay.GetTaskAdaptor(p) }
 	constant.UpdateTask, constant.TaskQueryLimit = true, 10
 	common.QuotaPerUnit = 1000

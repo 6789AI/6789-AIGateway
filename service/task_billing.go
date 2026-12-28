@@ -219,7 +219,7 @@ func appendTaskLogInfo(task *model.Task, other *model.LogOther) {
 	if exec := task.PrivateData.Execution; exec != nil {
 		snapshot = exec.TaskPlugin
 	}
-	if task.IsHJMVideo() && (snapshot == nil || snapshot.Key == "") {
+	if task.ProtectsVideoProvider() && (snapshot == nil || snapshot.Key == "") {
 		// Retain the visibility rule on refunds of tasks predating snapshots.
 		snapshot = &model.TaskPluginSnapshot{Key: string(task.VideoPlatform())}
 	}
