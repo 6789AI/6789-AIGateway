@@ -396,7 +396,9 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 		req.Header.Set(name, value)
 	}
 
-	if promptHubsSeedance {
+	// Hosted Muse videos also redirect to signed CDN URLs. Select the
+	// credential-stripping client by saved plugin, including historical jobs.
+	if task.VideoPlatform() == constant.TaskPlatformPromptHubsVideo {
 		client = promptHubsDownloadClient(client, c, clientHeaders["Range"])
 	} else if task.Platform == constant.TaskPlatformFluxPortVideo {
 		// A signed CDN redirect must pass the fetch policy and receive no credentials.

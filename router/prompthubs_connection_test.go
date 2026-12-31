@@ -138,6 +138,118 @@ func TestPromptHubsVideoKeepsOriginalConnection(t *testing.T) {
 	}
 }
 
+func TestPromptHubsMuseHostedRedirect(t *testing.T) {
+	const signed = "https://cdn.example.org/private-job.mp4?sig=private-link%2Babc"
+	const expired = "https://cdn.example.org/private-job.mp4?sig=expired"
+	var posts, hosted, downloads atomic.Int32
+	f := setupPromptHubsVideo(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer original-secret", r.Header.Get("Authorization"))
+		assert.Equal(t, "first", r.Header.Get("X-Account"))
+		switch r.URL.Path {
+		case "/v1/videos":
+			posts.Add(1)
+			fmt.Fprint(w, `{"id":"private-job","status":"queued"}`)
+		case "/v1/videos/private-job":
+			fmt.Fprint(w, `{"id":"private-job","status":"completed","outputs":[{"content_url":"https://stale.example.org/v1/videos/private-job/content?sig=expired"}]}`)
+		case "/v1/videos/private-job/content":
+			if hosted.Add(1) == 1 {
+				http.Redirect(w, r, expired, http.StatusTemporaryRedirect)
+				return
+			}
+			http.Redirect(w, r, signed, http.StatusTemporaryRedirect)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", f.channelID).Update("header_override", `{"X-Account":"first"}`).Error)
+	client := service.PublicMediaHTTPClient()
+	previous := client.Transport
+	t.Cleanup(func() { client.Transport = previous })
+	client.Transport = promptHubsCDN(func(w http.ResponseWriter, r *http.Request) {
+		for _, name := range []string{"Authorization", "Cookie", "Referer", "X-Account", "If-Range"} {
+			assert.Empty(t, r.Header.Get(name), name)
+		}
+		if r.URL.String() == expired {
+			w.Header().Set("X-Provider", "private-account")
+			http.Error(w, "private-error "+expired, http.StatusForbidden)
+			return
+		}
+		downloads.Add(1)
+		assert.Equal(t, signed, r.URL.String())
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Content-Disposition", "attachment; filename=private-job.mp4")
+		w.Header().Set("ETag", "private-job")
+		w.Header().Set("Content-Location", signed)
+		if r.Method == http.MethodHead {
+			return
+		}
+		if r.Header.Get("Range") == "bytes=0-7" {
+			w.Header().Set("Content-Range", "bytes 0-7/24")
+			w.WriteHeader(http.StatusPartialContent)
+			fmt.Fprint(w, hjmTestMP4[:8])
+			return
+		}
+		fmt.Fprint(w, hjmTestMP4)
+	})
+
+	created := f.request(t, "/v1/videos", "muse", `{"model":"muse-alias","prompt":"lake"}`, http.StatusOK)
+	id := gjson.Get(created.Body.String(), "id").String()
+	require.NotEmpty(t, id)
+	service.RunTaskPollingOnce(t.Context(), nil)
+	f.balance(t, 9500)
+	video := "/v1/videos/" + id + "/content"
+	artifact := "/v1/tasks/" + id + "/artifacts/video/content"
+	// A failed CDN fetch must stay private and leave the paid job retrievable.
+	denied := f.request(t, video, "", "", http.StatusBadGateway)
+	assert.Equal(t, "artifact_upstream_auth_failed", gjson.Get(denied.Body.String(), "error.code").String())
+	assert.NotContains(t, fmt.Sprint(denied.Header()), "private-")
+	assert.NotContains(t, denied.Body.String(), "cdn.example.org")
+	f.balance(t, 9500)
+	full := f.request(t, video, "", "", http.StatusOK)
+	require.Equal(t, hjmTestMP4, full.Body.String())
+	assert.NotContains(t, fmt.Sprint(full.Header()), "private-")
+
+	// Older rows identify the plugin via the execution snapshot and retain
+	// only the original submission fingerprint for connection verification.
+	task, found, err := model.GetByTaskId(f.userID, id)
+	require.NoError(t, err)
+	require.True(t, found)
+	task.PrivateData.PollingConfig = nil
+	task.PrivateData.Key = ""
+	require.NoError(t, model.DB.Model(task).Updates(map[string]any{"platform": "61", "private_data": task.PrivateData}).Error)
+	for _, path := range []string{video, artifact} {
+		for _, tc := range []struct {
+			method, byteRange string
+			code              int
+			want              string
+		}{
+			{http.MethodGet, "", http.StatusOK, hjmTestMP4},
+			{http.MethodGet, "bytes=0-7", http.StatusPartialContent, hjmTestMP4[:8]},
+			{http.MethodHead, "", http.StatusOK, ""},
+		} {
+			req := httptest.NewRequest(tc.method, path, nil)
+			req.Header.Set("Authorization", "Bearer sk-videotestkey")
+			if tc.byteRange != "" {
+				req.Header.Set("Range", tc.byteRange)
+				req.Header.Set("If-Range", `"old-version"`)
+			}
+			rec := httptest.NewRecorder()
+			f.engine.ServeHTTP(rec, req)
+			require.Equal(t, tc.code, rec.Code, path)
+			assert.Equal(t, tc.want, rec.Body.String())
+			if tc.byteRange != "" {
+				assert.Equal(t, "bytes 0-7/24", rec.Header().Get("Content-Range"))
+			}
+			assert.Equal(t, "video/mp4", rec.Header().Get("Content-Type"))
+			assert.NotContains(t, fmt.Sprint(rec.Header()), "private-")
+		}
+	}
+	assert.EqualValues(t, 7, downloads.Load())
+	assert.EqualValues(t, 1, posts.Load())
+	f.balance(t, 9500)
+}
+
 func TestPromptHubsVideoLegacyConnectionRequiresMatchingSubmission(t *testing.T) {
 	var polls, wrongAccount atomic.Int32
 	f := setupPromptHubsVideo(t, func(w http.ResponseWriter, r *http.Request) {
