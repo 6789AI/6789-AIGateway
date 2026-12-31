@@ -30,6 +30,7 @@ type ModelRequest struct {
 	Model         string `json:"model"`
 	Group         string `json:"group,omitempty"`
 	ImageParentID string `json:"-"`
+	ImageTaskID   []byte `json:"-"`
 }
 
 func Distribute() func(c *gin.Context) {
@@ -143,8 +144,8 @@ func Distribute() func(c *gin.Context) {
 			abortWithOpenAiMessage(c, http.StatusBadRequest, "Select a FluxPort channel configured for this Tripo3D operation")
 			return
 		}
-		if modelRequest.ImageParentID != "" {
-			channel, err = fluxPortParentChannel(c, channel, modelRequest)
+		if modelRequest.ImageParentID != "" || modelRequest.ImageTaskID != nil {
+			channel, err = imageParentChannel(c, channel, modelRequest)
 			if err != nil {
 				abortWithOpenAiMessage(c, http.StatusBadRequest, err.Error())
 				return
@@ -172,12 +173,21 @@ func Distribute() func(c *gin.Context) {
 			}
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-		if setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model); setupErr != nil && constant.IsTripo3DPath(requestPath) {
+		setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		if setupErr != nil && constant.IsTripo3DPath(requestPath) {
 			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "No enabled Tripo3D channel credential")
 			return
 		}
-		if parent, ok := common.GetContextKeyType[*model.Task](c, constant.ContextKeyFluxPortParent); ok {
-			if err := bindFluxPortParentKey(c, channel, parent); err != nil {
+		parent, _ := common.GetContextKeyType[*model.Task](c, constant.ContextKeyPromptHubsImageParent)
+		if parent == nil {
+			parent, _ = common.GetContextKeyType[*model.Task](c, constant.ContextKeyFluxPortParent)
+		}
+		if parent != nil {
+			if setupErr != nil && parent.Platform == constant.TaskPlatformPromptHubsImage {
+				abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "Parent image task channel is unavailable")
+				return
+			}
+			if err := bindImageParentKey(c, channel, parent); err != nil {
 				abortWithOpenAiMessage(c, http.StatusBadRequest, err.Error())
 				return
 			}
@@ -595,6 +605,8 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 				return nil, false, errors.New(i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			}
 			modelRequest.Model = imageRequest.Model
+			// Keep task_id opaque until the selected channel identifies its protocol.
+			modelRequest.ImageTaskID = imageRequest.Extra["task_id"]
 			if rawID := imageRequest.Extra["parent_task_id"]; rawID != nil && imageRequest.Extra["operation"] != nil {
 				var parentID string
 				if common.Unmarshal(rawID, &parentID) == nil && strings.HasPrefix(parentID, "task_") {

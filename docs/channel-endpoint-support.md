@@ -95,7 +95,7 @@
 | 58 | Advanced Custom | 按 route/converter 配置 | 按配置 | 按配置 | RT（按配置）、异步图像（配置） | 可覆盖已注册同步路由和 Alpha；无视频 TaskAdaptor |
 | 59 | Sub2API | Chat、Comp、Msg、Resp、Compact、Gemini、Mod、Alpha | Emb | ImgG、ImgE | 异步图像（配置） | 继承 New API 适配器；Audio、Rank、RT 和 Video 不支持 |
 | 60 | New API | Chat、Comp、Msg、Resp、Compact、Gemini、Mod、Alpha | Emb | ImgG、ImgE | 异步图像（配置）、任务扩展（条件） | 无 RT。插件须声明支持 new_api 上游并显式绑定。绑定 `sora`、已上传的 `hjm_wan`、`hjm_c19` 或 `hjm_kling` 时，视频创建显式传入幂等键可按键找回。哈吉米插件适用下述回执保护。 |
-| 61 | Task Plugin | 由插件声明。部分支持 Resp | 由插件声明 | ImgG、ImgE（条件） | 统一视频、异步图片、Tripo3D、原生任务路由（按插件） | 仅已启用的绑定、协议、模型及配置生效。下表列出本站插件，包括可选上传的 `hjm_wan`、`hjm_c19`、`hjm_kling` 和 `prompthubs_video`。这四种视频插件适用下述回执保护。卡藏视频逐单保留原上游连接，Muse 2 的通用任务入口与标准视频入口共享幂等键，托管视频支持安全跳转下载。独立上传的 `prompthubs_image` 仅承接指定图片渠道的 Midjourney V9 低并发，支持专用图片回执、通用产物列表和鉴权下载。内置 Google 与 Vertex 的 Veo 参数规则见下文。统一视频创建入口传入幂等键时支持按键找回。 |
+| 61 | Task Plugin | 由插件声明。部分支持 Resp | 由插件声明 | ImgG、ImgE（条件） | 统一视频、异步图片、Tripo3D、原生任务路由（按插件） | 仅已启用的绑定、协议、模型及配置生效。下表列出本站插件，包括可选上传的 `hjm_wan`、`hjm_c19`、`hjm_kling` 和 `prompthubs_video`。这四种视频插件适用下述回执保护。卡藏视频逐单保留原上游连接，Muse 2 的通用任务入口与标准视频入口共享幂等键，托管视频支持安全跳转下载。独立上传的 `prompthubs_image` 仅承接已绑定渠道中、映射后与生效插件 `meta.models` 精确匹配的型号，支持专用图片回执、通用产物列表和鉴权下载。内置 Google 与 Vertex 的 Veo 参数规则见下文。统一视频创建入口传入幂等键时支持按键找回。 |
 | 62 | vLLM | Chat、Comp、Resp、Msg（透传） | Emb（透传） | - | - | 内置 Advanced Custom 预设。模型目录与透传能力取决于上游 |
 | 63 | SGLang | Chat、Comp、Resp、Msg（透传） | Emb（透传）、Rank（转换） | - | - | 内置 Advanced Custom 预设。排序转换至 /v1/rerank |
 
@@ -153,7 +153,7 @@ rc.53 的内置任务插件由 `plugins/tasks/<key>/plugin.js` 注册。`plugins
 | 61 号渠道绑定 | 客户端使用方式 | 旧任务兼容 |
 | --- | --- | --- |
 | `sora` | `POST /v1/videos` 和 `POST /v1/video/generations` 支持本地幂等 | 与类型 1、55 的普通 OpenAI 视频创建协议一致 |
-| [`prompthubs_image`](../plugins/custom/prompthubs_image/README.md) | 卡藏图片 v1.0.1，独立上传并显式绑定，`Midjourney-V9-低并发` 文生图，支持公开别名。只接受 JSON，整组按一次定价 | 同步或异步上游回执均返回本站 202，后台查单沿用原地址和凭据。通用产物按原图顺序列出，可附四宫格。保留插件和原任务供查询与取图 |
+| [`prompthubs_image`](../plugins/custom/prompthubs_image/README.md) | 卡藏图片 v1.1.0，独立上传并显式绑定。`Midjourney-V9-低并发` 文生图，`mj-v8.2` 支持参考图、HD、编辑和后续操作。只接受 JSON，按公开模型计次，反推使用独立别名 | 同步或异步上游回执均返回本站 202，后台查单沿用原地址和凭据。通用产物按原图顺序列出，可附四宫格。保留插件和原任务供查询与取图 |
 | [`prompthubs_video`](../plugins/custom/prompthubs_video/README.md) | 卡藏视频独立上传，仅显式绑定 61 号渠道。v1.2.0 支持 S-2.0-官转、S-2.0-Fast、S-2.0-Mini、[`muse-video-2-稳定`](https://console.prompt-hubs.com/docs/model/muse-video-2-%E7%A8%B3%E5%AE%9A) 和 [`S-2.5-官转`](https://console.prompt-hubs.com/docs/model/S-2.5-%E5%AE%98%E8%BD%AC)。JSON 文字、混合参考、首尾帧。S-2.0 及 S-2.5 提供尾帧下载，仅 S-2.5 支持编辑、延长和样片升级 | 不接管同名普通渠道。按本站任务号查单和下载。包括 Muse 2 在内的旧任务支持托管视频跳转。新单使用原连接快照，旧单需核对原提交记录。仅采纳匹配原任务号的轮询回执。保留原插件版本和有效凭据 |
 | [`hjm_kling`](../plugins/custom/hjm_kling/README.md) | 显式绑定 61 号渠道或 60 号任务扩展。哈吉米 [`kling-4.5`](https://relay.hjm-mb.com/docs/video.html#kling45) 支持文字、首帧或首尾帧，按请求秒数计价。[`kling-4.5-clip-xm`](https://relay.hjm-mb.com/docs/video.html#kling45xm) 必须有首帧，按条计价。仅 JSON | 新插件不接管已下架的 `kling-4.5-clip`。保留原任务号、原渠道和凭据。使用标准视频查单和鉴权下载 |
 | [`hjm_c19`](../plugins/custom/hjm_c19/README.md) | 显式绑定 61 号渠道或 60 号任务扩展。以 JSON 提交 `seedance2.5-C19`，支持文本和有序图、视频、音频参考，按申请秒数和画质计费 | 单独上传，保留原插件、渠道及账号。使用标准视频查单和鉴权下载 |
@@ -183,9 +183,9 @@ rc.53 的内置任务插件由 `plugins/tasks/<key>/plugin.js` 注册。`plugins
 | `/kling/v1/videos/text2video`、`/kling/v1/videos/image2video` 及查询路由 | Kling | Kling 官方格式兼容入口。哈吉米可灵 4.5 使用 `POST /v1/videos` |
 | `POST /jimeng/` | Jimeng | 即梦官方格式入口 |
 | `POST /v1/images/generations`，请求 `async=true` 或 Header `Prefer: respond-async` | 已配置异步图片协议的渠道或上表对应的 61 号插件渠道 | 按绑定选择 Ali、New API、FluxPort 或卡藏图片。卡藏图片也支持省略异步标记。同键跨异步协议重试返回 409，详见下文 |
-| `GET /v1/images/generations/:task_id` | 异步图像任务 | 查询本系统任务。卡藏图片按原令牌校验，回执只含本站任务和下载地址 |
+| `GET /v1/images/generations/:task_id` | 异步图像任务 | 查询本系统任务。卡藏图片按原令牌校验，出图仅返回本站下载地址，反推返回经过滤的 `texts` |
 | `GET /v1/images/submissions/lookup` | 卡藏图片已提交任务 | 原令牌和提交时的 `Idempotency-Key` 可找回本站回执。不会发起生成或扣费 |
-| `GET /v1/tasks/:key/artifacts`、`GET /api/task/:task_id/artifacts` | 已提供产物列表的任务插件 | 卡藏图片 v1.0.1 支持原令牌查询和控制台预览。返回 `image_0` 至 `image_3` 中实际存在的原图，另附可选 `grid`。仅返回本站签名地址 |
+| `GET /v1/tasks/:key/artifacts`、`GET /api/task/:task_id/artifacts` | 已提供产物列表的任务插件 | 卡藏图片自 v1.0.1 支持原令牌查询和控制台预览。返回 `image_0` 至 `image_3` 中实际存在的原图，另附可选 `grid`。仅返回本站签名地址 |
 | `GET`、`HEAD /v1/tasks/:key/artifacts/:artifact_key/content` | 具备下载能力的任务插件 | 卡藏视频的成片与 `/v1/videos/:task_id/content` 共用下载策略。卡藏图片使用提交时的令牌或单项授权链接。签名预览复核原令牌有效性、IP 和模型权限。余额已用完仍可取回已付费结果 |
 | `GET /v1/images/generations/:task_id/assets/:index` | FluxPort 和卡藏图片已完成的任务 | 原图序号从 0 开始。卡藏图片使用提交时的本站令牌下载，若返回四宫格还可用 `grid` 下载。上游密钥只在服务端使用 |
 | `POST /v1/tripo3d/upload` | 旧渠道选择 FluxPort 异步协议，或 61 号渠道绑定 tripo3d | 上传一个文件，返回临时地址，不创建计费任务 |
@@ -215,10 +215,14 @@ rc.53 的内置任务插件由 `plugins/tasks/<key>/plugin.js` 注册。`plugins
 
 `POST /v1/images/generations` 显式传入 `Idempotency-Key` 后，Ali、New API、卡藏和 FluxPort 常规异步生成按用户和令牌共享提交记录。重试请保持原请求内容、协议及幂等键。相同协议下已入库的任务返回原任务号，改换协议或提交结果尚未确认时返回 409。FluxPort 的 modal 仍按父任务限制确认次数。Ali 和 New API 的幂等键只在网关使用，无键时沿用各自原流程。旧版本没有登记幂等键的历史请求无法补做判重。
 
-### 卡藏 Midjourney V9 低并发
+### 卡藏 Midjourney V9 低并发与 V8.2
 
-- [模型文档](https://console.prompt-hubs.com/docs/model/Midjourney-V9-%E4%BD%8E%E5%B9%B6%E5%8F%91)与[异步说明](https://console.prompt-hubs.com/docs#image-async)分别给出直接出图和先受理后查询两种回执。使用 61 号渠道上传并绑定 `prompthubs_image`，填写 `https://newapi.prompt-hubs.com`，开启后台轮询，配置公开模型的按次价格。单独上传 JS 需要网关已支持对应能力。
-- 创建使用 `POST /v1/images/generations`。原始 JSON 提示词和比例交给插件校验，`n=1` 代表一组。禁止参考图、流式和未声明的参数。上游请求使用派生幂等键，后台通过 `GET /v1/tasks/{上游任务号}` 轮询。网关不向客户端返回该上游编号。直连通用插件提交入口不支持该型号。
+插件热更新后，网关按已启用版本的 `meta.models` 识别同协议的新型号。渠道仍需发布公开模型并配置按次价格，插件不会自动新增渠道、模型或售价。路由时核对当前声明，发单时再次核对该请求所用的插件版本。二次操作要求父子任务的公开名和映射后的上游型号都相同。新版本删除的型号不能再创建任务，已受理任务仍使用原有查单和取图机制。
+
+- [V9 文档](https://console.prompt-hubs.com/docs/model/Midjourney-V9-%E4%BD%8E%E5%B9%B6%E5%8F%91)与[异步说明](https://console.prompt-hubs.com/docs#image-async)分别给出直接出图和先受理后查询两种回执。使用 61 号渠道上传并绑定 `prompthubs_image`，填写 `https://newapi.prompt-hubs.com`，开启后台轮询，配置公开模型的按次价格。单独上传 JS 需要网关已支持对应能力。
+- 本站统一使用 `POST /v1/images/generations`，`n=1` 代表一组。拒绝流式和未声明的参数。V9 只支持文生图，上游使用同名路径。上游请求使用派生幂等键，后台通过 `GET /v1/tasks/{上游任务号}` 轮询。网关不向客户端返回该上游编号。这两个型号不走通用插件提交入口。
+- [卡藏 mj-v8.2](https://console.prompt-hubs.com/docs/model/mj-v8.2) 由插件转换到上游 `POST /v1/midjourney/generations`，支持最多 5 张普通参考图、`hd` 和图像操作。`edits` 是此模型的 JSON 动作，不新增本站 `/v1/images/edits` 路由。二次操作以原令牌提交本站 `task_id`，核验成功后使用父任务原渠道、地址及凭据。流港 `midjourney-v8.2` 仍走原协议。
+- `describe` 仅允许用以 `-describe` 结尾并映射到 `mj-v8.2` 的独立公开模型按次定价，成功时返回文本而无图片产物。该别名不能用于出图。供应商的文本成本不在本站自动折算。
 - 同键同请求复用本站任务，发单状态不明时拒绝二次提交。调用方需在首次发送前保存唯一键，避免无键重试形成两单。原令牌额度耗尽后仍可查单、按键找回和下载已付费作品。明确失败退回预扣。只结算一次整组费用，下载、四宫格和结果张数不增加费用。
 - 完成后按 `data[].url` 顺序下载 1–4 张原图，`grid_image_url` 仅在有四宫格时提供。签名源链接只在任务私有状态中使用。上游仅返回部分原图时按实际数量展示。与流港、MjProxy、普通图片渠道及卡藏视频插件各自独立。
 

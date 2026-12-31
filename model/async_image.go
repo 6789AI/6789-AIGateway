@@ -1,10 +1,12 @@
 package model
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 )
@@ -113,12 +115,23 @@ func ChannelMetadataSupportsAsyncImage(channelType int, _ string, settings dto.C
 	case dto.AsyncImageProviderFluxPort:
 		return upstreamModel == "midjourney-v8.2"
 	case constant.TaskPlatformPromptHubsImage:
-		return channelType == constant.ChannelTypeTaskPlugin && upstreamModel == constant.PromptHubsMJModel
+		if channelType != constant.ChannelTypeTaskPlugin {
+			return false
+		}
+		plugin, _ := jsplugin.DefaultRegistry.Get(constant.TaskPlatformPromptHubsImage)
+		return PromptHubsImageModelDeclared(plugin, upstreamModel)
 	case dto.AsyncImageProviderNewAPI:
 		return true
 	default:
 		return false
 	}
+}
+
+// PromptHubsImageModelDeclared checks the mapped name on the bound driver.
+// Routing uses the live registry, submission the version pinned to the request.
+func PromptHubsImageModelDeclared(plugin *jsplugin.LoadedPlugin, upstreamModel string) bool {
+	return plugin != nil && plugin.Meta.Key == constant.TaskPlatformPromptHubsImage && plugin.Meta.HasTaskPart() &&
+		slices.Contains(plugin.Meta.Models, upstreamModel)
 }
 
 func AsyncImageProvider(settings dto.ChannelOtherSettings) string {

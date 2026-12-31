@@ -86,6 +86,11 @@ func PublicImageReceipt(task *model.Task) map[string]any {
 		if grid != "" {
 			receipt["grid_image_url"] = grid
 		}
+		if len(data) == 0 {
+			if texts := task.PublicPromptHubsImageDescriptions(); len(texts) > 0 {
+				receipt["texts"] = texts
+			}
+		}
 	}
 	return receipt
 }

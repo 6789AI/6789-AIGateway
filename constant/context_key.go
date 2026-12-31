@@ -11,9 +11,10 @@ const (
 	ContextKeyRequestStartTime ContextKey = "request_start_time"
 	// ContextKeyChannelSelectionPath overrides the public request path only for
 	// channel selection and affinity matching.
-	ContextKeyChannelSelectionPath ContextKey = "channel_selection_path"
-	ContextKeyAsyncImageRequest    ContextKey = "async_image_request"
-	ContextKeyFluxPortParent       ContextKey = "fluxport_parent"
+	ContextKeyChannelSelectionPath  ContextKey = "channel_selection_path"
+	ContextKeyAsyncImageRequest     ContextKey = "async_image_request"
+	ContextKeyFluxPortParent        ContextKey = "fluxport_parent"
+	ContextKeyPromptHubsImageParent ContextKey = "prompthubs_image_parent"
 
 	/* token related keys */
 	ContextKeyTokenUnlimited         ContextKey = "token_unlimited_quota"

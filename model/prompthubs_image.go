@@ -2,8 +2,10 @@ package model
 
 import (
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -29,10 +31,14 @@ func (t *Task) PromptHubsImageAssets() (images []string, grid string) {
 		return nil, ""
 	}
 	var state struct {
+		Action string   `json:"action"`
 		Images []string `json:"images"`
 		Grid   string   `json:"grid"`
 	}
 	if common.Unmarshal(t.PrivateData.PluginState, &state) != nil || len(state.Images) < 1 || len(state.Images) > 4 {
+		return nil, ""
+	}
+	if state.Action == "describe" {
 		return nil, ""
 	}
 	sources := state.Images
@@ -67,4 +73,35 @@ func (t *Task) PublicPromptHubsImageAssets() (images []string, grid string) {
 		grid = base + "grid"
 	}
 	return images, grid
+}
+
+// Keep this in sync with completedDescriptions in the standalone plugin so
+// unsafe output fails during settlement, before any public read.
+var privateMJDescription = regexp.MustCompile(`(?i)https?:|www\.|://|//[a-z0-9]|data:image/|\b[a-z0-9-]+\.[a-z]{2,63}\b|\b(?:\d{1,3}\.){3}\d{1,3}\b|` +
+	`prompt[-_ ]?hubs|mj-v8\.2|卡藏|余额|额度|balance|quota|charged_amount|api[_ -]?key|bearer\s|sk-|task[_-]|(?:token|authorization)["']?\s*[=:]|上游|upstream`)
+
+// PublicPromptHubsImageDescriptions rechecks persisted plugin output, including
+// tasks written by older plugin versions. Reject the whole batch on any leak.
+func (t *Task) PublicPromptHubsImageDescriptions() []string {
+	if t.Platform != constant.TaskPlatformPromptHubsImage || t.Action != constant.TaskActionImageGenerate ||
+		t.Status != TaskStatusSuccess || !t.ResultRetrievable() || t.Properties.UpstreamModelName == "" ||
+		!strings.HasSuffix(strings.ToLower(t.Properties.OriginModelName), "-describe") {
+		return nil
+	}
+	var state struct {
+		Action string   `json:"action"`
+		Texts  []string `json:"texts"`
+	}
+	if common.Unmarshal(t.PrivateData.PluginState, &state) != nil || state.Action != "describe" || len(state.Texts) < 1 || len(state.Texts) > 4 {
+		return nil
+	}
+	for _, text := range state.Texts {
+		if strings.TrimSpace(text) == "" || utf8.RuneCountInString(text) > 8000 || privateMJDescription.MatchString(text) ||
+			strings.Contains(strings.ToLower(text), strings.ToLower(t.Properties.UpstreamModelName)) ||
+			(t.PrivateData.Key != "" && strings.Contains(text, t.PrivateData.Key)) ||
+			(t.PrivateData.UpstreamTaskID != "" && strings.Contains(text, t.PrivateData.UpstreamTaskID)) {
+			return nil
+		}
+	}
+	return state.Texts
 }

@@ -226,6 +226,130 @@
         }
       ],
       "expectedError": "Unknown image artifact"
+    },
+    {
+      "name": "V8.2 reference and 2K keep explicit zero and false",
+      "hook": "buildSubmitRequest",
+      "args": [
+        {
+          "model": "studio-82",
+          "upstreamModel": "mj-v8.2",
+          "apiKey": "fixture",
+          "baseUrl": "https://mock.example/v1/midjourney/generations",
+          "promptHubsImage": true,
+          "idempotencyKey": "opaque-82",
+          "requestBody": {
+            "prompt": "保留主体",
+            "image": "https://images.example/owl.png",
+            "hd": true,
+            "quality": "2",
+            "raw": false,
+            "seed": 0,
+            "async": true,
+            "response_format": "url"
+          }
+        }
+      ],
+      "expected": {
+        "method": "POST",
+        "url": "https://mock.example/v1/midjourney/generations",
+        "headers": { "Authorization": "Bearer fixture", "Content-Type": "application/json", "Idempotency-Key": "opaque-82" },
+        "body": {
+          "model": "mj-v8.2",
+          "n": 1,
+          "prompt": "保留主体",
+          "image": "https://images.example/owl.png",
+          "hd": true,
+          "quality": "2",
+          "raw": false,
+          "seed": 0,
+          "size": "9:16"
+        }
+      }
+    },
+    {
+      "name": "V8.2 blend preserves both references and the requested dimensions",
+      "hook": "buildSubmitRequest",
+      "args": [
+        {
+          "model": "studio-82",
+          "upstreamModel": "mj-v8.2",
+          "apiKey": "fixture",
+          "baseUrl": "https://mock.example/v1/midjourney/generations",
+          "promptHubsImage": true,
+          "idempotencyKey": "opaque-82",
+          "requestBody": {
+            "operation": "blend",
+            "dimensions": "SQUARE",
+            "media_inputs": [
+              { "kind": "image", "role": "reference", "url": "https://images.example/owl.png" },
+              { "kind": "image", "role": "reference", "url": "data:image/png;base64,iVBORw0KGgo=" }
+            ]
+          }
+        }
+      ],
+      "expected": {
+        "method": "POST",
+        "url": "https://mock.example/v1/midjourney/generations",
+        "headers": { "Authorization": "Bearer fixture", "Content-Type": "application/json", "Idempotency-Key": "opaque-82" },
+        "body": {
+          "model": "mj-v8.2",
+          "n": 1,
+          "operation": "blend",
+          "dimensions": "SQUARE",
+          "images": ["https://images.example/owl.png", "data:image/png;base64,iVBORw0KGgo="]
+        }
+      }
+    },
+    {
+      "name": "Only the host can translate a public parent ID",
+      "hook": "buildSubmitRequest",
+      "args": [
+        {
+          "model": "studio-82",
+          "upstreamModel": "mj-v8.2",
+          "apiKey": "fixture",
+          "baseUrl": "https://mock.example/v1/midjourney/generations",
+          "promptHubsImage": true,
+          "idempotencyKey": "opaque-82",
+          "imageParent": { "taskId": "task_local", "upstreamTaskId": "private-3", "imageCount": 4 },
+          "requestBody": { "operation": "change", "action": "UPSCALE", "index": 3, "task_id": "task_local" }
+        }
+      ],
+      "expected": {
+        "method": "POST",
+        "url": "https://mock.example/v1/midjourney/generations",
+        "headers": { "Authorization": "Bearer fixture", "Content-Type": "application/json", "Idempotency-Key": "opaque-82" },
+        "body": { "model": "mj-v8.2", "n": 1, "operation": "change", "action": "UPSCALE", "index": 3, "task_id": "private-3" }
+      }
+    },
+    {
+      "name": "V8.2 nested submission with matching header and action state",
+      "hook": "parseSubmitResponse",
+      "args": [
+        { "requestBody": { "operation": "upscale" } },
+        {
+          "statusCode": 202,
+          "headers": { "X-Newapi-Task-Id": ["vendor-82"] },
+          "body": { "data": { "task_id": "vendor-82", "status": "submitted", "progress": "0%" } }
+        }
+      ],
+      "expected": { "taskId": "vendor-82", "taskData": { "status": "queued" }, "state": { "action": "upscale" } }
+    },
+    {
+      "name": "V8.2 enlarged single original can be used for pan",
+      "hook": "parseTaskResult",
+      "args": [
+        { "taskId": "vendor-82", "state": { "action": "upscale" } },
+        { "data": { "task_id": "vendor-82", "status": "completed", "result": { "data": { "image_urls": ["https://images.example/owl.png"] } } } }
+      ],
+      "expected": { "state": { "action": "upscale", "images": ["https://images.example/owl.png"] }, "status": "SUCCESS", "progress": "100%" }
+    },
+    {
+      "name": "V8.2 mismatched header fails closed",
+      "hook": "parseSubmitResponse",
+      "args": [{}, { "statusCode": 202, "headers": { "x-newapi-task-id": ["other"] }, "body": { "data": { "task_id": "vendor-82", "status": "submitted" } } }],
+      "expectedError": "Invalid image receipt"
     }
   ]
 }

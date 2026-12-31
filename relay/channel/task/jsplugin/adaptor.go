@@ -154,7 +154,7 @@ func PublicVideoRequestHint(err error) string {
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
 	c.Set(pluginruntime.ContextKeyEffectiveImageRequest, nil)
 	if a.plugin.Meta.Key == constant.TaskPlatformPromptHubsImage {
-		if !info.HasPromptHubsImageReservation() || info.UpstreamModelName != constant.PromptHubsMJModel ||
+		if !info.HasPromptHubsImageReservation() || !model.PromptHubsImageModelDeclared(a.plugin, info.UpstreamModelName) ||
 			c.Request.URL.Path != "/v1/images/generations" || c.Request.Method != http.MethodPost {
 			return service.TaskErrorWrapperLocal(errors.New("use POST /v1/images/generations for this image model"), "invalid_image_request", http.StatusBadRequest)
 		}
@@ -164,6 +164,17 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		var body map[string]any
 		if c.ContentType() != gin.MIMEJSON || common.UnmarshalBodyReusable(c, &body) != nil || body == nil {
 			return service.TaskErrorWrapperLocal(errors.New("image creation requires a JSON object"), "invalid_image_request", http.StatusBadRequest)
+		}
+		// Recheck after model mapping and credential selection. Only the host
+		// can resolve a public parent into a provider task on the same account.
+		parent, _ := common.GetContextKeyType[*model.Task](c, constant.ContextKeyPromptHubsImageParent)
+		if id, supplied := body["task_id"]; supplied || parent != nil {
+			if parent == nil || id != parent.TaskID || parent.Properties.UpstreamModelName != info.UpstreamModelName ||
+				parent.Properties.OriginModelName != info.OriginModelName || parent.ChannelId != info.ChannelId ||
+				parent.PrivateData.PollingConfig == nil || parent.PrivateData.PollingConfig.URL != info.ChannelBaseUrl ||
+				parent.PrivateData.Key != info.ApiKey {
+				return service.TaskErrorWrapperLocal(errors.New("invalid parent image task"), "invalid_image_request", http.StatusBadRequest)
+			}
 		}
 		info.Action = constant.TaskActionImageGenerate
 		c.Set("task_request", body)
@@ -278,7 +289,10 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 				switch hook.Message {
 				case "Unsupported image model", "Only JSON image generation is supported", "Unsupported image field",
 					"Prompt must contain 1 to 8000 characters", "Prompt cannot contain -- or braces", "Invalid image aspect ratio",
-					"n must be 1", "Only response_format=url is supported", "Only asynchronous non-streaming image tasks are supported":
+					"n must be 1", "Only response_format=url is supported", "Only asynchronous non-streaming image tasks are supported",
+					"Prompt must contain 1 to 1023 characters", "Invalid image reference", "Invalid image reference count",
+					"Invalid image action", "Invalid image action parameters", "Invalid parent image task", "Invalid image parameter",
+					"Use a dedicated -describe model for image descriptions":
 					message = hook.Message
 				}
 			}
@@ -1891,6 +1905,21 @@ func (a *TaskAdaptor) submitContext(c *gin.Context, info *relaycommon.RelayInfo)
 	if a.plugin.Meta.Key == constant.TaskPlatformPromptHubsImage && info.HasPromptHubsImageReservation() {
 		ctx["promptHubsImage"] = true
 		ctx["idempotencyKey"] = info.UpstreamIdempotencyKey
+		if c != nil {
+			parent, _ := common.GetContextKeyType[*model.Task](c, constant.ContextKeyPromptHubsImageParent)
+			if parent != nil && parent.Properties.UpstreamModelName == info.UpstreamModelName {
+				var state struct {
+					Action string `json:"action"`
+				}
+				images, _ := parent.PromptHubsImageAssets()
+				if len(images) > 0 && common.Unmarshal(parent.PrivateData.PluginState, &state) == nil {
+					ctx["imageParent"] = map[string]any{
+						"taskId": parent.TaskID, "upstreamTaskId": parent.PrivateData.UpstreamTaskID,
+						"imageCount": len(images), "action": state.Action,
+					}
+				}
+			}
+		}
 	}
 	if a.plugin.Meta.Key == constant.TaskPlatformPromptHubsVideo {
 		// Keep the v1.1 host capability specific to S-2.5. S-2.0 needs its
